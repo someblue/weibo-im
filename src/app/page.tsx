@@ -1,175 +1,331 @@
-import { Badge } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+import { WeiboContact, WeiboMessage, IMFilterType, IMSettings } from "@/types/im";
 import {
-  MessageSquare,
-  Sparkles,
-  ShieldCheck,
-  Cpu,
-  Layers,
-  Palette,
-  Terminal,
-  ExternalLink,
-  BellRing,
-  MonitorCheck,
-  GitBranch
-} from "lucide-react";
+  getInitialContacts,
+  getInitialMessages,
+  DEFAULT_SETTINGS,
+  playMessageSound,
+  sendDesktopNotification,
+  fetchLiveContacts,
+  fetchLiveMessages,
+  pollLiveUpdates,
+  markWeiboAsRead,
+} from "@/lib/weibo-service";
+import { ConversationList } from "@/components/im/ConversationList";
+import { MessagePane } from "@/components/im/MessagePane";
+import { SettingsModal } from "@/components/im/SettingsModal";
+import { FeasibilityModal } from "@/components/im/FeasibilityModal";
+import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 
 export default function Home() {
-  const stack = [
-    { name: "Tauri 2", desc: "轻量安全 Rust 跨平台桌面应用引擎", icon: Cpu },
-    { name: "Next.js 16", desc: "React 19 + App Router (Static Export)", icon: Layers },
-    { name: "shadcn/ui", desc: "高度可定制的现代化无头组件体系", icon: Sparkles },
-    { name: "Tailwind CSS v4", desc: "新一代现代化原子样式体系", icon: Palette },
-  ];
+  const [contacts, setContacts] = useState<WeiboContact[]>(() => getInitialContacts());
+  const [selectedContact, setSelectedContact] = useState<WeiboContact | null>(() => {
+    const init = getInitialContacts();
+    return init.length > 0 ? init[0] : null;
+  });
+  const [messages, setMessages] = useState<WeiboMessage[]>(() => {
+    const init = getInitialContacts();
+    return init.length > 0 ? getInitialMessages(init[0].user.id) : [];
+  });
+  const [isLive, setIsLive] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  const [filter, setFilter] = useState<IMFilterType>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [feasibilityOpen, setFeasibilityOpen] = useState(false);
 
-  const milestones = [
-    {
-      title: "1. 网页版私信容器化",
-      desc: "封装 Weibo Web Chat，支持 Cookie/Session 持久化与登录态保持",
-      status: "就绪 (待开发)",
+  const addToast = useCallback((toast: Omit<ToastItem, "id">) => {
+    const id = "t-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const handleDismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Fetch real live contacts and initial live messages on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveContacts().then(({ source, contacts: liveContacts }) => {
+      if (cancelled || liveContacts.length === 0) return;
+      setContacts(liveContacts);
+      setIsLive(source === "live");
+
+      const first = liveContacts[0];
+      setSelectedContact(first);
+
+      fetchLiveMessages(first.user.id, first.user.type === 2).then(({ messages: liveMsgs, hasMore }) => {
+        if (cancelled) return;
+        setMessages(liveMsgs);
+        setHasMoreHistory(hasMore);
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Select a contact (Fetch real live conversation history)
+  const handleSelectContact = useCallback((contact: WeiboContact) => {
+    setSelectedContact(contact);
+    fetchLiveMessages(contact.user.id, contact.user.type === 2).then(({ messages: liveMsgs, hasMore }) => {
+      setMessages(liveMsgs);
+      setHasMoreHistory(hasMore);
+    });
+  }, []);
+
+  // Load history messages (Prepend older messages to top)
+  const handleLoadHistory = useCallback(() => {
+    if (!selectedContact || loadingHistory) return;
+    setLoadingHistory(true);
+
+    const oldestMid = messages[0]?.id || "0";
+    fetchLiveMessages(selectedContact.user.id, selectedContact.user.type === 2, oldestMid).then(
+      ({ messages: olderMsgs, hasMore }) => {
+        if (olderMsgs.length === 0) {
+          setHasMoreHistory(false);
+        } else {
+          setMessages((prev) => [...olderMsgs, ...prev]);
+          setHasMoreHistory(hasMore);
+        }
+        setLoadingHistory(false);
+      }
+    );
+  }, [selectedContact, loadingHistory, messages]);
+
+  // Real-time polling for new messages (Every 4 seconds)
+  useEffect(() => {
+    if (!selectedContact) return;
+
+    const interval = setInterval(async () => {
+      const latestTime = messages.length > 0 ? messages[messages.length - 1].time || 0 : 0;
+      const res = await pollLiveUpdates(selectedContact.user.id, selectedContact.user.type === 2, latestTime);
+
+      if (res.newMessages && res.newMessages.length > 0) {
+        setMessages((prev) => [...prev, ...res.newMessages]);
+
+        // Trigger notifications for new real messages
+        for (const msg of res.newMessages) {
+          const isMention =
+            msg.text?.includes("@DemoMember") ||
+            msg.content?.includes("@DemoMember") ||
+            msg.group_chat_xinfo?.at === 1;
+
+          if (settings.doNotDisturb && !isMention) continue;
+          if (selectedContact.isMuted && !isMention) continue;
+
+          if (settings.soundEnabled) playMessageSound();
+          if (settings.desktopNotification) {
+            sendDesktopNotification(selectedContact.user.name || "微博实时新消息", {
+              body: `${msg.sender_screen_name || "用户"}: ${msg.content || msg.text}`,
+            });
+          }
+          addToast({
+            title: selectedContact.user.name || "微博实时新消息",
+            body: `${msg.sender_screen_name || "用户"}: ${msg.content || msg.text}`,
+            isMention,
+          });
+        }
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [selectedContact, messages, settings, addToast]);
+
+  // Toggle single chat mute (Ensures exactly ONE toast outside state setter)
+  const handleToggleMute = useCallback((contactId: number | string) => {
+    const target = contacts.find((c) => String(c.user.id) === String(contactId));
+    if (!target) return;
+    const nextMute = !target.isMuted;
+
+    addToast({
+      title: target.user.name || "联系人",
+      body: nextMute ? "🔕 已为此会话开启消息免打扰" : "🔔 已恢复此会话消息提醒",
+    });
+
+    setContacts((prev) =>
+      prev.map((c) =>
+        String(c.user.id) === String(contactId) ? { ...c, isMuted: nextMute } : c
+      )
+    );
+    setSelectedContact((prev) =>
+      prev && String(prev.user.id) === String(contactId)
+        ? { ...prev, isMuted: nextMute }
+        : prev
+    );
+  }, [contacts, addToast]);
+
+  // Mark chat as read (Calls Weibo clear_unread API to remove remote cursor)
+  const handleMarkRead = useCallback((contactId: number | string) => {
+    const target = contacts.find((c) => String(c.user.id) === String(contactId));
+    if (!target) return;
+
+    // Call real Weibo API to eliminate unread cursor on Weibo server
+    markWeiboAsRead(contactId, target.user.type === 2);
+
+    addToast({
+      title: "已读标记",
+      body: "✓ 已消除「" + (target.user.name || "当前会话") + "」的未读游标并同步至微博服务器",
+    });
+
+    setContacts((prev) =>
+      prev.map((c) =>
+        String(c.user.id) === String(contactId)
+          ? { ...c, unread_count: 0, hasMention: false }
+          : c
+      )
+    );
+    setSelectedContact((prev) =>
+      prev && String(prev.user.id) === String(contactId)
+        ? { ...prev, unread_count: 0, hasMention: false }
+        : prev
+    );
+  }, [contacts, addToast]);
+
+  // Simulate message (for testing notification and DND logic)
+  const handleSimulateMessage = useCallback(
+    (contactId: number | string, isMention: boolean) => {
+      const targetContact = contacts.find((c) => String(c.user.id) === String(contactId));
+      if (!targetContact) return;
+
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+
+      const senderName = targetContact.user.type === 2 ? "样例成员18" : targetContact.user.name;
+      const content = isMention
+        ? `@DemoMember [模拟即时消息] 提醒你关注今日收盘盘面与群内讨论！`
+        : `[模拟即时消息] 大家好，这是一条由客户端实时模拟接收的未读消息 (${timeStr})`;
+
+      const newMsg: WeiboMessage = {
+        id: "sim-" + Date.now(),
+        text: content,
+        content: content,
+        created_at: timeStr,
+        time: Math.floor(Date.now() / 1000),
+        sender_id: 800000400,
+        sender_screen_name: senderName,
+        from_user: {
+          id: 800000400,
+          name: senderName,
+          profile_image_url:
+            "https://tvax1.sinaimg.cn/default/images/default_avatar_male_50.gif",
+          verified: false,
+        },
+        group_chat_xinfo: {
+          at: isMention ? 1 : 0,
+        },
+        isSelf: false,
+      };
+
+      if (selectedContact && String(selectedContact.user.id) === String(contactId)) {
+        setMessages((prev) => [...prev, newMsg]);
+      }
+
+      setContacts((prev) => {
+        const withoutTarget = prev.filter((c) => String(c.user.id) !== String(contactId));
+        const updatedTarget: WeiboContact = {
+          ...targetContact,
+          message: newMsg,
+          unread_count: targetContact.unread_count + 1,
+          hasMention: isMention || targetContact.hasMention,
+        };
+        return [updatedTarget, ...withoutTarget];
+      });
+
+      const isMuted = targetContact.isMuted;
+      const isGlobalDnd = settings.doNotDisturb;
+
+      if (isGlobalDnd && !isMention) return;
+      if (isMuted && !isMention) return;
+
+      if (settings.soundEnabled) playMessageSound();
+      if (settings.desktopNotification) {
+        sendDesktopNotification(targetContact.user.name || "新消息", {
+          body: `${senderName}: ${content}`,
+          tag: String(targetContact.user.id),
+        });
+      }
+
+      addToast({
+        title: targetContact.user.name || "新消息",
+        body: `${senderName}: ${content}`,
+        isMention,
+      });
     },
-    {
-      title: "2. 系统原生集成",
-      desc: "支持 macOS/Windows 系统托盘 (Tray)、未读消息气泡角标与原生通知",
-      status: "待接入",
-    },
-    {
-      title: "3. 沉浸式轻量客户端",
-      desc: "去除微博主站信息流干扰，专注私信即时沟通与快捷回复",
-      status: "规划中",
-    },
-  ];
+    [contacts, selectedContact, settings, addToast]
+  );
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col items-center justify-center p-6 sm:p-10 font-sans selection:bg-rose-500/30 selection:text-rose-200">
-      <main className="w-full max-w-4xl space-y-8">
-        {/* Header Section */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-neutral-800/80 pb-6">
-          <div className="flex items-center gap-4">
-            <div className="h-14 w-14 rounded-2xl bg-gradient-to-br from-rose-500 to-amber-500 flex items-center justify-center shadow-lg shadow-rose-500/20">
-              <MessageSquare className="h-7 w-7 text-white" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-bold tracking-tight">微博私信 桌面客户端</h1>
-                <Badge variant="outline" className="border-rose-500/40 text-rose-400 bg-rose-500/10">
-                  Weibo IM
-                </Badge>
-              </div>
-              <p className="text-sm text-neutral-400 mt-0.5">
-                基于 Tauri 2 + Next.js + shadcn/ui 的沉浸式微博私信桌面版
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="bg-neutral-800 text-neutral-300 font-mono text-xs px-2.5 py-1">
-              v0.1.0 脚手架就绪
-            </Badge>
-          </div>
-        </div>
+    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F5] text-stone-800 font-sans selection:bg-orange-200 selection:text-orange-900">
+      {/* Sidebar: Conversation List */}
+      <ConversationList
+        contacts={contacts}
+        selectedId={selectedContact?.user.id ?? null}
+        onSelect={handleSelectContact}
+        filter={filter}
+        onFilterChange={setFilter}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        globalDnd={settings.doNotDisturb}
+        onToggleGlobalDnd={() => {
+          const next = !settings.doNotDisturb;
+          addToast({
+            title: "全局免打扰设置",
+            body: next
+              ? "🔕 全局免打扰已开启，所有普通消息将静音并不再弹窗"
+              : "🔔 全局免打扰已关闭，恢复正常系统通知",
+          });
+          setSettings((prev) => ({ ...prev, doNotDisturb: next }));
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenFeasibility={() => setFeasibilityOpen(true)}
+        isLive={isLive}
+      />
 
-        {/* Tech Stack Cards */}
-        <div>
-          <h2 className="text-xs uppercase tracking-wider font-semibold text-neutral-400 mb-3 flex items-center gap-2">
-            <MonitorCheck className="h-4 w-4 text-rose-400" />
-            技术栈架构
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {stack.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Card key={item.name} className="bg-neutral-900/60 border-neutral-800/80 text-neutral-200">
-                  <CardHeader className="p-4 pb-2 flex flex-row items-center gap-3 space-y-0">
-                    <div className="p-2 rounded-lg bg-neutral-800 text-neutral-200">
-                      <Icon className="h-4 w-4 text-rose-400" />
-                    </div>
-                    <CardTitle className="text-sm font-semibold">{item.name}</CardTitle>
-                  </CardHeader>
-                  <CardContent className="p-4 pt-1">
-                    <CardDescription className="text-xs text-neutral-400">{item.desc}</CardDescription>
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-        </div>
+      {/* Main Area: Message Stream */}
+      <MessagePane
+        contact={selectedContact}
+        messages={messages}
+        loadingHistory={loadingHistory}
+        hasMoreHistory={hasMoreHistory}
+        onLoadHistory={handleLoadHistory}
+        onToggleMute={handleToggleMute}
+        onMarkRead={handleMarkRead}
+        onSimulateMessage={handleSimulateMessage}
+        isLive={isLive}
+      />
 
-        {/* Product Roadmap / Architecture */}
-        <Card className="bg-neutral-900/40 border-neutral-800/80 text-neutral-200">
-          <CardHeader className="p-5 pb-3">
-            <CardTitle className="text-base font-semibold flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-emerald-400" />
-              功能设计与演进规划
-            </CardTitle>
-            <CardDescription className="text-xs text-neutral-400">
-              定位为轻量、专注的桌面即时通讯工具，剥离主站信息流，专注即时消息收发。
-            </CardDescription>
-          </CardHeader>
-          <Separator className="bg-neutral-800/60" />
-          <CardContent className="p-5 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {milestones.map((m) => (
-                <div key={m.title} className="rounded-lg bg-neutral-950/60 border border-neutral-800/60 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-neutral-200">{m.title}</span>
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-neutral-700 text-neutral-400">
-                      {m.status}
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-neutral-400">{m.desc}</p>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onUpdateSettings={setSettings}
+      />
 
-        {/* Quick Actions & Development Commands */}
-        <div className="rounded-xl bg-neutral-900/80 border border-neutral-800 p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs text-neutral-400">
-            <span className="flex items-center gap-2 font-medium">
-              <Terminal className="h-4 w-4 text-neutral-300" />
-              开发启动指引
-            </span>
-            <div className="flex items-center gap-2">
-              <a
-                href="https://github.com/someblue/weibo-im"
-                target="_blank"
-                rel="noreferrer"
-                className={buttonVariants({
-                  variant: "outline",
-                  size: "sm",
-                  className: "h-7 text-xs border-neutral-700 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 gap-1.5",
-                })}
-              >
-                <GitBranch className="h-3.5 w-3.5" />
-                GitHub 仓库
-                <ExternalLink className="h-3 w-3 text-neutral-400" />
-              </a>
-            </div>
-          </div>
-          <div className="font-mono text-xs bg-neutral-950 rounded-lg p-3 text-neutral-300 space-y-1 border border-neutral-800/60">
-            <p className="text-neutral-500"># 启动网页端调试</p>
-            <p><span className="text-rose-400">pnpm</span> dev</p>
-            <p className="text-neutral-500 pt-1"># 启动 Tauri 桌面窗口调试</p>
-            <p><span className="text-rose-400">pnpm</span> tauri:dev</p>
-            <p className="text-neutral-500 pt-1"># 构建生产桌面安装包</p>
-            <p><span className="text-rose-400">pnpm</span> tauri:build</p>
-          </div>
-        </div>
+      {/* Feasibility & Architecture Modal */}
+      <FeasibilityModal
+        isOpen={feasibilityOpen}
+        onClose={() => setFeasibilityOpen(false)}
+      />
 
-        {/* Footer */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-neutral-500 pt-2">
-          <p>© 2026 someblue · Weibo IM Desktop App</p>
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5 text-neutral-400">
-              <BellRing className="h-3.5 w-3.5 text-amber-400" />
-              脚手架初始化完成
-            </span>
-          </div>
-        </div>
-      </main>
+      {/* In-app Notification Toasts */}
+      <NotificationToastContainer
+        toasts={toasts}
+        onDismiss={handleDismissToast}
+      />
     </div>
   );
 }

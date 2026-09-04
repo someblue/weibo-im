@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weibo IM 现代化桌面客户端 · OpenDesign 亮色暖调原型与交互审计</title>
+  <style>
+    :root {
+      --bg: #FAF8F5;
+      --surface: #FFFFFF;
+      --surface-subtle: #F5F2EC;
+      --surface-elevated: #FFFFFF;
+      --surface-chat-header: rgba(250, 248, 245, 0.92);
+      --surface-chat-main: #FAF8F5;
+      --surface-sidebar: #F5F2EC;
+      --surface-search: #FFFFFF;
+      --surface-bubble: #FFFFFF;
+      --surface-bubble-self: #FFF7ED;
+      --surface-avatar: #EFEAE1;
+      --border: #E5DFD5;
+      --border-strong: #D8D0C3;
+      --border-subtle: #EDE7DD;
+      --text: #1C1917;
+      --text-muted: #57534E;
+      --text-dim: #8C827A;
+      --brand: #F97316;
+      --brand-gradient-end: #EA580C;
+      --brand-glow: rgba(249, 115, 22, 0.12);
+      --brand-subtle: #FFF7ED;
+      --brand-border: #FDBA74;
+      --brand-card-tint: rgba(249, 115, 22, 0.05);
+      --brand-text: #C2410C;
+      --brand-bulletin-bg: #FFFBEB;
+      --brand-bulletin-border: #FDE68A;
+      --brand-bulletin-text: #92400E;
+      --accent-red: #EF4444;
+      --accent-red-subtle: #FEF2F2;
+      --accent-red-border: #FCA5A5;
+      --accent-red-text: #B91C1C;
+      --accent-green: #10B981;
+      --accent-green-subtle: #ECFDF5;
+      --accent-green-text: #047857;
+      --accent-blue: #3B82F6;
+      --accent-blue-subtle: #EFF6FF;
+      --accent-blue-border: #93C5FD;
+      --accent-blue-text: #1D4ED8;
+      --accent-amber: #F59E0B;
+      --accent-amber-subtle: #FEF3C7;
+      --accent-amber-border: #FCD34D;
+      --accent-amber-text: #B45309;
+      --mention-text: #C2410C;
+      --mention-subtle: #FFF7ED;
+      --mention-border: #FED7AA;
+            --avatar-initial-text: #9a3412;
+      --avatar-initial-bg: #ffedd5;
+      --avatar-initial-border: #fed7aa;
+      --avatar-group-start: #f97316;
+      --avatar-group-end: #d97706;
+      --avatar-blue-bg: #eff6ff;
+      --avatar-blue-border: #bfdbfe;
+      --avatar-blue-text: #1d4ed8;
+      --avatar-teal-bg: #f0fdf4;
+      --avatar-teal-border: #bbf7d0;
+      --avatar-teal-text: #15803d;
+      --avatar-rose-bg: #fff1f2;
+      --avatar-rose-border: #fecdd3;
+      --avatar-rose-text: #be123c;
+      --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-family);
+      line-height: 1.5;
+      padding: 32px 24px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+
+    /* Top Brand Bar */
+    .brand-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 20px;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--brand), var(--brand-gradient-end));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      font-weight: bold;
+      font-size: 22px;
+      box-shadow: 0 4px 12px var(--brand-glow);
+    }
+
+    .brand-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .brand-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .tags {
+      display: flex;
+      gap: 8px;
+    }
+
+    .tag {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .tag-brand {
+      background: var(--brand-subtle);
+      border-color: var(--brand-border);
+      color: var(--brand-text);
+      font-weight: 600;
+    }
+
+    /* Section Headings */
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .section-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--brand);
+    }
+
+    /* Cards Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    @media (max-width: 860px) {
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 1px 3px rgba(40, 25, 15, 0.04);
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .badge {
+      font-size: 10px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+
+    .badge-pass {
+      background: var(--accent-green-subtle);
+      color: var(--accent-green-text);
+      border: 1px solid var(--accent-green-text);
+    }
+
+    .badge-warn {
+      background: var(--accent-red-subtle);
+      color: var(--accent-red-text);
+      border: 1px solid var(--accent-red-border);
+    }
+
+    .badge-amber {
+      background: var(--accent-amber-subtle);
+      color: var(--accent-amber-text);
+      border: 1px solid var(--accent-amber-border);
+    }
+
+    .card-list {
+      list-style: none;
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+
+    /* App Frame (Light Warm Mockup) */
+    .app-frame {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 12px 36px rgba(40, 25, 15, 0.08), 0 1px 3px rgba(40, 25, 15, 0.04);
+      display: flex;
+      height: 720px;
+    }
+
+    /* App Sidebar */
+    .app-sidebar {
+      width: 330px;
+      flex-shrink: 0;
+      background: var(--surface-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .sidebar-user {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .user-avatar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    
+    .avatar-initial {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--avatar-initial-text);
+      background: var(--avatar-initial-bg);
+      border: 1px solid var(--avatar-initial-border);
+    }
+    .avatar-group-bg {
+      background: linear-gradient(135deg, var(--avatar-group-start), var(--avatar-group-end));
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .avatar-blue {
+      background: var(--avatar-blue-bg);
+      border-color: var(--avatar-blue-border);
+      color: var(--avatar-blue-text);
+    }
+    .avatar-teal {
+      background: var(--avatar-teal-bg);
+      border-color: var(--avatar-teal-border);
+      color: var(--avatar-teal-text);
+    }
+    .avatar-rose {
+      background: var(--avatar-rose-bg);
+      border-color: var(--avatar-rose-border);
+      color: var(--avatar-rose-text);
+    }
+
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--surface-avatar);
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }
+
+    .user-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .user-status {
+      font-size: 10px;
+      color: var(--text-dim);
+    }
+
+    .sidebar-search {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .search-box {
+      width: 100%;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--surface-search);
+      border: 1px solid var(--border);
+      padding: 0 10px;
+      font-size: 11px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .search-placeholder {
+      color: var(--text-dim);
+    }
+
+    .sidebar-tabs {
+      display: flex;
+      padding: 6px 12px;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-sidebar);
+    }
+
+    .tab-item {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .tab-active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(40, 25, 15, 0.05);
+    }
+
+    .conversation-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .conv-item {
+      padding: 12px 14px;
+      display: flex;
+      gap: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      border-left: 3px solid transparent;
+      cursor: pointer;
+    }
+
+    .conv-active {
+      background: var(--surface);
+      border-left-color: var(--brand);
+      box-shadow: 0 1px 2px rgba(40, 25, 15, 0.04);
+    }
+
+    .conv-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .conv-row-top {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 4px;
+    }
+
+    .conv-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .conv-time {
+      font-size: 10px;
+      color: var(--text-dim);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+
+    .conv-row-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+    }
+
+    .conv-snippet {
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pill-mention {
+      font-size: 9px;
+      font-weight: bold;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--brand-subtle);
+      border: 1px solid var(--brand-border);
+      color: var(--mention-text);
+      flex-shrink: 0;
+    }
+
+    .badge-count {
+      font-size: 9px;
+      font-weight: bold;
+      background: var(--accent-red);
+      color: #fff;
+      padding: 1px 6px;
+      border-radius: 9999px;
+    }
+
+    /* App Chat Pane */
+    .app-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface-chat-main);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .chat-header {
+      height: 56px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--surface-chat-header);
+      backdrop-filter: blur(8px);
+    }
+
+    .chat-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .chat-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .chat-meta {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .header-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-action {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .btn-muted {
+      background: var(--accent-red-subtle);
+      border-color: var(--accent-red-border);
+      color: var(--accent-red-text);
+    }
+
+    .bulletin-bar {
+      padding: 8px 16px;
+      background: var(--brand-bulletin-bg);
+      border-bottom: 1px solid var(--brand-bulletin-border);
+      color: var(--brand-bulletin-text);
+      font-size: 11px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Jump to Unread Bar */
+    .unread-jump-banner {
+      position: absolute;
+      top: 96px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: var(--brand);
+      color: #fff;
+      padding: 6px 14px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 12px var(--brand-glow);
+      cursor: pointer;
+    }
+
+    /* Messages Stream (Chronological: Top = Old, Bottom = New) */
+    .message-stream {
+      flex: 1;
+      padding: 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .time-divider {
+      text-align: center;
+      margin: 14px 0 6px;
+      font-size: 10px;
+      color: var(--text-dim);
+      font-family: ui-monospace, monospace;
+    }
+
+    .time-badge {
+      background: var(--surface-subtle);
+      padding: 2px 8px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+    }
+
+    /* Unread Split Line */
+    .unread-divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .unread-line {
+      flex: 1;
+      height: 1px;
+      background: var(--accent-amber-border);
+    }
+
+    .unread-badge {
+      background: var(--accent-amber-subtle);
+      border: 1px solid var(--accent-amber-border);
+      color: var(--accent-amber-text);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .unread-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent-amber);
+    }
+
+    /* Message Item Clusters */
+    .msg-group {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .msg-group-self {
+      flex-direction: row-reverse;
+    }
+
+    .msg-avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: var(--surface-avatar);
+      object-fit: cover;
+      flex-shrink: 0;
+      margin-top: 2px;
+      border: 1px solid var(--border);
+    }
+
+    .msg-avatar-spacer {
+      width: 32px;
+      flex-shrink: 0;
+    }
+
+    .msg-content-stack {
+      max-width: 72%;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .msg-sender-info {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+
+    .msg-time-inline {
+      font-size: 10px;
+      color: var(--text-dim);
+      font-family: ui-monospace, monospace;
+      font-weight: normal;
+    }
+
+    .msg-bubble {
+      background: var(--surface-bubble);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      border-top-left-radius: 4px;
+      padding: 8px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(40, 25, 15, 0.03);
+    }
+
+    .msg-bubble-continued {
+      border-top-left-radius: 14px;
+    }
+
+    .msg-bubble-self {
+      background: var(--surface-bubble-self);
+      border-color: var(--brand-border);
+      border-top-left-radius: 14px;
+      border-top-right-radius: 4px;
+    }
+
+    .msg-mention-tag {
+      font-size: 10px;
+      font-weight: bold;
+      color: var(--brand-text);
+      margin-bottom: 2px;
+    }
+
+    /* Footer Banner */
+    .app-footer {
+      height: 38px;
+      padding: 0 16px;
+      background: var(--surface-subtle);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Review Table */
+    .table-container {
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      text-align: left;
+    }
+
+    th {
+      background: var(--surface-subtle);
+      padding: 10px 14px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--text);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .code-tag {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      background: var(--surface-subtle);
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="brand-header">
+      <div class="brand-left">
+        <div class="brand-icon">W</div>
+        <div>
+          <h1 class="brand-title">Weibo IM 现代化客户端 · 亮色暖调重塑与交互审计</h1>
+          <p class="brand-subtitle">OpenDesign 规范驱动 · 暖纸极简质感 (Warm Paper Minimal) · 高信息密度交互重构</p>
+        </div>
+      </div>
+      <div class="tags">
+        <span class="tag tag-brand">OpenDesign 0.21.0</span>
+        <span class="tag">Light Warm Tone</span>
+        <span class="tag">Next.js 16 + React 19</span>
+        <span class="tag">Tailwind v4</span>
+      </div>
+    </header>
+
+    <!-- Section: OpenDesign 交互审计 -->
+    <section data-od-id="opendesign-interaction-audit">
+      <div class="section-title">
+        <div class="section-dot"></div>
+        <h2>一、OpenDesign 交互模式审查与改进点总结</h2>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>审查维度</th>
+              <th>旧版缺陷 / 违背交互模式点</th>
+              <th>OpenDesign 审计改进方案</th>
+              <th>落地状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>视觉色调与阅读疲倦</strong></td>
+              <td>早期深暗灰黑底色与强反差边框在自然光下产生视觉眩光与压抑感。</td>
+              <td>采用 <strong>Light Warm Tone（亮色淡暖色）</strong> 体系：#FAF8F5 暖象牙纸底色 + 纯白微卡片 + 柔和暖灰边框，极大提升长时间文字阅读舒适度。</td>
+              <td><span class="badge badge-pass">已落地</span></td>
+            </tr>
+            <tr>
+              <td><strong>消息流时间方向反模式</strong></td>
+              <td>数据源反转导致「最新消息在顶部」，严重违反现代 IM 自上而下历史阅读心智。</td>
+              <td><strong>最新消息必须严格置于最底部</strong>：顶部拉取历史，底部接收新消息，初次载入自动吸底。</td>
+              <td><span class="badge badge-pass">已修正</span></td>
+            </tr>
+            <tr>
+              <td><strong>同人同分消息冗余占用</strong></td>
+              <td>每条短消息均完整渲染头像与昵称，浪费了超过 40% 的垂直阅读面积。</td>
+              <td><strong>连续消息聚合（Clustering）</strong>：同用户同分钟内连续发送的消息，隐藏重复头像与昵称，合并气泡并紧凑排列。</td>
+              <td><span class="badge badge-pass">已落地</span></td>
+            </tr>
+            <tr>
+              <td><strong>未读消息边界与位置迷失</strong></td>
+              <td>打开会话直接清零，用户无法识别从哪一条开始是新消息。</td>
+              <td><strong>未读分割线 + 悬浮直达浮标</strong>：渲染「以下为未读消息」指示条，并支持点击悬浮条一键滚动直达未读锚点。</td>
+              <td><span class="badge badge-pass">已落地</span></td>
+            </tr>
+            <tr>
+              <td><strong>深度翻阅缺少回底锚点</strong></td>
+              <td>向上翻阅较长历史消息后，无法快速返回最新对话，需要反复滑动。</td>
+              <td><strong>滚动吸底悬浮按钮（FAB）</strong>：偏离底部超过 240px 时浮现「回到最新」按钮，支持平滑一键吸底。</td>
+              <td><span class="badge badge-pass">已落地</span></td>
+            </tr>
+            <tr>
+              <td><strong>无障碍与快捷操作</strong></td>
+              <td>搜索与弹窗不支持 ESC 键快速关闭，缺少 ARIA 聊天日志语义化标准。</td>
+              <td>增加 ESC 键盘监听、搜索一键清空、`role="log"` 与 `aria-live="polite"` 规范接入。</td>
+              <td><span class="badge badge-pass">已落地</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section: 交互原型预览 -->
+    <section data-od-id="im-prototype-preview">
+      <div class="section-title">
+        <div class="section-dot"></div>
+        <h2>二、OpenDesign 交互原型：亮色淡暖调 IM 交互全景</h2>
+      </div>
+
+      <div class="app-frame">
+        <!-- Sidebar -->
+        <aside class="app-sidebar">
+          <div class="sidebar-user">
+            <div class="user-avatar-wrap">
+              <div class="avatar avatar-initial">SO</div>
+              <div>
+                <div class="user-name">SomeBule</div>
+                <div class="user-status">在线 · 微博私信桌面端</div>
+              </div>
+            </div>
+            <span class="badge badge-amber">全局提醒</span>
+          </div>
+
+          <div class="sidebar-search">
+            <div class="search-box">
+              <span style="color:var(--text-dim)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></span>
+              <span class="search-placeholder">搜索联系人、群聊或历史 (ESC 清空)...</span>
+            </div>
+          </div>
+
+          <div class="sidebar-tabs">
+            <div class="tab-item tab-active">全部 (47)</div>
+            <div class="tab-item">未读 <span class="badge-count">3</span></div>
+            <div class="tab-item">群聊</div>
+            <div class="tab-item">私信</div>
+          </div>
+
+          <div class="conversation-list">
+            <!-- Active Item -->
+            <div class="conv-item conv-active">
+              <div class="avatar avatar-group-bg"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg></div>
+              <div class="conv-info">
+                <div class="conv-row-top">
+                  <span class="conv-name">江海的讨论群 (339人)</span>
+                  <span class="conv-time">21:58</span>
+                </div>
+                <div class="conv-row-bottom">
+                  <div class="conv-snippet">
+                    <span class="pill-mention">@有人@我</span>
+                    <span>真砸了，就骂主力，不咋那就...</span>
+                  </div>
+                  <span class="badge-count">3</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Item 2 -->
+            <div class="conv-item">
+              <div class="avatar avatar-initial avatar-blue">头</div>
+              <div class="conv-info">
+                <div class="conv-row-top">
+                  <span class="conv-name">头条新闻</span>
+                  <span class="conv-time">20:23</span>
+                </div>
+                <div class="conv-row-bottom">
+                  <span class="conv-snippet">发来了一条链接消息 &gt;&gt;</span>
+                  <span class="badge-count">21</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Item 3 -->
+            <div class="conv-item">
+              <div class="avatar avatar-group-bg"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg></div>
+              <div class="conv-info">
+                <div class="conv-row-top">
+                  <span class="conv-name">江海的操作分享群</span>
+                  <span class="conv-time">19:29</span>
+                </div>
+                <div class="conv-row-bottom">
+                  <span class="conv-snippet">江海_微博唯一号: 昨天做多不涨...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Main Chat Area -->
+        <main class="app-main">
+          <!-- Header -->
+          <header class="chat-header">
+            <div class="chat-title-group">
+              <h3 class="chat-title">江海的讨论群 (339人)</h3>
+              <span class="badge badge-amber">实时同步中</span>
+              <span class="chat-meta">管理员：江海_微博唯一号 等 3 人</span>
+            </div>
+            <div class="header-actions">
+              <button class="btn-action btn-muted"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:2px"><path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path><path d="m2 2 20 20"></path></svg>免打扰已开启</button>
+              <button class="btn-action">✓ 全部标为已读</button>
+              <button class="btn-action" style="color:var(--brand-text); font-weight:bold;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:2px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>模拟收到消息</button>
+            </div>
+          </header>
+
+          <!-- Bulletin -->
+          <div class="bulletin-bar">
+            <span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:4px; flex-shrink:0"><path d="m3 11 18-5v12L3 14v-3z"></path><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"></path></svg>群公告：编号1-484，今晚和明天完成续费工作，这两天完成续费，可以参与10月份不满4100点免费赠送活动...</span>
+            <span style="font-weight:600; cursor:pointer;">收起 ▴</span>
+          </div>
+
+          <!-- Floating Jump to Unread Pill -->
+          <div class="unread-jump-banner">
+            <span>↓ 有 3 条未读消息 · 点击直达未读起点</span>
+          </div>
+
+          <!-- Message Stream (Strictly Chronological: Oldest at Top, Newest at Bottom) -->
+          <div class="message-stream">
+            <div class="time-divider"><span class="time-badge">21:40</span></div>
+
+            <!-- Message Group 1 (Same Sender in Same Minute - Clustered!) -->
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-teal">枫</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>枫声由何来</span>
+                  <span class="msg-time-inline">21:40</span>
+                </div>
+                <!-- Bubble 1 -->
+                <div class="msg-bubble">
+                  涨了我们没有的
+                </div>
+                <!-- Bubble 2 (Clustered, No repeated Avatar/Name!) -->
+                <div class="msg-bubble msg-bubble-continued">
+                  我们有的都跌
+                </div>
+              </div>
+            </div>
+
+            <div class="time-divider"><span class="time-badge">21:52</span></div>
+
+            <!-- Message Group 2 -->
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-rose">给</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>给我一杯LeLeTea</span>
+                  <span class="msg-time-inline">21:52</span>
+                </div>
+                <div class="msg-bubble">
+                  明天会有根大阳线吗
+                </div>
+              </div>
+            </div>
+
+            <!-- Message Group 3 (Same user, 2 continuous messages in 21:55 - Clustered!) -->
+            <div class="time-divider"><span class="time-badge">21:55</span></div>
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-blue">用</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>用户8220002834</span>
+                  <span class="msg-time-inline">21:55</span>
+                </div>
+                <div class="msg-bubble">
+                  [允悲]明天的事情明天说，哈哈哈哈
+                </div>
+                <div class="msg-bubble msg-bubble-continued">
+                  昨天都等着今天普涨的，结果3500多家跌
+                </div>
+              </div>
+            </div>
+
+            <!-- Unread Boundary Line -->
+            <div class="unread-divider">
+              <div class="unread-line"></div>
+              <div class="unread-badge">
+                <div class="unread-dot"></div>
+                <span>以下为未读消息 (3 条新消息)</span>
+              </div>
+              <div class="unread-line"></div>
+            </div>
+
+            <!-- Unread Message 1 -->
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-blue">用</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>用户8220002834</span>
+                  <span class="msg-time-inline">21:56</span>
+                </div>
+                <div class="msg-bubble">
+                  剩下涨的里面大于5涨幅180家都没
+                </div>
+              </div>
+            </div>
+
+            <!-- Unread Message 2 -->
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-teal">枫</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>枫声由何来</span>
+                  <span class="msg-time-inline">21:57</span>
+                </div>
+                <div class="msg-bubble">
+                  <div class="msg-mention-tag">@提到你</div>
+                  @SomeBule 从今天开始，每一天对明天的期待就是又要砸一根大阴线给我
+                </div>
+              </div>
+            </div>
+
+            <!-- Unread Message 3 (Newest at the bottom!) -->
+            <div class="msg-group">
+              <div class="msg-avatar avatar-initial avatar-teal">枫</div>
+              <div class="msg-content-stack">
+                <div class="msg-sender-info">
+                  <span>枫声由何来</span>
+                  <span class="msg-time-inline">21:58</span>
+                </div>
+                <div class="msg-bubble">
+                  真砸了，就骂主力，不咋那就，嘿嘿嘿
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Footer -->
+          <footer class="app-footer">
+            <span>MVP 专注浏览模式 · 已支持同分同人消息聚合、未读跳转分割线、最新置底与免打扰系统通知</span>
+            <span style="font-family:ui-monospace, monospace;">20 条消息 (已到达底部)</span>
+          </footer>
+        </main>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

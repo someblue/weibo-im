@@ -43,3 +43,7 @@ next-env.d.ts
 # Tauri
 src-tauri/target/
 src-tauri/gen/
+
+dev.log
+dev.pid
+

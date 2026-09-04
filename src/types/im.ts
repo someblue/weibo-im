@@ -1,0 +1,91 @@
+export interface WeiboUser {
+  id: number | string;
+  name: string;
+  screen_name?: string;
+  profile_image_url: string;
+  avatar_large?: string;
+  verified: boolean;
+  verified_type?: number;
+  type?: number; // 1: user, 2: group, 12: system folder, 3: board
+  remindSetting?: number; // 1: mute (免打扰), 2: normal
+  creator?: number;
+  admins?: number[];
+  member_count?: number;
+  max_member_count?: number;
+  description?: string;
+}
+
+export interface WeiboUrlObject {
+  url_ori: string;
+  object?: {
+    object_type?: string;
+    display_name?: string;
+    object?: {
+      display_name?: string;
+      image?: { url: string; width?: number; height?: number };
+      summary?: string;
+      target_url?: string;
+      author?: { display_name?: string };
+    };
+  };
+}
+
+export interface WeiboMessage {
+  id: number | string;
+  mid?: number | string;
+  text?: string;
+  content?: string;
+  created_at?: string;
+  time?: number;
+  sender_id?: number;
+  from_uid?: number;
+  sender_screen_name?: string;
+  from_user?: WeiboUser;
+  sender?: WeiboUser;
+  recipient_id?: number;
+  media_type?: number;
+  fids?: (number | string)[];
+  imageUrl?: string;
+  type?: number;
+  sub_type?: number;
+  recall_status?: number;
+  isRecalled?: boolean;
+  isJoinNotice?: boolean;
+  group_chat_xinfo?: {
+    at?: number;
+  };
+  annotations?: {
+    smart_search?: { is_complete?: number };
+  };
+  url_objects?: WeiboUrlObject[];
+  isSelf?: boolean;
+}
+
+export interface WeiboBulletin {
+  bulletin_id?: number | string;
+  content?: string;
+  group_id?: number | string;
+  sender_uid?: number;
+  time?: number;
+  is_top?: number;
+  [key: string]: unknown;
+}
+
+export interface WeiboContact {
+  user: WeiboUser;
+  message: WeiboMessage;
+  unread_count: number;
+  bulletin?: WeiboBulletin;
+  is_top?: boolean;
+  isMuted?: boolean;
+  hasMention?: boolean;
+}
+
+export type IMFilterType = "all" | "unread" | "group" | "dm";
+
+export interface IMSettings {
+  doNotDisturb: boolean;
+  soundEnabled: boolean;
+  desktopNotification: boolean;
+  notifyOnMentionOnly: boolean;
+}

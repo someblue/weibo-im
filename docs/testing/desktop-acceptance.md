@@ -18,6 +18,8 @@
 | APP-PERSIST | 修改静音/已有归档，退出重开 | 相同账号/会话设置与缓存保留；账号变化隔离 | 原生 UI |
 | PKG-06 | 扫描 bundle和打包清单 | 无 .local/.env/Cookie/真实历史抓包/开发机绝对源码路径依赖 | 构建扫描 |
 
-`pnpm test:desktop` 的 Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
+`pnpm test:desktop` 必须搬移到系统临时目录，而不是仓库的 artifacts 子目录：后者会让 Node 沿父目录找到开发 node_modules，掩盖包内漏依赖。最终构建会重新复制保留相对软链接的 runtime、逐条验证清单后签名，因为 Tauri resources 的目录复制会遗漏 pnpm 软链接。
+
+Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
 
 macOS 原生 UI 自动化依赖辅助功能授权。本机权限不具备时不得绕过；保留人工 APP-* 验收项，并说明已执行的原生启动/网络/生命周期范围。无真实新消息或正数未读时，相应项目记未测，不制造消息或谎称通过。

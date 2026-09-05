@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
+import os from "node:os";
 import { chromium, webkit, expect } from "@playwright/test";
 
 const token = randomBytes(32).toString("hex");
@@ -19,7 +20,7 @@ let output = "";
 
 before(async () => {
   mkdirSync("artifacts", { recursive: true });
-  directory = mkdtempSync(path.resolve("artifacts/desktop-relocated-"));
+  directory = mkdtempSync(path.join(os.tmpdir(), "weibo-desktop-relocated-"));
   cpSync(process.env.DESKTOP_RUNTIME_DIR || "src-tauri/runtime", directory, { recursive: true, verbatimSymlinks: true });
   manifest = JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8"));
   child = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {

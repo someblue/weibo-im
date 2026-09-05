@@ -1,6 +1,6 @@
 # 微博私信客户端
 
-只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、未读和通知设置。不发送消息、不管理群。当前可验收运行形态为本地 Web 服务；Tauri 正式独立发布尚未验收。
+只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、未读和通知设置。不发送消息、不管理群。支持本地 Web，以及自带 Node 生产服务的 macOS arm64 Tauri App；验收范围见桌面报告，不把浏览器测试当作原生验收。
 
 ## 本地运行
 
@@ -18,6 +18,21 @@ pnpm dev --hostname 127.0.0.1
 - Cookie 不能写入代码、聊天报告、截图或提交。`.local/` 已忽略，文件建议权限 `600`。服务只绑定 loopback，不要将带有你会话的代理暴露到公网。
 
 历史版本把 Cookie 与真实消息样本提交到了 `src/lib/`；本次从工作树移除并保留本机 ignored 备份，不重写 Git 历史。**请在微博端使旧会话失效/重新登录**；当前删除不能消除既有 Git 历史中的凭据。
+
+## macOS 桌面版
+
+```bash
+pnpm tauri:build
+open "src-tauri/target/release/bundle/macos/Weibo IM.app"
+```
+
+构建自动生成 standalone/static/public 并附带 Node，不再消费 `out`。把 App 移到应用程序目录即可使用，无需启动3000、pnpm或终端。产物内 `Contents/Resources/runtime/manifest.json` 记录版本、build ID及文件指纹。
+
+首次使用：将自己的会话 JSON 安全放到 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`（目录700、文件600）；不复制到 App 内。当前没有图形化登录/钥匙串集成；过期时更新此私有文件再重试。开发版的 `.local` 与桌面数据目录相互独立。
+
+App 仅监听 `127.0.0.1:43183` 并采用每次启动认证，不能直接用浏览器裸访问该地址。`desktop.log` 与 `runtime.json` 位于同一应用数据目录，后者不含 token。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。
+
+本版本为本机 arm64 内部构建，未做 Developer ID 公证与自动升级。不同机器需配置其自己的会话；不能宣称完整跨平台发布。
 
 ## 架构
 
@@ -40,6 +55,7 @@ pnpm test:e2e
 pnpm exec tsc --noEmit
 pnpm lint
 pnpm build
+pnpm test:desktop
 ```
 
 第一次浏览器测试需 `pnpm exec playwright install chromium`。自动化使用合成数据和被拦截的 HTTP，不代表微博真实服务及操作系统通知已验证；测试证据和缺口以 `docs/testing/acceptance-report.md` 为准。
@@ -50,11 +66,13 @@ pnpm build
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
 - `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。
 - `docs/testing/task-breakdown.md`：Astro/Gemini 分工、接口合同。
-- `docs/testing/gemini-*-report.md`：子 Agent 实施证据。
+- `docs/testing/gemini-*-report.md`：前一轮历史实现记录，不是当前桌面验收依据。
+- `docs/retrospective-2026-09-05.md`：重新核验的需求、事故链与工程约束。
+- `docs/testing/desktop-acceptance.md`：桌面产物、生命周期、安全与真实上游验收规范。
 
 ## 明确限制
 
 - 微博 WebIM 是非公开集成，协议或登录态可能变化。最新页轮询不是持久消息队列：离线/消息爆发超过一页时，不能保证无遗漏，需要历史追赶。
 - 撤回缓存只保存本机实际捕获的内容，隔离账号与会话；不是不可篡改数据库。没有捕获过的正文不能恢复。
 - 当前免打扰为客户端设置，不保证同步远端微博设置；系统通知还受浏览器和操作系统权限约束。
-- `pnpm build` 构建 Next 服务，不是静态 `out`。Tauri dev 可借用本地服务，旧的 `tauri:build` 静态配置不满足独立客户端发布要求，勿当成正式构建入口。正式桌面迁移见 ADR-0002。
+- `pnpm build` 只构建 Next；`pnpm tauri:build` 才生成桌面完整产物。不要手工改包内入口脚本冒充新版本；运行时修订和取舍见 ADR-0002。

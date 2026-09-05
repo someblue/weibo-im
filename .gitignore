@@ -53,3 +53,4 @@ dev.pid
 /artifacts/
 /src/lib/weibo-session.json
 /src/lib/weibo-mock-data.json
+/src-tauri/runtime/

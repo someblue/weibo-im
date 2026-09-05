@@ -1,0 +1,23 @@
+# 桌面交付验收规范
+
+每次发布记录：Git revision/dirty、Next build ID、bundle 哈希、CPU 架构、实际启动路径/进程、端口、日期、执行命令与退出码。不保存会话 Cookie 或真实消息正文。旧 Web 报告不是本规范通过记录。
+
+| ID | Given / When | Then（必须断言） | 验证层 |
+| --- | --- | --- | --- |
+| PKG-01 | 无 out，运行 `pnpm tauri:build` | 自动生成新 standalone/static/public/Node；包内清单与健康检查 build ID 一致 | 构建/产物 |
+| PKG-02 | 将 bundle 拷到其他目录，PATH 无 Node/pnpm | 仍能提供首页、JS、动态 API，不读取源码目录 | `pnpm test:desktop` 搬移随包 runtime |
+| PKG-03 | 关闭 3000、终端和工具后打开 App | 原生窗口显示本版 UI；自身 Node 只监听 loopback43183 | 原生冷启动 |
+| PKG-04 | 端口43183被陌生进程占用 | 失败，不导航陌生服务、不 kill 陌生进程 | 原生负例 |
+| PKG-05 | 正常退出、异常终止父进程 | 本次 Node 被回收；重启正常；无孤儿监听 | 原生生命周期 |
+| SEC-02 | 无 token、错 token、伪 Host、跨站 Origin | 401/403；bootstrap 不缓存，cookie HttpOnly/SameSite；外站不可读代理 | 随包生产 API |
+| AUTH-02 | 干净应用数据目录/失效 Cookie | 明确错误，无兜底聊天；设置有效凭据后重试恢复 | 随包 API/真实上游 |
+| APP-READ | 已有未读>0的真实群/私信，原生窗口打开并渲染 | 自动 POST 对应会话，业务成功后 UI及重新查询 contacts均为0；失败保留未读 | 原生 UI+真实上游 |
+| APP-ISO | 原生窗口A/B/A快速切换，两群及DM各有独立内容 | 切换即清旧内容，响应归属一致，历史/poll迟到不能串台 | 原生 UI；补充 mock竞态 |
+| APP-LIVE | 活动会话出现真实后续消息 | 无手动刷新，poll后出现一次且位于末尾 | 原生 UI+真实上游 |
+| APP-MEDIA | 原生打开真实图片、加载历史 | 图片可见且可缩放/拖动，历史游标不污染另一会话 | 原生 UI+真实上游 |
+| APP-PERSIST | 修改静音/已有归档，退出重开 | 相同账号/会话设置与缓存保留；账号变化隔离 | 原生 UI |
+| PKG-06 | 扫描 bundle和打包清单 | 无 .local/.env/Cookie/真实历史抓包/开发机绝对源码路径依赖 | 构建扫描 |
+
+`pnpm test:desktop` 的 Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
+
+macOS 原生 UI 自动化依赖辅助功能授权。本机权限不具备时不得绕过；保留人工 APP-* 验收项，并说明已执行的原生启动/网络/生命周期范围。无真实新消息或正数未读时，相应项目记未测，不制造消息或谎称通过。

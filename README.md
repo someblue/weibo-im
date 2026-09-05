@@ -1,121 +1,59 @@
-# 微博私信 桌面客户端 (Weibo IM)
+# 微博私信客户端
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
-[![Next.js](https://img.shields.io/badge/Next.js-v16-black?logo=next.js&logoColor=white)](https://nextjs.org/)
-[![React](https://img.shields.io/badge/React-v19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind-v4-38B2AC?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
-[![shadcn/ui](https://img.shields.io/badge/shadcn%2Fui-latest-black)](https://ui.shadcn.com/)
+只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、未读和通知设置。不发送消息、不管理群。当前可验收运行形态为本地 Web 服务；Tauri 正式独立发布尚未验收。
 
-> 基于 **Tauri 2 + Next.js + React 19 + shadcn/ui + Tailwind CSS** 构建的轻量级微博私信桌面客户端。
-
----
-
-## 📌 项目定位
-
-将网页版微博私信封装为独立的跨平台桌面即时通讯应用：
-- **沉浸专注**：剥离微博主站信息流，专注于私信对话沟通与快捷回复。
-- **桌面原生体验**：提供独立应用窗口、快捷唤醒、macOS / Windows 系统托盘与原生未读消息通知。
-- **轻量低占用**：基于 Rust & 系统原生 WebView 核心，内存与 CPU 资源占用显著低于传统 Electron 方案。
-
----
-
-## 🛠 技术栈
-
-| 层次 | 技术选型 | 说明 |
-| :--- | :--- | :--- |
-| **桌面运行时** | [Tauri v2](https://v2.tauri.app/) | Rust 驱动的安全、轻量跨平台桌面应用外壳 |
-| **前端框架** | [Next.js 16](https://nextjs.org/) (App Router) | React 19 + SSG 静态导出 (`output: 'export'`) |
-| **UI 组件库** | [shadcn/ui](https://ui.shadcn.com/) | 现代化无头 UI 组件体系 (Base UI + Tailwind) |
-| **样式体系** | [Tailwind CSS v4](https://tailwindcss.com/) | 新一代 CSS 原子样式引擎与主题变量体系 |
-| **图标库** | [lucide-react](https://lucide.dev/) | 统一且美观的矢量图标 |
-| **包管理** | [pnpm](https://pnpm.io/) | 高效硬链接包管理器 |
-
----
-
-## 📂 项目结构
-
-```text
-weibo-im/
-├── src/                      # 前端源码 (Next.js App Router)
-│   ├── app/                  # 页面路由与主界面
-│   │   ├── globals.css       # 全局样式与 Tailwind 主题变量
-│   │   ├── layout.tsx        # 应用根布局
-│   │   └── page.tsx          # 主入口界面
-│   ├── components/           # 组件目录
-│   │   └── ui/               # shadcn/ui 组件 (Button, Card, Input 等)
-│   └── lib/                  # 公共工具函数 (cn 等)
-├── src-tauri/                # Tauri 桌面端工程 (Rust)
-│   ├── capabilities/         # Tauri 权限与功能配置
-│   ├── icons/                # 应用全尺寸图标资源
-│   ├── src/                  # Rust 源码 (lib.rs, main.rs)
-│   ├── Cargo.toml            # Rust 依赖声明
-│   └── tauri.conf.json       # 桌面窗口、编译与打包主配置
-├── public/                   # 静态静态资源
-├── components.json           # shadcn/ui 配置文件
-├── next.config.ts            # Next.js 配置 (已开启静态导出)
-├── package.json              # 前端依赖与 NPM Scripts
-└── README.md
-```
-
----
-
-## 🚀 快速上手
-
-### 1. 环境准备
-
-- **Node.js**: >= 20.0
-- **pnpm**: >= 9.0 (`corepack enable` 或 `npm i -g pnpm`)
-- **Rust 工具链**: `cargo`, `rustc` (通过 [rustup.rs](https://rustup.rs/) 安装)
-- **Tauri 依赖**: 请参考 [Tauri 官方系统先决条件指南](https://v2.tauri.app/start/prerequisites/)
-
-### 2. 安装依赖
+## 本地运行
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
+pnpm dev --hostname 127.0.0.1
 ```
 
-### 3. 开发调试
+浏览器打开 `http://127.0.0.1:3000`。必须配置自己的有效微博会话；未配置/过期会显示错误，不再用其他会话的历史样本伪装真实数据。
 
-- **启动网页端预览**：
-  ```bash
-  pnpm dev
-  ```
-  在浏览器访问 `http://localhost:3000`。
+仅服务端使用以下配置，勿放入 `NEXT_PUBLIC_*`：
 
-- **启动 Tauri 桌面应用调试**：
-  ```bash
-  pnpm tauri:dev
-  ```
-  会自动启动 Next.js 并在原生桌面窗口中加载调试。
+- `WEIBO_COOKIE`：当前账号微博 Cookie；或 `WEIBO_SESSION_FILE` 指定 JSON 文件（形如 `{"cookie":"你的会话"}`），默认 `.local/weibo-session.json`。
+- `WEIBO_ACCOUNT_ID`：可选的已核实自己微博 UID，用于识别自己发送的消息；不配置时不猜测身份。
+- Cookie 不能写入代码、聊天报告、截图或提交。`.local/` 已忽略，文件建议权限 `600`。服务只绑定 loopback，不要将带有你会话的代理暴露到公网。
 
-### 4. 构建打包
 
-- **导出前端静态资源**：
-  ```bash
-  pnpm build
-  ```
+## 架构
 
-- **打包跨平台桌面可执行文件 / 安装包**：
-  ```bash
-  pnpm tauri:build
-  ```
-  打包产物将输出在 `src-tauri/target/release/bundle/` 目录下（macOS `.dmg` / `.app`，Windows `.msi` / `.exe`）。
+```text
+UI (src/components/im)
+  → 客户端会话控制器 / transport (src/client/im)
+  → API 边界 (src/app/api)
+  → 微博协议、session、归一化 (src/server/weibo)
+纯领域规则：src/domain/im
+决策与回归：docs/adr、docs/testing、tests
+```
 
----
+会话按账号+类型+ID 隔离。初始化/切换/分页/poll 使用取消与请求身份校验；已读只在远端确认后更新，加载失败不清红点。接口错误不是空会话，也不是演示数据。图片代理限制上游域名，不对任意地址转发 Cookie。
 
-## 🗺 演进规划 (Roadmap)
+## 检查
 
-- [x] 初始化工程脚手架 (Tauri 2 + Next.js 16 + shadcn/ui + Tailwind CSS v4)
-- [x] 配置 Next.js SSG 静态导出与 Tauri 本地加载流程
-- [ ] 封装微博网页版私信容器 (WebView / WebviewWindow 隔离与登录凭据保持)
-- [ ] 系统托盘支持 (System Tray & 快捷菜单)
-- [ ] 桌面原生通知与新消息角标提示
-- [ ] 自定义标题栏 (Traffic Lights 深度融合)
-- [ ] 全局快捷键呼出与防失焦沉浸模式
+```bash
+pnpm test
+pnpm test:e2e
+pnpm exec tsc --noEmit
+pnpm lint
+pnpm build
+```
 
----
+第一次浏览器测试需 `pnpm exec playwright install chromium`。自动化使用合成数据和被拦截的 HTTP，不代表微博真实服务及操作系统通知已验证；测试证据和缺口以 `docs/testing/acceptance-report.md` 为准。
 
-## 📄 开源许可
+## 阅读入口
 
-本项目基于 [MIT](LICENSE) 许可证分发。
+- `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
+- `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
+- `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。
+- `docs/testing/task-breakdown.md`：Astro/Gemini 分工、接口合同。
+- `docs/testing/gemini-*-report.md`：子 Agent 实施证据。
+
+## 明确限制
+
+- 微博 WebIM 是非公开集成，协议或登录态可能变化。最新页轮询不是持久消息队列：离线/消息爆发超过一页时，不能保证无遗漏，需要历史追赶。
+- 撤回缓存只保存本机实际捕获的内容，隔离账号与会话；不是不可篡改数据库。没有捕获过的正文不能恢复。
+- 当前免打扰为客户端设置，不保证同步远端微博设置；系统通知还受浏览器和操作系统权限约束。
+- `pnpm build` 构建 Next 服务，不是静态 `out`。Tauri dev 可借用本地服务，旧的 `tauri:build` 静态配置不满足独立客户端发布要求，勿当成正式构建入口。正式桌面迁移见 ADR-0002。

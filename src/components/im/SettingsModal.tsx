@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { requestNotificationPermission, sendDesktopNotification, playMessageSound } from "@/lib/weibo-service";
+import { requestNotificationPermission, sendDesktopNotification, playMessageSound } from "@/client/im/notifications";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -32,22 +32,27 @@ export function SettingsModal({
     return "default";
   });
 
-  // ESC key to close modal
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    if (!isOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen) {
+    return null;
+  }
 
   const handleRequestPerm = async () => {
-    const res = await requestNotificationPermission();
-    setPerm(res);
-    if (res === "granted") {
+    const result = await requestNotificationPermission();
+    setPerm(result);
+    if (result === "granted") {
       sendDesktopNotification("微博私信桌面端", {
         body: "系统桌面通知已成功开启！新消息将实时推送提醒。",
       });
@@ -58,15 +63,14 @@ export function SettingsModal({
     if (settings.soundEnabled) {
       playMessageSound();
     }
-    sendDesktopNotification("河湾读书群", {
-      body: "【测试通知】样例成员18：@DemoMember 收到一条测试即时消息！",
+    sendDesktopNotification("微博即时通知", {
+      body: "【测试通知】收到一条测试即时消息！",
     });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 select-none animate-fade-in">
       <div className="w-full max-w-md bg-white border border-[#E5DFD5] rounded-2xl shadow-xl overflow-hidden flex flex-col">
-        {/* Header */}
         <div className="p-4 border-b border-[#E5DFD5] bg-[#FAF8F5] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-orange-600" />
@@ -80,9 +84,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Body */}
         <div className="p-5 space-y-3.5 text-xs text-stone-700 bg-white">
-          {/* Global DND */}
           <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8]">
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 font-medium text-stone-900">
@@ -105,7 +107,6 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* Sound Notification */}
           <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8]">
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 font-medium text-stone-900">
@@ -123,7 +124,9 @@ export function SettingsModal({
             <button
               onClick={() => {
                 const next = !settings.soundEnabled;
-                if (next) playMessageSound();
+                if (next) {
+                  playMessageSound();
+                }
                 onUpdateSettings({ ...settings, soundEnabled: next });
               }}
               className={`w-11 h-6 flex items-center rounded-full p-1 cursor-pointer transition-colors ${
@@ -134,7 +137,6 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* Desktop Notification System Permission */}
           <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8] space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 font-medium text-stone-900">
@@ -182,7 +184,6 @@ export function SettingsModal({
           </div>
         </div>
 
-        {/* Footer */}
         <div className="p-3.5 bg-[#FAF8F5] border-t border-[#E5DFD5] flex justify-end">
           <button
             onClick={onClose}

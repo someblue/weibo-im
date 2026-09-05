@@ -11,30 +11,43 @@ import {
   Users,
   Sparkles,
   SlidersHorizontal,
-  X
+  X,
+  RefreshCw,
+  AlertCircle,
+  Loader2,
 } from "lucide-react";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { formatSmartTime } from "@/lib/utils";
+import {
+  filterContacts,
+  getContactConversationKey,
+  getConversationTestId,
+} from "@/domain/im/conversation";
 
 interface ConversationListProps {
   isLive?: boolean;
   contacts: WeiboContact[];
-  selectedId: number | string | null;
-  onSelect: (contact: WeiboContact) => void;
+  selectedKey: string | null;
+  onSelectKey: (conversationKey: string) => void;
   filter: IMFilterType;
-  onFilterChange: (f: IMFilterType) => void;
+  onFilterChange: (nextFilter: IMFilterType) => void;
   searchQuery: string;
-  onSearchChange: (q: string) => void;
+  onSearchChange: (nextQuery: string) => void;
   globalDnd: boolean;
   onToggleGlobalDnd: () => void;
   onOpenSettings: () => void;
   onOpenFeasibility: () => void;
+  accountId?: string;
+  accountName?: string;
+  contactsLoading?: boolean;
+  contactsError?: string | null;
+  onRetryContacts?: () => void;
 }
 
 export function ConversationList({
   contacts,
-  selectedId,
-  onSelect,
+  selectedKey,
+  onSelectKey,
   filter,
   onFilterChange,
   searchQuery,
@@ -44,60 +57,53 @@ export function ConversationList({
   onOpenSettings,
   onOpenFeasibility,
   isLive = true,
+  accountId = "",
+  accountName = "",
+  contactsLoading = false,
+  contactsError = null,
+  onRetryContacts,
 }: ConversationListProps) {
-  // Counts
   const totalCount = contacts.length;
-  const unreadCount = contacts.reduce((sum, c) => sum + (c.unread_count || 0), 0);
+  const unreadCount = contacts.reduce(
+    (accumulator, contactItem) => accumulator + (contactItem.unread_count || 0),
+    0
+  );
 
-  const filteredContacts = contacts.filter((c) => {
-    // 1. Search text
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchName = c.user.name?.toLowerCase().includes(q);
-      const matchMsg = c.message?.text?.toLowerCase().includes(q);
-      if (!matchName && !matchMsg) return false;
-    }
+  const displayedContacts = filterContacts(contacts, filter, searchQuery);
 
-    // 2. Tab filter
-    if (filter === "unread") {
-      return c.unread_count > 0 || c.hasMention;
-    }
-    if (filter === "group") {
-      return c.user.type === 2;
-    }
-    if (filter === "dm") {
-      return c.user.type === 1 || c.user.type === undefined;
-    }
-    return true;
-  });
+  const displayName = accountName || (accountId ? "账号: " + accountId : "我的微博");
 
   return (
     <aside className="w-80 md:w-88 flex-shrink-0 border-r border-[#E5DFD5] bg-[#F5F2EC] flex flex-col h-full select-none">
-      {/* Sidebar Header */}
       <div className="p-3.5 border-b border-[#E5DFD5] flex items-center justify-between bg-[#F5F2EC]">
-        <div className="flex items-center gap-2.5">
-          <div className="relative">
-            <WeiboAvatar
-              src="https://tva4.sinaimg.cn/crop.0.0.199.199.50/a8b75167gw1e6slhxc191j205k05kwen.jpg"
-              name="DemoMember"
-              size="sm"
-            />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="relative flex-shrink-0">
+            <WeiboAvatar name={displayName} size="sm" />
             <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
           </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-stone-900">DemoMember</span>
-              <Badge variant="outline" className="text-[9px] px-1 py-0 h-3.5 text-orange-700 border-orange-300 bg-orange-50 font-semibold">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-semibold text-stone-900 truncate">
+                {displayName}
+              </span>
+              <Badge
+                variant="outline"
+                className="text-[9px] px-1 py-0 h-3.5 text-orange-700 border-orange-300 bg-orange-50 font-semibold flex-shrink-0"
+              >
                 在线
               </Badge>
             </div>
-            <p className="text-[10px] text-stone-500 truncate max-w-[130px]">
-              {isLive ? "● 微博真实数据已连通" : (globalDnd ? "🔕 全局免打扰已开启" : "微博私信桌面端")}
+            <p className="text-[10px] text-stone-500 truncate max-w-[140px]">
+              {isLive
+                ? "● 微博数据已连通"
+                : globalDnd
+                ? "🔕 全局免打扰已开启"
+                : "微博私信桌面端"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 flex-shrink-0">
           <button
             onClick={onToggleGlobalDnd}
             title={globalDnd ? "关闭全局免打扰" : "开启全局免打扰"}
@@ -126,15 +132,16 @@ export function ConversationList({
         </div>
       </div>
 
-      {/* Search Input with ESC Clear */}
       <div className="p-2.5 border-b border-[#E5DFD5]">
         <div className="relative flex items-center">
           <Search className="absolute left-2.5 h-3.5 w-3.5 text-stone-400 pointer-events-none" />
           <Input
             value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") onSearchChange("");
+            onChange={(event) => onSearchChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                onSearchChange("");
+              }
             }}
             placeholder="搜索联系人、群聊或历史 (ESC 清空)..."
             className="h-8 pl-8 pr-7 text-xs bg-white border-[#E2DBD0] text-stone-800 placeholder:text-stone-400 focus-visible:ring-orange-500/40 rounded-lg shadow-2xs"
@@ -150,7 +157,6 @@ export function ConversationList({
         </div>
       </div>
 
-      {/* Filter Tabs */}
       <div className="flex items-center gap-1 px-3 py-1.5 border-b border-[#E5DFD5] bg-[#F5F2EC] text-[11px]">
         <button
           onClick={() => onFilterChange("all")}
@@ -199,29 +205,56 @@ export function ConversationList({
         </button>
       </div>
 
-      {/* Contacts List */}
+      {contactsError && (
+        <div
+          role="alert"
+          className="m-3 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="h-4 w-4 text-rose-600 flex-shrink-0" />
+            <span className="truncate">{contactsError}</span>
+          </div>
+          {onRetryContacts && (
+            <button
+              onClick={onRetryContacts}
+              className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>重试</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto divide-y divide-[#EAE4DB]">
-        {filteredContacts.length === 0 ? (
+        {contactsLoading && contacts.length === 0 ? (
+          <div className="p-8 text-center text-xs text-stone-400 flex flex-col items-center justify-center gap-2">
+            <Loader2 className="h-5 w-5 animate-spin text-orange-500" />
+            <span>正在加载会话列表...</span>
+          </div>
+        ) : displayedContacts.length === 0 ? (
           <div className="p-8 text-center text-xs text-stone-400">
             没有符合条件的会话
           </div>
         ) : (
-          filteredContacts.map((contact) => {
-            const isSelected = String(contact.user.id) === String(selectedId);
+          displayedContacts.map((contact) => {
+            const conversationKey = getContactConversationKey(contact);
+            const isSelected = conversationKey === selectedKey;
             const isGroup = contact.user.type === 2;
-            const hasUnread = contact.unread_count > 0;
+            const hasUnread = (contact.unread_count || 0) > 0;
+            const testIdentifier = getConversationTestId(isGroup, contact.user.id);
 
             return (
               <div
-                key={String(contact.user.id)}
-                onClick={() => onSelect(contact)}
+                key={conversationKey}
+                data-testid={testIdentifier}
+                onClick={() => onSelectKey(conversationKey)}
                 className={`flex items-start gap-3 p-3 cursor-pointer transition-colors relative border-l-3 ${
                   isSelected
                     ? "bg-white border-orange-500 shadow-2xs"
                     : "border-transparent hover:bg-[#EFEAE1]"
                 }`}
               >
-                {/* Avatar with Badges & Fallback */}
                 <WeiboAvatar
                   src={
                     contact.user.avatar_large ||
@@ -234,7 +267,6 @@ export function ConversationList({
                   size="lg"
                 />
 
-                {/* Content */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-baseline justify-between gap-1 mb-1">
                     <div className="flex items-center gap-1 min-w-0">
@@ -250,7 +282,6 @@ export function ConversationList({
                     </span>
                   </div>
 
-                  {/* Snippet + Badges */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-stone-600 truncate">
                       {contact.hasMention && (
@@ -259,13 +290,15 @@ export function ConversationList({
                         </span>
                       )}
                       <span className="truncate">
-                        {contact.message?.text || "发来了一条消息"}
+                        {contact.message?.text || contact.message?.content || "发来了一条消息"}
                       </span>
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-shrink-0">
                       {contact.isMuted && (
-                        <span title="免打扰已开启"><BellOff className="h-3 w-3 text-stone-400" /></span>
+                        <span title="免打扰已开启">
+                          <BellOff className="h-3 w-3 text-stone-400" />
+                        </span>
                       )}
                       {hasUnread && (
                         <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white min-w-4 text-center shadow-2xs">
@@ -283,5 +316,3 @@ export function ConversationList({
     </aside>
   );
 }
-
-

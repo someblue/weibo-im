@@ -11,6 +11,9 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "src-tauri/**",
+    "test-results/**",
+    "playwright-report/**",
+    "artifacts/**",
   ]),
 ]);
 

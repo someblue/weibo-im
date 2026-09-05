@@ -1,0 +1,485 @@
+{
+  "baseline": "8520bd14622d31f8de7873155883818f7ed2dda3",
+  "date": "2026-09-05",
+  "notCommittedOrPushed": true,
+  "privateCredentialMatches": 0,
+  "excluded": [
+    "design/",
+    ".local/",
+    ".git/",
+    "node_modules/",
+    ".next/",
+    "raw agent logs",
+    "legacy real message samples"
+  ],
+  "files": [
+    {
+      "path": ".gitignore",
+      "sha256": "be38665ce9da28ee63cf4b5dcb3742abbd35a8de6ae6e4f7e347fef198f3b89c"
+    },
+    {
+      "path": "AGENTS.md",
+      "sha256": "63f2c50380ed6303237cce215ce27af1d620d094c215e28d1b1538a3c070e3bb"
+    },
+    {
+      "path": "CLAUDE.md",
+      "sha256": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49"
+    },
+    {
+      "path": "DELIVERY.md",
+      "sha256": "aafc1c57bc53081943841f3b2bce4efd260d98ba02e8c559926594d87f270298"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "33fc60320a550455b106f03627d2e23e08bafa7232b16d484ca0e8cedb1ed67d"
+    },
+    {
+      "path": "README.md",
+      "sha256": "ddcbcde4d793c07f5ac22f4cd9cb090845fa832a1437fd46d4cd61a349168fc3"
+    },
+    {
+      "path": "components.json",
+      "sha256": "7f89b1e9e3995be8620be3162df8e08b7dd512f894fb0accb559193138fdc390"
+    },
+    {
+      "path": "docs/adr/0001-conversation-consistency.md",
+      "sha256": "c27645607bffa89859e761ea321471376c4928a8ee29896bfd140fb977365ad5"
+    },
+    {
+      "path": "docs/adr/0002-desktop-runtime.md",
+      "sha256": "6286c243cb952ea0a5315eecc8d8b09fc95ce1387a40b73a8d84e9358ea527cd"
+    },
+    {
+      "path": "docs/testing/acceptance-report.md",
+      "sha256": "d3205cc427fa70509a811c65b26224e3514161ce11fd023b58d64453c3af886d"
+    },
+    {
+      "path": "docs/testing/agent-routing.txt",
+      "sha256": "0b60556dd96e973d88e529143cdf57f1e6096f17fec26c4647469c028936faa5"
+    },
+    {
+      "path": "docs/testing/e2e-acceptance.md",
+      "sha256": "14c66e93ee1e6c6c6031d7143a94e0be8243e099e5b3239be83fc74421f03a9f"
+    },
+    {
+      "path": "docs/testing/evidence/01-poll-isolation.png",
+      "sha256": "8c635f8d9d7611815668d035c77f17203fad1fe5cd2c424507c31e0a8890a48c"
+    },
+    {
+      "path": "docs/testing/evidence/02-read-retry.png",
+      "sha256": "366463bc79773066b237f615dcad096b9c93c69943f07d47ef12c4440fe0a4c4"
+    },
+    {
+      "path": "docs/testing/evidence/03-read-watermark.png",
+      "sha256": "cb1daa8e36071f25698f2bf825984713554aa73d4f312c45b2677f3b60511eaa"
+    },
+    {
+      "path": "docs/testing/evidence/astro-build.txt",
+      "sha256": "26d84c397a4837f4cd374377283f92e9d0ce6c5e50fc9ba046ddf9bbe49d189f"
+    },
+    {
+      "path": "docs/testing/evidence/astro-e2e.txt",
+      "sha256": "f04900bf86a211ba8bf917a480fc1c5ceba7393a5a5eb87d6a23e8186cb3f843"
+    },
+    {
+      "path": "docs/testing/evidence/astro-lint.txt",
+      "sha256": "2f387ba5fdd61f8884abf5740feff766b9e8d2afec6b83b865d7dccbe8a552df"
+    },
+    {
+      "path": "docs/testing/evidence/astro-typecheck.txt",
+      "sha256": "f0b1559755447381e5735ec8547e5efdbc6852f4cdd47c6871eb787e9445807a"
+    },
+    {
+      "path": "docs/testing/evidence/astro-unit.txt",
+      "sha256": "c337908d5205a732740d3b3076735bc887dddfd114f2a66bf9cbc432f0c88987"
+    },
+    {
+      "path": "docs/testing/evidence/gemini-backend-console.txt",
+      "sha256": "acd1319051ed769a1ee17af1ee8ab2c5285ce39afdc202561ee763be25697d1f"
+    },
+    {
+      "path": "docs/testing/evidence/gemini-client-console.txt",
+      "sha256": "22e26b7ba5ea35bfbcc9a1a7dc8c9cda801b98decdef0cc2afa7dc26dc518e6e"
+    },
+    {
+      "path": "docs/testing/evidence/gemini-tests-console.txt",
+      "sha256": "5c7387114df1d206b13c87fc5d347a31f4195d8349d7df3ae96be5568f8eee1f"
+    },
+    {
+      "path": "docs/testing/evidence/live-probe.json",
+      "sha256": "f59aab7860b049413a50d03631cfaeb4bbc0ea2805d85618b74240d8a1e8d00c"
+    },
+    {
+      "path": "docs/testing/gemini-backend-report.md",
+      "sha256": "2ce9ce9234ee1beb0df24287bb4847c21548fab359ce0221388b5a89f8b7c0e0"
+    },
+    {
+      "path": "docs/testing/gemini-client-report.md",
+      "sha256": "aafd2258816fc93ebe00c21911c2edea2678b25fa5d07901a336ac0e3fa192bf"
+    },
+    {
+      "path": "docs/testing/gemini-tests-report.md",
+      "sha256": "45c7067ecc25055e8fb4ac2bc4833a0794b0033d9fdfeead30052bd05ec40e44"
+    },
+    {
+      "path": "docs/testing/task-breakdown.md",
+      "sha256": "d747ceb476d2c3495f00bb84f69dfaa79c6245f80033e300f55f63ce78e0d267"
+    },
+    {
+      "path": "eslint.config.mjs",
+      "sha256": "fb6cc687cb2c8e54b4235afe54db6a9d7b15b1afc87cbe085683841465fb2baa"
+    },
+    {
+      "path": "next.config.ts",
+      "sha256": "1b2e91fac34019e21701bd44e9c8b7312264e8c6af641f8594935d4feb95e702"
+    },
+    {
+      "path": "package.json",
+      "sha256": "61afe35d0941c07c20f5c5b44cd0f66014b34dfc765e21e55831cee0c7cd29c1"
+    },
+    {
+      "path": "playwright.config.ts",
+      "sha256": "9e8b35f7d907e36ad7a49d05c53335efcdd9bc8ad45d342efbefab0417882c2f"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "sha256": "7d0a648158edd106fe2a0332aa8aad478af6e925c50374e6d978a2d6de3f6ff8"
+    },
+    {
+      "path": "pnpm-workspace.yaml",
+      "sha256": "57864d9fdaf79edba655b7b38c0d0f6716903cf6049144304e83422483376db2"
+    },
+    {
+      "path": "postcss.config.mjs",
+      "sha256": "dfac7ac2d86d326a0e5adb024e7943c181393ed17a5fcb8f0315b24c7da6ddde"
+    },
+    {
+      "path": "public/file.svg",
+      "sha256": "2b67812c325c199a02536cdbeea0c593a72f707d323b72ee3e08dbab06753bd4"
+    },
+    {
+      "path": "public/globe.svg",
+      "sha256": "b614b9bf183925957661ac851498fe1d8029fd43a62fbfed86f9e2624a57e7cf"
+    },
+    {
+      "path": "public/next.svg",
+      "sha256": "55995dfad6ecb4945a1e856ddca03c5e16aa5bf13fd21b4df6a74ae79357bcfc"
+    },
+    {
+      "path": "public/vercel.svg",
+      "sha256": "f081337b2fee635b455b63275406a3e7f39d6a014e25ad90dab5a67e62a12ac4"
+    },
+    {
+      "path": "public/window.svg",
+      "sha256": "644768c4aaeb4767bce293344eeb0c125fb804a94d801440424072202d85e3a1"
+    },
+    {
+      "path": "src-tauri/.gitignore",
+      "sha256": "646a917f23a3d76736252fac394b218e99c3f2d7f5c4dad9e334563452574cde"
+    },
+    {
+      "path": "src-tauri/Cargo.lock",
+      "sha256": "9f7eeef4509c52fa301ee0fec99bdcc6da1c6ec0dce116a45b877509790726d7"
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "sha256": "c27664f8f66671bf6e6eb0fa9b2faabde2dcf548a65c18dc70e059d38e3595b8"
+    },
+    {
+      "path": "src-tauri/build.rs",
+      "sha256": "b01bb80b64916f502a3033afdb4567227ef2abcc3b938889f02283aefa780fbe"
+    },
+    {
+      "path": "src-tauri/capabilities/default.json",
+      "sha256": "f42df23e82a58aa7dba83cfdbed899bd3da742d38f60e053af702285e3cb98a5"
+    },
+    {
+      "path": "src-tauri/icons/128x128.png",
+      "sha256": "eeebf55d8ffe07348786b9057af253e3ca08c56b6a8f8893826381430e3c0b7b"
+    },
+    {
+      "path": "src-tauri/icons/128x128@2x.png",
+      "sha256": "2998b41d0c9278b08e8b3874e094920034fe983a46053c9d62764225f58ab7b0"
+    },
+    {
+      "path": "src-tauri/icons/32x32.png",
+      "sha256": "aaa96d0c53b756b77c7f46aeb72290f42256c786c69be68f6bcdeb9c7492a48e"
+    },
+    {
+      "path": "src-tauri/icons/Square107x107Logo.png",
+      "sha256": "33446a858d982a529554e562114673f8b15620588137cf0bf6c56a7441c78cd7"
+    },
+    {
+      "path": "src-tauri/icons/Square142x142Logo.png",
+      "sha256": "633d6dba504faa844b309e01272386e4523cddd4a3639c77c0eb5d2ce3eac752"
+    },
+    {
+      "path": "src-tauri/icons/Square150x150Logo.png",
+      "sha256": "d90061ad71e6f5882b759d80cf58cc16aa5021fa29ba4b2614adea982a4d7ee5"
+    },
+    {
+      "path": "src-tauri/icons/Square284x284Logo.png",
+      "sha256": "5feaa4f18f404843551756dd2791d7654ef471b6b007767ae40f60c7aebcad5b"
+    },
+    {
+      "path": "src-tauri/icons/Square30x30Logo.png",
+      "sha256": "68bc1b585f5685e0922f14b1ca7eb2d618213c684c89e759c6a5eb8578c3fe8d"
+    },
+    {
+      "path": "src-tauri/icons/Square310x310Logo.png",
+      "sha256": "5df8d779ab57c63ee06ed237b94c3c0954711e88117dccfa72b2aec5d83b0d80"
+    },
+    {
+      "path": "src-tauri/icons/Square44x44Logo.png",
+      "sha256": "c46208286b1ea1b4841b714972f3cb0a8abc6d3bfa71a29238f7b4d62f511f89"
+    },
+    {
+      "path": "src-tauri/icons/Square71x71Logo.png",
+      "sha256": "cb0ea93cbd13509d32c6bc06da71687e73d673d166fde91b23061771abe16b86"
+    },
+    {
+      "path": "src-tauri/icons/Square89x89Logo.png",
+      "sha256": "2208da1d741a20e902a59d7c39a5e58af74ec823db13113bf8ac6f555fa25bca"
+    },
+    {
+      "path": "src-tauri/icons/StoreLogo.png",
+      "sha256": "9f84d0ce09df51bac0a4855042b3e49b190cc2b9761cd5eab61ebec5cd343820"
+    },
+    {
+      "path": "src-tauri/icons/icon.icns",
+      "sha256": "1535d355994f8ee82da91384d2a29e04d5b4440f3e6051b5c8b06e7a62283693"
+    },
+    {
+      "path": "src-tauri/icons/icon.ico",
+      "sha256": "e38ca88e1d5490f3dcbc3c3fa525f7fcb7b80fff3cb2f3a4eb1b2d018c0915c1"
+    },
+    {
+      "path": "src-tauri/icons/icon.png",
+      "sha256": "6413bfe9d546e5225fc9256a0ecec48df3a1272ea4bdc91c15b8e000222a95d3"
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "sha256": "b3f7406587826fe0b6d35d3a3599383d5b2c7977e990fdd9e04a2a42918b098b"
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "sha256": "abd97f22ef1926fc7b064e7273c0c2d72bbd764503ef5e0f5391e59b7b93f0fa"
+    },
+    {
+      "path": "src-tauri/tauri.conf.json",
+      "sha256": "c9d1717ffeb46ffcf6350477275f445c00a64dc22cd530bff66ed1999581eb68"
+    },
+    {
+      "path": "src/app/api/avatar/route.ts",
+      "sha256": "801b5add0d48818f6b916fe9ff808e03a924ea7633839946dcc07bc6ca38e6c4"
+    },
+    {
+      "path": "src/app/api/weibo/contacts/route.ts",
+      "sha256": "db1926bfd59e19e0be748c417faf16c3acb3d27fc9bf6a94858538a431992689"
+    },
+    {
+      "path": "src/app/api/weibo/messages/route.ts",
+      "sha256": "86946612d1365915468af31fd4d7d21232ace2b0cc5f5a2d652ccde9d665f692"
+    },
+    {
+      "path": "src/app/api/weibo/poll/route.ts",
+      "sha256": "75fdaed96c76a8b88bef2d0d2be2987725c2b3656ea8d6f21bc8799bdf842fc0"
+    },
+    {
+      "path": "src/app/api/weibo/read/route.ts",
+      "sha256": "54b33551873e8bf057416d48ace13e32a6bc9bf35c7bdd52374b1755fed7bc99"
+    },
+    {
+      "path": "src/app/favicon.ico",
+      "sha256": "2b8ad2d33455a8f736fc3a8ebf8f0bdea8848ad4c0db48a2833bd0f9cd775932"
+    },
+    {
+      "path": "src/app/globals.css",
+      "sha256": "15fd52bd462719c6469cb5978ece7a907e9558ac22050005abe8b865524e05e1"
+    },
+    {
+      "path": "src/app/layout.tsx",
+      "sha256": "1f1133b61be9fa2243909fcd24b7e3521521059c4e8bc063673e39123db9e13e"
+    },
+    {
+      "path": "src/app/page.tsx",
+      "sha256": "5f602711f1b9e009ea12ebdfe8f8114b0833d92a28cc164d764cb837ed972510"
+    },
+    {
+      "path": "src/client/im/archive.ts",
+      "sha256": "b341d293f5f7730505fef1794c39feff856f49de270210179077f7bb1ef24e34"
+    },
+    {
+      "path": "src/client/im/controller.ts",
+      "sha256": "73f5b8e774bed3a14d94206e998d92a89ef0f10723da90c9537fed457926a2e6"
+    },
+    {
+      "path": "src/client/im/notifications.ts",
+      "sha256": "99cf5440278e60f28dcebda58da6621cb4ca8076e2cefb6bb40645a1c9596817"
+    },
+    {
+      "path": "src/client/im/transport.ts",
+      "sha256": "fbd37c9cdccec40104f0858f487828a125fd57c52284fc077311529e99884992"
+    },
+    {
+      "path": "src/client/im/useImController.ts",
+      "sha256": "fbbcc3e955fead369e576fd75dafd9fbfcced88e5453d4238f2d417dcfa18185"
+    },
+    {
+      "path": "src/components/im/ConversationList.tsx",
+      "sha256": "bedfb2550d125849ceb8afc7be091d047781181fd88ea3b533845ec38943a128"
+    },
+    {
+      "path": "src/components/im/FeasibilityModal.tsx",
+      "sha256": "a74fbc015d9761fb26906592a6af2c02ace50b83ad4ba8137593615c6089713a"
+    },
+    {
+      "path": "src/components/im/ImageViewerModal.tsx",
+      "sha256": "a7f0a776a18d6e3769d383fb8a68209f1358e1ec951f5c34fc2fb948178d0de4"
+    },
+    {
+      "path": "src/components/im/MessagePane.tsx",
+      "sha256": "6804fac8b84f5d7f13789c7728209396d7995dff7361d4904702762df8e5904c"
+    },
+    {
+      "path": "src/components/im/NotificationToast.tsx",
+      "sha256": "0ccb4c3e73a04784dae4f5c14511652cfe1141a1daaf2d7ff7044dc935450d24"
+    },
+    {
+      "path": "src/components/im/SettingsModal.tsx",
+      "sha256": "85056f5e0b906342eaeb7f1c3dd1b43864947375e13496fe32f844db9bc19dae"
+    },
+    {
+      "path": "src/components/im/WeiboAvatar.tsx",
+      "sha256": "cdff993d7be76853666dfc89cdc7517f97a6baf8c8207ca437d8daf09af193b2"
+    },
+    {
+      "path": "src/components/ui/avatar.tsx",
+      "sha256": "357b2f9aac0192c071cb2ed65cb6e4c8ec01fa02fc15cf50d889b85731b75666"
+    },
+    {
+      "path": "src/components/ui/badge.tsx",
+      "sha256": "968b0403af74a785c9408ca69a677235e49d0c80b2c27fb9858ad421a8778c7d"
+    },
+    {
+      "path": "src/components/ui/button.tsx",
+      "sha256": "d14549ab3ba7a9d5d1f424c2599233bffa0b317121abf3b6efa2fb902d5e2781"
+    },
+    {
+      "path": "src/components/ui/card.tsx",
+      "sha256": "d8113cbf964f8d1aadf2649d2944d8bbc6e3cfd49d36746f76868cbc4dde3cfe"
+    },
+    {
+      "path": "src/components/ui/input.tsx",
+      "sha256": "f7d6ecff9a4d631feeaf401c02bb87e26ddb38131c55d15a43b9290747390847"
+    },
+    {
+      "path": "src/components/ui/scroll-area.tsx",
+      "sha256": "42de3962daca60255bf1d3cd90bd3c038db73a3ed61ecaac6cffc6a153181e4a"
+    },
+    {
+      "path": "src/components/ui/separator.tsx",
+      "sha256": "75085bd84ff6965e4a356c53a4689799cabf65caa93c0bba064d5a0c6fa78f13"
+    },
+    {
+      "path": "src/components/ui/tooltip.tsx",
+      "sha256": "2cea2294d4947b88d815860f64e0b5e0eb47a59bde47cfd194aac2230c923865"
+    },
+    {
+      "path": "src/domain/im/conversation.ts",
+      "sha256": "3168cce583659e989dc24361bf02ee52865a99d03676093766c8a0c5020d04f5"
+    },
+    {
+      "path": "src/domain/im/message.ts",
+      "sha256": "4ff08ce84cf10ff15363dde93f41d315d90dd58904dbba7bf4386c82f281369a"
+    },
+    {
+      "path": "src/lib/utils.ts",
+      "sha256": "71385eab500aade649b65e591feabc90106df3e83445c58ad8efed5b67a57a13"
+    },
+    {
+      "path": "src/server/image-proxy/service.ts",
+      "sha256": "79f16f3f8bbe2c620df6df41000f26548ee0074eaf6e75abde164af9e5488820"
+    },
+    {
+      "path": "src/server/image-proxy/validator.ts",
+      "sha256": "273ed591264e5cbf545894d055b0b8505be794a82f64a70fe5639652a57158a0"
+    },
+    {
+      "path": "src/server/weibo/errors.ts",
+      "sha256": "51e0c64e96e97a66cc0e9577aeb7c645031ba78a5ccbe055086581858edfb178"
+    },
+    {
+      "path": "src/server/weibo/normalize.ts",
+      "sha256": "735c830762b02e16a41c5edfdca533d9cef1f6452c44cbd84129afe054fd8828"
+    },
+    {
+      "path": "src/server/weibo/protocol.ts",
+      "sha256": "b6f750e7c4d8b92d9d4523ad2fec5796683be10def57cc36a1fe641f78e6b889"
+    },
+    {
+      "path": "src/server/weibo/service.ts",
+      "sha256": "586fc70ec3169b51245ae5bc95251007237306f5734e8699568c5620f11fea07"
+    },
+    {
+      "path": "src/server/weibo/session.ts",
+      "sha256": "c31bcbf1183e4bfbeb7ca144737430cfd8576f80b10b0233749dc7937bfb987c"
+    },
+    {
+      "path": "src/server/weibo/validation.ts",
+      "sha256": "99aa19b21e30b71ab287c6bf5531d52984a8a4cb779803d338285c13b28e01d7"
+    },
+    {
+      "path": "src/types/im.ts",
+      "sha256": "72dbf56d025e7ee2ec01e7597aebb6be44e0df57b60a553045f2e3848699c6ed"
+    },
+    {
+      "path": "tests/archive.test.ts",
+      "sha256": "114ee6f61662b4d1b9d4187741dc87891034e256e472de27db9b4830f45e17f2"
+    },
+    {
+      "path": "tests/astro-contracts.test.ts",
+      "sha256": "0d00c2d40a3355a8bae65cd468d3e9b15eff890936ca4aa41cd11bfd164a6807"
+    },
+    {
+      "path": "tests/controller.test.ts",
+      "sha256": "3039c6d73e5142f632dc871e6e71be2da6dcf0e17180dfc13fa50627ee7fa529"
+    },
+    {
+      "path": "tests/domain-im.test.ts",
+      "sha256": "0d452d45a078afd7e9b34bdde1b3fa89224167eb7687e71341f1119d36af934b"
+    },
+    {
+      "path": "tests/e2e/astro-acceptance.spec.ts",
+      "sha256": "db65f1773e77209a3621d7f94a0eb0256ac639f4b6a78dc9b649acc27affa89f"
+    },
+    {
+      "path": "tests/e2e/helpers/mock-network.ts",
+      "sha256": "6b49cae64ed2e828c2f7aeaacd868daf825f7564682df668ce9afcb741286c44"
+    },
+    {
+      "path": "tests/e2e/weibo-im-p0.spec.ts",
+      "sha256": "15e5387df270a92f4d7c0024d9bb86989f3157ffc03cb0656d2ecbf6876c27c7"
+    },
+    {
+      "path": "tests/fixtures/mock-data-stub.json",
+      "sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "path": "tests/fixtures/synthetic-data.ts",
+      "sha256": "4b253a48c8a67b1b10bd99b997415035919d7916eeb725d5a2d3fc60ad2ce06f"
+    },
+    {
+      "path": "tests/route-integration.test.ts",
+      "sha256": "9deee3000e67a1f4b8089ce46d3ac1926a4bf244abea3ad66219e7089809e9d5"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "5c51df4c59f4510d8c7dadf07a5c32132228826a3b331da5e286207b4df7ef9c"
+    },
+    {
+      "path": "vitest.config.ts",
+      "sha256": "ce84ea8460fe414e53dd077872c12973f0ee3bddcdefa9cdf103b341cd45fabb"
+    }
+  ]
+}

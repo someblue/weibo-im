@@ -1,6 +1,6 @@
 {
   "name": "weibo-im",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
@@ -11,7 +11,9 @@
     "test:e2e": "playwright test",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build --bundles app",
+    "desktop:prepare": "node scripts/prepare-desktop.mjs",
+    "test:desktop": "node --test tests/desktop-runtime.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

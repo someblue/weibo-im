@@ -1,17 +1,18 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Weibo IM",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.someblue.weibo-im",
   "build": {
-    "frontendDist": "../out",
+    "frontendDist": "bootstrap",
     "devUrl": "http://localhost:3000",
     "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm build"
+    "beforeBuildCommand": "pnpm desktop:prepare"
   },
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "微博私信",
         "width": 1080,
         "height": 720,
@@ -28,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": { "runtime/": "runtime/" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

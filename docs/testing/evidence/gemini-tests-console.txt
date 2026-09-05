@@ -1,0 +1,35 @@
+Selected original console lines; not a complete log. Earlier results are NOT final acceptance.
+L5: model: gemini-3.8-flash-high
+L6: provider: cpa
+L9: reasoning effort: high
+L11: session id: 01a06fb0-9807-7bd1-8512-556b3676e7dd
+L3807:  Test Files  1 passed (1)
+L3808:       Tests  1 passed (1)
+L3873:  Test Files  1 passed (1)
+L3874:       Tests  1 passed (1)
+L4530:  Test Files  1 failed (1)
+L4531:       Tests  8 failed | 7 passed (15)
+L5235:  Test Files  1 failed (1)
+L5236:       Tests  4 failed | 11 passed (15)
+L5457:  Test Files  1 passed (1)
+L5458:       Tests  15 passed (15)
+L6072:  Test Files  1 failed | 1 passed (2)
+L6073:       Tests  1 failed | 22 passed (23)
+L6465:  Test Files  3 passed (3)
+L6466:       Tests  25 passed (25)
+L8463:   4 failed
+L8468:   6 passed (1.3m)
+L10472:   2 failed
+L10475:   8 passed (21.5s)
+L10805:   1 failed
+L10910:   1 failed
+L11241:   1 failed
+L11394:  Test Files  1 failed | 2 passed (3)
+L11395:       Tests  2 failed | 23 passed (25)
+L11732:  Test Files  1 failed | 2 skipped (3)
+L11733:       Tests  1 failed | 24 skipped (25)
+L11815:  Test Files  3 passed (3)
+L11816:       Tests  25 passed (25)
+L12077:   5 failed
+L12083:   5 passed (40.5s)
+L12156:   1 failed

@@ -1,0 +1,36 @@
+import { useState, useEffect, useSyncExternalStore } from "react";
+import { getContactConversationKey } from "@/domain/im/conversation";
+import { ImController, EMPTY_VIEW, ControllerOptions } from "@/client/im/controller";
+
+export type { ConversationViewState } from "@/client/im/controller";
+
+export function useImController(options: ControllerOptions) {
+  const [controller] = useState(() => new ImController(options));
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+
+  useEffect(() => { controller.configure(options); }, [controller, options]);
+
+  useEffect(() => {
+    controller.start();
+    const onVisible = () => { void controller.acknowledge(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      controller.stop();
+    };
+  }, [controller]);
+
+  useEffect(() => { void controller.acknowledge(); }, [controller, snapshot]);
+
+  return {
+    ...snapshot,
+    selectedContact: snapshot.contacts.find(contact => getContactConversationKey(contact) === snapshot.selectedKey) || null,
+    activeState: (snapshot.selectedKey && snapshot.conversations[snapshot.selectedKey]) || EMPTY_VIEW,
+    selectConversation: controller.selectConversation,
+    loadHistory: controller.loadHistory,
+    markCurrentConversationAsRead: controller.markCurrentConversationAsRead,
+    retryActiveConversationMessages: controller.loadConversation,
+    retryContacts: controller.refreshContacts,
+    toggleMute: controller.toggleMute,
+  };
+}

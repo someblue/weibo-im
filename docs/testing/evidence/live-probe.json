@@ -1,0 +1,54 @@
+{
+  "date": "2026-09-05T04:38:24.116Z",
+  "rows": [
+    {
+      "check": "group-1-messages",
+      "status": "pass",
+      "count": 20,
+      "identityMatches": true,
+      "unreadBefore": 0
+    },
+    {
+      "check": "group-1-read",
+      "status": "pass",
+      "note": "Acknowledgement only; zero initial unread does not prove a positive-to-zero transition"
+    },
+    {
+      "check": "group-2-messages",
+      "status": "pass",
+      "count": 20,
+      "identityMatches": true,
+      "unreadBefore": 0
+    },
+    {
+      "check": "group-2-read",
+      "status": "pass",
+      "note": "Acknowledgement only; zero initial unread does not prove a positive-to-zero transition"
+    },
+    {
+      "check": "two-groups-isolated",
+      "status": "pass",
+      "overlap": 0
+    },
+    {
+      "check": "authenticated-image",
+      "status": "pass",
+      "bytes": 83195,
+      "privateNoStore": true
+    },
+    {
+      "check": "direct-message-and-idempotent-read",
+      "status": "pass",
+      "count": 2
+    },
+    {
+      "check": "group-unread-readback",
+      "status": "observed",
+      "counts": [
+        0,
+        0
+      ]
+    }
+  ],
+  "localServerStopped": true
+}

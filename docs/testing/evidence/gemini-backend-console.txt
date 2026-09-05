@@ -1,0 +1,35 @@
+Selected original console lines; not a complete log. Earlier results are NOT final acceptance.
+L5: model: gemini-3.8-flash-high
+L6: provider: cpa
+L9: reasoning effort: high
+L11: session id: 01a06fb0-49bb-7b82-855a-a709725f572a
+L10419:  Test Files  1 failed (1)
+L10420:       Tests  4 failed | 11 passed (15)
+L11022:  Test Files  1 passed (1)
+L11023:       Tests  15 passed (15)
+L11320:  Test Files  1 failed | 1 passed (2)
+L11321:       Tests  1 failed | 22 passed (23)
+L11350:  Test Files  1 passed (1)
+L11351:       Tests  15 passed (15)
+L11848:  Test Files  1 passed (1)
+L11849:       Tests  15 passed (15)
+L11903:  Test Files  1 passed (1)
+L11904:       Tests  2 passed (2)
+L11933:  Test Files  1 passed (1)
+L11934:       Tests  8 passed (8)
+L11963:  Test Files  3 passed (3)
+L11964:       Tests  25 passed (25)
+L12192: model: gemini-3.8-flash-high
+L12193: provider: cpa
+L12194: reasoning effort: high
+L12195: session id: 01a06fb0-49bb-7b82-855a-a709725f572a
+L12198: model: gemini-3.8-flash-high
+L12199: provider: cpa
+L12200: reasoning effort: high
+L12201: session id: 01a06fb0-6342-7360-a46b-ad6203987a03
+L12204: model: gemini-3.8-flash-high
+L12205: provider: cpa
+L12206: reasoning effort: high
+L12207: session id: 01a06fb0-9807-7bd1-8512-556b3676e7dd
+L12408:  Test Files  3 passed (3)
+L12409:       Tests  25 passed (25)

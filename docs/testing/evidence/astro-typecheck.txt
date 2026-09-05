@@ -1,0 +1,2 @@
+Final verification on 2026-09-05; command exit code: 0.
+(No diagnostics.)

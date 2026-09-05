@@ -1,0 +1,15 @@
+Selected original console lines; not a complete log. Earlier results are NOT final acceptance.
+L5: model: gemini-3.8-flash-high
+L6: provider: cpa
+L9: reasoning effort: high
+L11: session id: 01a06fb0-6342-7360-a46b-ad6203987a03
+L10196:  Test Files  1 failed | 1 passed (2)
+L10197:       Tests  1 failed | 22 passed (23)
+L10370:  Test Files  3 passed (3)
+L10371:       Tests  25 passed (25)
+L10965:  Test Files  3 passed (3)
+L10966:       Tests  25 passed (25)
+L12196:   4 failed
+L12201:   6 passed (1.3m)
+L18727:   5 failed
+L18733:   5 passed (40.4s)

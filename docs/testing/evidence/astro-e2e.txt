@@ -1,0 +1,32 @@
+Final verification on 2026-09-05; command exit code: 0.
+$ playwright test
+[WebServer] (node:39773) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:39774) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:39804) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:39851) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 15 tests using 1 worker
+
+(node:39852) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 [chromium] › tests/e2e/astro-acceptance.spec.ts:11:5 › ISO-04 verified: an actual in-flight A poll is aborted when switching to B (4.7s)
+  ✓   2 [chromium] › tests/e2e/astro-acceptance.spec.ts:36:5 › READ-02 verified: pending keeps badge, failure keeps badge, manual retry clears it (603ms)
+  ✓   3 [chromium] › tests/e2e/astro-acceptance.spec.ts:67:5 › READ-05 verified: old acknowledgement leaves a new arrival unread until second confirmation (4.9s)
+  ✓   4 [chromium] › tests/e2e/astro-acceptance.spec.ts:98:5 › READ-03 verified: hidden document does not mark read, visibility restoration does (378ms)
+  ✓   5 [chromium] › tests/e2e/astro-acceptance.spec.ts:116:5 › DATA-01 verified: same-second distinct messages from real polling are deduplicated across polls (8.5s)
+  ✓   6 [chromium] › tests/e2e/weibo-im-p0.spec.ts:46:7 › P0 Weibo IM Conversation and Isolation Suite › ISO-01: switch body clears immediately under slow response (499ms)
+  ✓   7 [chromium] › tests/e2e/weibo-im-p0.spec.ts:88:7 › P0 Weibo IM Conversation and Isolation Suite › ISO-02: late A initial cannot replace B (438ms)
+  ✓   8 [chromium] › tests/e2e/weibo-im-p0.spec.ts:127:7 › P0 Weibo IM Conversation and Isolation Suite › ISO-03: late A history cannot bleed B (513ms)
+  ✓   9 [chromium] › tests/e2e/weibo-im-p0.spec.ts:187:7 › P0 Weibo IM Conversation and Isolation Suite › ISO-04: late A poll cannot bleed B (490ms)
+  ✓  10 [chromium] › tests/e2e/weibo-im-p0.spec.ts:240:7 › P0 Weibo IM Conversation and Isolation Suite › READ-01: automatic read both group and dm captures correct identity only after successful visible load (488ms)
+  ✓  11 [chromium] › tests/e2e/weibo-im-p0.spec.ts:285:7 › P0 Weibo IM Conversation and Isolation Suite › READ-02: pending and failed read keep badge and retry (456ms)
+  ✓  12 [chromium] › tests/e2e/weibo-im-p0.spec.ts:311:7 › P0 Weibo IM Conversation and Isolation Suite › READ-04: read A response while on B cannot clear B (481ms)
+  ✓  13 [chromium] › tests/e2e/weibo-im-p0.spec.ts:382:7 › P0 Weibo IM Conversation and Isolation Suite › READ-03: no auto read on failed load, hidden tab if feasible (433ms)
+  ✓  14 [chromium] › tests/e2e/weibo-im-p0.spec.ts:421:7 › P0 Weibo IM Conversation and Isolation Suite › DATA-01: same-second messages, poll dedupe, and history boundary dedupe (455ms)
+  ✓  15 [chromium] › tests/e2e/weibo-im-p0.spec.ts:527:7 › P0 Weibo IM Conversation and Isolation Suite › UX-01: opening unread divider remains visible after auto read (383ms)
+
+  15 passed (27.7s)

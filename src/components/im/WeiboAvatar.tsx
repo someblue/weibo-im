@@ -25,7 +25,9 @@ const PALETTES = [
 ];
 
 function getInitials(name?: string, isGroup?: boolean): { text: string; isIcon: boolean } {
-  if (!name) return { text: "微", isIcon: false };
+  if (!name) {
+    return { text: "微", isIcon: false };
+  }
   if (isGroup) {
     return { text: name.slice(0, 1), isIcon: false };
   }
@@ -38,22 +40,26 @@ function getInitials(name?: string, isGroup?: boolean): { text: string; isIcon: 
 }
 
 function getPalette(name?: string) {
-  if (!name) return PALETTES[0];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  if (!name) {
+    return PALETTES[0];
   }
-  const index = Math.abs(hash) % PALETTES.length;
-  return PALETTES[index];
+  let hashValue = 0;
+  for (let charIndex = 0; charIndex < name.length; charIndex++) {
+    hashValue = name.charCodeAt(charIndex) + ((hashValue << 5) - hashValue);
+  }
+  const paletteIndex = Math.abs(hashValue) % PALETTES.length;
+  return PALETTES[paletteIndex];
 }
 
 function getProxyUrl(rawUrl?: string): string | undefined {
-  if (!rawUrl) return undefined;
+  if (!rawUrl) {
+    return undefined;
+  }
   if (rawUrl.startsWith("/") || rawUrl.startsWith("data:")) {
     return rawUrl;
   }
   if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-    return `/api/avatar?url=${encodeURIComponent(rawUrl)}`;
+    return "/api/avatar?url=" + encodeURIComponent(rawUrl);
   }
   return rawUrl;
 }
@@ -84,20 +90,22 @@ export function WeiboAvatar({
   }
 
   const proxySrc = getProxyUrl(src);
-
   const palette = getPalette(name);
   const initials = getInitials(name, isGroup);
   const sizeCls = SIZE_CLASSES[size] || SIZE_CLASSES.default;
-
   const showFallback = !proxySrc || imgFailed;
 
   return (
-    <div className={`relative inline-flex flex-shrink-0 select-none ${className}`}>
-      {/* Avatar Container */}
+    <div className={"relative inline-flex flex-shrink-0 select-none " + className}>
       <div
-        className={`${sizeCls} rounded-full flex items-center justify-center overflow-hidden border ${
-          showFallback ? `${palette.bg} ${palette.border} ${palette.text}` : "border-[#E2DBD0] bg-stone-100"
-        } shadow-2xs`}
+        className={
+          sizeCls +
+          " rounded-full flex items-center justify-center overflow-hidden border " +
+          (showFallback
+            ? palette.bg + " " + palette.border + " " + palette.text
+            : "border-[#E2DBD0] bg-stone-100") +
+          " shadow-2xs"
+        }
       >
         {showFallback ? (
           isGroup ? (
@@ -119,12 +127,12 @@ export function WeiboAvatar({
         )}
       </div>
 
-      {/* Verified Badge */}
       {verified && (
         <span
-          className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full flex items-center justify-center text-[8px] font-bold text-white border-2 border-white shadow-xs ${
-            verifiedType === 0 ? "bg-amber-500" : "bg-blue-500"
-          }`}
+          className={
+            "absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full flex items-center justify-center text-[8px] font-bold text-white border-2 border-white shadow-xs " +
+            (verifiedType === 0 ? "bg-amber-500" : "bg-blue-500")
+          }
           title={verifiedType === 0 ? "个人认证" : "官方/企业机构认证"}
         >
           V

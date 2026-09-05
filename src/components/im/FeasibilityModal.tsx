@@ -79,7 +79,7 @@ export function FeasibilityModal({ isOpen, onClose }: FeasibilityModalProps) {
               <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8] space-y-1.5">
                 <div className="flex items-center gap-1.5 font-medium text-emerald-700">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>重构可行性：100% 可行</span>
+                  <span>本地 Web 客户端已实现；独立桌面发布待验收</span>
                 </div>
                 <ul className="space-y-1 text-stone-600 text-[11px] list-disc list-inside">
                   <li>全量接口协议已在真实浏览器中完整逆向与验证。</li>

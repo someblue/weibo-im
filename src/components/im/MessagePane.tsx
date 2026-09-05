@@ -13,121 +13,123 @@ import {
   ExternalLink,
   Users,
   Loader2,
-  Zap,
   Radio,
   ArrowDown,
-  Image as ImageIcon
+  Image as ImageIcon,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { ImageViewerModal } from "./ImageViewerModal";
 import { formatSmartTime } from "@/lib/utils";
+import {
+  getMessageId,
+  isMessageMention,
+  isMessageRecalled,
+  resolveImageUrl,
+} from "@/domain/im/message";
 
 interface MessagePaneProps {
   contact: WeiboContact | null;
+  conversationKey: string | null;
   messages: WeiboMessage[];
+  loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
+  error: string | null;
+  readState: "idle" | "pending" | "acknowledged" | "error";
+  readError: string | null;
+  initialUnreadCount: number;
+  unreadBoundaryId?: string | null;
   onLoadHistory: () => void;
-  onToggleMute: (contactId: number | string) => void;
-  onMarkRead: (contactId: number | string) => void;
-  onSimulateMessage: (contactId: number | string, isMention: boolean) => void;
+  onToggleMute: (conversationKey: string) => void;
+  onMarkRead: () => void;
+  onRetryMessages: () => void;
   isLive?: boolean;
+  currentUser?: { name?: string; screen_name?: string; avatar?: string } | null;
 }
 
 export function MessagePane({
   contact,
+  conversationKey,
   messages,
+  loading,
   loadingHistory,
   hasMoreHistory,
+  error,
+  readState,
+  readError,
+  initialUnreadCount,
+  unreadBoundaryId,
   onLoadHistory,
   onToggleMute,
   onMarkRead,
-  onSimulateMessage,
+  onRetryMessages,
   isLive = true,
+  currentUser,
 }: MessagePaneProps) {
-  const [bulletinExpanded, setBulletinExpanded] = useState(false);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [dismissedJumpId, setDismissedJumpId] = useState<string | number | null>(null);
+  const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
+  const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
+  const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const streamContainerRef = useRef<HTMLDivElement>(null);
   const unreadDividerRef = useRef<HTMLDivElement>(null);
-  const prevScrollHeightRef = useRef<number>(0);
+  const previousScrollHeightRef = useRef<number>(0);
 
-  const unreadCount = contact?.unread_count || 0;
-  const hasUnread = unreadCount > 0;
-  const firstUnreadIndex = hasUnread ? Math.max(0, messages.length - unreadCount) : -1;
-  const isJumpPillVisible = hasUnread && dismissedJumpId !== contact?.user.id;
+  const currentUnreadCount = contact?.unread_count || 0;
+  const hasUnreadAtOpen = initialUnreadCount > 0;
+  const unreadBoundaryIndex = hasUnreadAtOpen
+    ? (unreadBoundaryId ? messages.findIndex(message => getMessageId(message) === unreadBoundaryId) : Math.max(0, messages.length - initialUnreadCount))
+    : -1;
+  const isJumpPillVisible =
+    hasUnreadAtOpen &&
+    dismissedJumpKey !== conversationKey &&
+    messages.length > 0;
 
-  // Local storage message cache to archive recalled messages
   useEffect(() => {
-    if (messages.length > 0 && typeof window !== "undefined") {
-      try {
-        const stored = JSON.parse(localStorage.getItem("weibo_cached_history") || "{}");
-        let updated = false;
-        for (const m of messages) {
-          if (m.id && (m.content || m.text) && !m.isRecalled) {
-            stored[String(m.id)] = {
-              text: m.content || m.text,
-              imageUrl: m.imageUrl,
-              time: m.time,
-              sender_screen_name: m.sender_screen_name,
-            };
-            updated = true;
-          }
-        }
-        if (updated) {
-          localStorage.setItem("weibo_cached_history", JSON.stringify(stored));
-        }
-      } catch {
-        // ignore localStorage quota
-      }
-    }
-  }, [messages]);
-
-  // On contact switch or initial mount, auto-scroll to unread divider or bottom
-  useEffect(() => {
-    if (hasUnread && unreadDividerRef.current) {
+    if (hasUnreadAtOpen && unreadDividerRef.current) {
       unreadDividerRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
     } else {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [contact?.user.id, hasUnread]);
+  }, [conversationKey, hasUnreadAtOpen, loading]);
 
-  // Maintain scroll position when history messages prepend
   useEffect(() => {
     if (loadingHistory && streamContainerRef.current) {
-      prevScrollHeightRef.current = streamContainerRef.current.scrollHeight;
+      previousScrollHeightRef.current = streamContainerRef.current.scrollHeight;
     }
   }, [loadingHistory]);
 
   useEffect(() => {
-    if (!loadingHistory && prevScrollHeightRef.current > 0 && streamContainerRef.current) {
-      const diff = streamContainerRef.current.scrollHeight - prevScrollHeightRef.current;
-      if (diff > 0) {
-        streamContainerRef.current.scrollTop += diff;
+    if (!loadingHistory && previousScrollHeightRef.current > 0 && streamContainerRef.current) {
+      const heightDifference = streamContainerRef.current.scrollHeight - previousScrollHeightRef.current;
+      if (heightDifference > 0) {
+        streamContainerRef.current.scrollTop += heightDifference;
       }
-      prevScrollHeightRef.current = 0;
+      previousScrollHeightRef.current = 0;
     }
   }, [messages.length, loadingHistory]);
 
   const handleScroll = () => {
-    if (!streamContainerRef.current) return;
+    if (!streamContainerRef.current) {
+      return;
+    }
     const { scrollTop, scrollHeight, clientHeight } = streamContainerRef.current;
-    const distFromBottom = scrollHeight - scrollTop - clientHeight;
-    setShowScrollBottom(distFromBottom > 240);
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+    setShowScrollBottom(distanceFromBottom > 240);
 
-    if (distFromBottom < 100 && contact?.user.id) {
-      setDismissedJumpId(contact.user.id);
+    if (distanceFromBottom < 100 && conversationKey) {
+      setDismissedJumpKey(conversationKey);
     }
   };
 
   const handleJumpToUnread = () => {
     if (unreadDividerRef.current) {
       unreadDividerRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-      if (contact?.user.id) {
-        setDismissedJumpId(contact.user.id);
+      if (conversationKey) {
+        setDismissedJumpKey(conversationKey);
       }
     }
   };
@@ -136,7 +138,7 @@ export function MessagePane({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  if (!contact) {
+  if (!contact || !conversationKey) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-[#FAF8F5] text-stone-400 select-none p-6">
         <div className="h-16 w-16 rounded-2xl bg-white border border-[#E7E1D8] shadow-xs flex items-center justify-center mb-4 text-stone-400">
@@ -156,9 +158,12 @@ export function MessagePane({
   const isMuted = contact.isMuted;
 
   return (
-    <main className="flex-1 flex flex-col bg-[#FAF8F5] overflow-hidden relative">
-      {/* Pane Header */}
-      <header className="h-14 px-5 border-b border-[#E5DFD5] bg-[#FAF8F5]/90 backdrop-blur-md flex items-center justify-between z-10 select-none">
+    <main
+      data-testid="message-pane"
+      data-conversation-key={conversationKey}
+      className="flex-1 flex flex-col bg-[#FAF8F5] overflow-hidden relative"
+    >
+      <header className="h-14 px-5 border-b border-[#E5DFD5] bg-[#FAF8F5]/90 backdrop-blur-md flex items-center justify-between z-10 select-none flex-shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <WeiboAvatar
             src={contact.user.avatar_large || contact.user.profile_image_url}
@@ -179,30 +184,28 @@ export function MessagePane({
                   className="text-[10px] px-1.5 py-0 bg-[#EFEAE1] text-stone-700 border-[#E2DBD0]"
                 >
                   <Users className="h-2.5 w-2.5 mr-1 text-orange-600" />
-                  339 人
+                  群成员
                 </Badge>
               )}
               <Badge
                 variant="outline"
                 className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-300 flex items-center gap-1 font-mono"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                {isLive ? "实时数据已连接" : "离线缓存"}
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                {isLive ? "真实数据 · 轮询同步" : "连接异常"}
               </Badge>
             </div>
             <p className="text-[11px] text-stone-500 truncate">
               {isGroup
-                ? "管理员：江海_微博唯一号 等 3 人 · 实时同步微博接口数据中"
-                : contact.user.description || "微博认证用户 · 真实私信接口会话"}
+                ? "群聊会话 · 实时同步微博数据"
+                : contact.user.description || "微博认证用户 · 真实私信会话"}
             </p>
           </div>
         </div>
 
-        {/* Header Controls */}
-        <div className="flex items-center gap-2">
-          {/* Mute Toggle */}
+        <div className="flex items-center gap-2 flex-shrink-0">
           <button
-            onClick={() => onToggleMute(contact.user.id)}
+            onClick={() => onToggleMute(conversationKey)}
             className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all border shadow-2xs cursor-pointer ${
               isMuted
                 ? "bg-rose-50 border-rose-200 text-rose-700"
@@ -223,42 +226,73 @@ export function MessagePane({
             )}
           </button>
 
-          {/* Mark Read */}
-          {hasUnread && (
+          {!readError && (currentUnreadCount > 0 || contact.hasMention) && (
             <button
-              onClick={() => onMarkRead(contact.user.id)}
-              className="px-2.5 py-1 rounded-md text-xs font-medium bg-white hover:bg-stone-50 border border-[#E2DBD0] text-stone-700 flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              data-testid="mark-read"
+              onClick={onMarkRead}
+              disabled={readState === "pending"}
+              className="px-2.5 py-1 rounded-md text-xs font-medium bg-white hover:bg-stone-50 border border-[#E2DBD0] text-stone-700 flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
               title="消除会话已读游标"
             >
-              <CheckCheck className="h-3.5 w-3.5 text-emerald-600" />
-              <span>标为已读</span>
+              {readState === "pending" ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-500" />
+                  <span>正在同步...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>标为已读</span>
+                </>
+              )}
             </button>
           )}
-
-          {/* Simulate New Message Trigger */}
-          <div className="flex items-center rounded-md bg-white border border-[#E2DBD0] p-0.5 shadow-2xs">
-            <button
-              onClick={() => onSimulateMessage(contact.user.id, false)}
-              className="px-2 py-0.8 rounded text-[11px] text-stone-700 hover:text-orange-600 hover:bg-orange-50 flex items-center gap-1 transition-colors cursor-pointer"
-              title="测试普通消息到达与系统通知"
-            >
-              <Zap className="h-3 w-3 text-orange-500" />
-              <span>模拟新消息</span>
-            </button>
-            <button
-              onClick={() => onSimulateMessage(contact.user.id, true)}
-              className="px-1.5 py-0.8 rounded text-[10px] text-orange-600 hover:bg-orange-100 font-bold transition-colors cursor-pointer"
-              title="测试 @有人@我 强提醒消息"
-            >
-              @我
-            </button>
-          </div>
         </div>
       </header>
 
-      {/* Pinned Bulletin / Announcement */}
+      {readError && (
+        <div
+          data-testid="read-error"
+          role="alert"
+          className="bg-rose-50 border-b border-rose-200 px-4 py-2 text-xs text-rose-800 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="h-4 w-4 text-rose-600 flex-shrink-0" />
+            <span className="truncate">已读同步失败: {readError}</span>
+          </div>
+          <button
+            data-testid="mark-read"
+            onClick={onMarkRead}
+            className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer shadow-2xs"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>重试已读</span>
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div
+          data-testid="messages-error"
+          role="alert"
+          className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="h-4 w-4 text-amber-600 flex-shrink-0" />
+            <span className="truncate">消息加载失败: {error}</span>
+          </div>
+          <button
+            onClick={onRetryMessages}
+            className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer shadow-2xs"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>重试加载</span>
+          </button>
+        </div>
+      )}
+
       {contact.bulletin && (
-        <div className="bg-[#FFFBEB] border-b border-[#FDE68A] px-4 py-2 text-xs text-amber-900 flex items-start justify-between gap-3 select-text shadow-2xs">
+        <div className="bg-[#FFFBEB] border-b border-[#FDE68A] px-4 py-2 text-xs text-amber-900 flex items-start justify-between gap-3 select-text shadow-2xs flex-shrink-0">
           <div className="flex items-start gap-2 min-w-0">
             <Volume2 className="h-3.5 w-3.5 text-amber-600 flex-shrink-0 mt-0.5" />
             <div className="min-w-0">
@@ -285,280 +319,291 @@ export function MessagePane({
         </div>
       )}
 
-      {/* Floating Jump to Unread Pill */}
-      {hasUnread && isJumpPillVisible && (
+      {isJumpPillVisible && (
         <div className="sticky top-2 z-20 flex justify-center pointer-events-none mt-2">
           <button
             onClick={handleJumpToUnread}
             className="pointer-events-auto flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-md transition-all cursor-pointer hover:scale-105 active:scale-95"
           >
             <ArrowDown className="h-3.5 w-3.5 animate-bounce" />
-            <span>有 {unreadCount} 条未读消息 · 点击直达</span>
+            <span>打开时有 {initialUnreadCount} 条未读 · 点击定位</span>
           </button>
         </div>
       )}
 
-      {/* Message Stream */}
-      <div
-        ref={streamContainerRef}
-        onScroll={handleScroll}
-        role="log"
-        aria-live="polite"
-        className="flex-1 overflow-y-auto p-4 sm:p-6 select-text"
-      >
-        {/* Load More History Button (At the Top) */}
-        <div className="flex justify-center pb-4">
-          {hasMoreHistory ? (
-            <button
-              onClick={onLoadHistory}
-              disabled={loadingHistory}
-              className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-white hover:bg-[#F5F2EC] border border-[#E2DBD0] text-stone-600 hover:text-stone-900 flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50 cursor-pointer"
-            >
-              {loadingHistory ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-500" />
-                  <span>正在拉取历史消息...</span>
-                </>
-              ) : (
-                <>
-                  <span>↑ 点击拉取更早历史消息</span>
-                  <span className="text-[10px] text-stone-400 font-mono">
-                    (游标 mid: {messages[0]?.id || "0"})
-                  </span>
-                </>
-              )}
-            </button>
-          ) : (
-            <span className="text-[11px] text-stone-400 font-mono">
-              已到达最早历史消息起点
-            </span>
-          )}
+      {loading && messages.length === 0 ? (
+        <div
+          data-testid="messages-loading"
+          className="flex-1 flex flex-col items-center justify-center p-8 text-stone-400 gap-2"
+        >
+          <Loader2 className="h-6 w-6 animate-spin text-orange-500" />
+          <span className="text-xs">正在加载消息记录...</span>
         </div>
-
-        {/* Messages List */}
-        {messages.map((msg, index) => {
-          // Skip fan group notifications completely (Requirement 6)
-          if (msg.text?.includes("粉丝群") || msg.content?.includes("粉丝群")) {
-            return null;
-          }
-
-          // New member join notices: render centered in a subtle, quiet way (Requirement 5)
-          if (msg.isJoinNotice) {
-            return (
-              <div key={String(msg.id || index)} className="flex justify-center my-2 select-none">
-                <span className="text-[11px] text-stone-400 bg-[#EFEAE1]/70 px-3 py-0.5 rounded-full">
-                  {msg.text || msg.content}
-                </span>
-              </div>
-            );
-          }
-
-          const isSelf = Boolean(msg.isSelf);
-          const prevMsg = index > 0 ? messages[index - 1] : null;
-
-          // Check if same sender
-          const currentSenderId =
-            msg.sender_id || msg.from_uid || msg.from_user?.id || (isSelf ? "self" : "other");
-          const prevSenderId = prevMsg
-            ? prevMsg.sender_id || prevMsg.from_uid || prevMsg.from_user?.id || (prevMsg.isSelf ? "self" : "other")
-            : null;
-          const isSameSender = prevMsg && String(currentSenderId) === String(prevSenderId);
-
-          // Check if same minute
-          const currentMinute = msg.time ? Math.floor(msg.time / 60) : msg.created_at;
-          const prevMinute = prevMsg ? (prevMsg.time ? Math.floor(prevMsg.time / 60) : prevMsg.created_at) : "";
-          const isSameMinute = prevMsg && currentMinute === prevMinute;
-
-          const isUnreadFirst = hasUnread && index === firstUnreadIndex;
-
-          // Consecutive message clustering rule (Requirement 2):
-          // No duplicate avatar/name in same minute from same sender
-          const isGroupContinued = isSameSender && isSameMinute && !isUnreadFirst;
-
-          const hasMentionMe =
-            msg.text?.includes("@SomeBule") ||
-            msg.content?.includes("@SomeBule") ||
-            msg.group_chat_xinfo?.at === 1;
-
-          // Check if this message was recalled (Requirement 4)
-          const isRecalled = Boolean(msg.isRecalled || msg.recall_status === 1);
-
-          // Resolve image URL (Requirement 2)
-          let resolvedImageUrl = msg.imageUrl;
-          if (!resolvedImageUrl && msg.fids && msg.fids.length > 0) {
-            resolvedImageUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${msg.fids[0]}&source=209678993`;
-          }
-
-          const smartTimeStr = formatSmartTime(msg.time || msg.created_at);
-
-          return (
-            <React.Fragment key={String(msg.id || index)}>
-              {/* Unread Message Boundary Line */}
-              {isUnreadFirst && (
-                <div
-                  ref={unreadDividerRef}
-                  id="unread-divider"
-                  className="my-4 flex items-center gap-3 select-none"
-                >
-                  <div className="h-px flex-1 bg-amber-400/60"></div>
-                  <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-900 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                    以下为未读消息 ({unreadCount} 条新消息)
-                  </div>
-                  <div className="h-px flex-1 bg-amber-400/60"></div>
-                </div>
-              )}
-
-              {/* Message Row */}
-              <div
-                className={`group flex items-start gap-2.5 max-w-[85%] sm:max-w-[75%] ${
-                  isGroupContinued ? "mt-1" : "mt-3"
-                } ${isSelf ? "ml-auto flex-row-reverse" : "mr-auto"}`}
+      ) : (
+        <div
+          ref={streamContainerRef}
+          onScroll={handleScroll}
+          role="log"
+          aria-live="polite"
+          className="flex-1 overflow-y-auto p-4 sm:p-6 select-text"
+        >
+          <div className="flex justify-center pb-4">
+            {hasMoreHistory ? (
+              <button
+                data-testid="load-history"
+                onClick={onLoadHistory}
+                disabled={loadingHistory}
+                className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-white hover:bg-[#F5F2EC] border border-[#E2DBD0] text-stone-600 hover:text-stone-900 flex items-center gap-1.5 transition-all shadow-xs disabled:opacity-50 cursor-pointer"
               >
-                {/* Avatar Column */}
-                {!isGroupContinued ? (
-                  <WeiboAvatar
-                    src={
-                      isSelf
-                        ? "https://tva4.sinaimg.cn/crop.0.0.199.199.50/a8b75167gw1e6slhxc191j205k05kwen.jpg"
-                        : msg.from_user?.avatar_large ||
-                          msg.from_user?.profile_image_url ||
-                          msg.sender?.avatar_large
-                    }
-                    name={
-                      isSelf
-                        ? "SomeBule"
-                        : msg.sender_screen_name || msg.from_user?.name || "群成员"
-                    }
-                    size="sm"
-                    className="mt-0.5"
-                  />
+                {loadingHistory ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-500" />
+                    <span>正在拉取历史消息...</span>
+                  </>
                 ) : (
-                  <div className="w-8 flex-shrink-0 flex justify-center items-center">
-                    <span className="text-[9px] text-stone-400 opacity-0 group-hover:opacity-100 transition-opacity font-mono select-none">
-                      {smartTimeStr}
+                  <>
+                    <span>↑ 点击拉取更早历史消息</span>
+                    <span className="text-[10px] text-stone-400 font-mono">
+                      (游标 mid: {getMessageId(messages[0] || {}) || "0"})
                     </span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <span className="text-[11px] text-stone-400 font-mono">
+                已到达最早历史消息起点
+              </span>
+            )}
+          </div>
+
+          {messages.map((messageItem, messageIndex) => {
+            const bodyString = messageItem.text || messageItem.content || "";
+            if (bodyString.includes("粉丝群")) {
+              return null;
+            }
+
+            if (messageItem.isJoinNotice) {
+              return (
+                <div
+                  key={getMessageId(messageItem) || String(messageIndex)}
+                  className="flex justify-center my-2 select-none"
+                >
+                  <span className="text-[11px] text-stone-400 bg-[#EFEAE1]/70 px-3 py-0.5 rounded-full">
+                    {bodyString}
+                  </span>
+                </div>
+              );
+            }
+
+            const isSelf = Boolean(messageItem.isSelf);
+            const previousMessage = messageIndex > 0 ? messages[messageIndex - 1] : null;
+
+            const currentSenderId =
+              messageItem.sender_id ||
+              messageItem.from_uid ||
+              messageItem.from_user?.id ||
+              (isSelf ? "self" : "other");
+            const previousSenderId = previousMessage
+              ? previousMessage.sender_id ||
+                previousMessage.from_uid ||
+                previousMessage.from_user?.id ||
+                (previousMessage.isSelf ? "self" : "other")
+              : null;
+            const isSameSender =
+              previousMessage && String(currentSenderId) === String(previousSenderId);
+
+            const currentMinute = messageItem.time
+              ? Math.floor(messageItem.time / 60)
+              : messageItem.created_at;
+            const previousMinute = previousMessage
+              ? previousMessage.time
+                ? Math.floor(previousMessage.time / 60)
+                : previousMessage.created_at
+              : "";
+            const isSameMinute = previousMessage && currentMinute === previousMinute;
+
+            const isUnreadFirst =
+              hasUnreadAtOpen && messageIndex === unreadBoundaryIndex;
+            const isGroupContinued =
+              isSameSender && isSameMinute && !isUnreadFirst;
+
+            const hasMentionMe = isMessageMention(messageItem, currentUser?.screen_name);
+            const isRecalled = isMessageRecalled(messageItem);
+            const resolvedImage = resolveImageUrl(messageItem);
+            const smartTimeDisplay = formatSmartTime(
+              messageItem.time || messageItem.created_at
+            );
+            const messageIdentifier = getMessageId(messageItem) || String(messageIndex);
+
+            return (
+              <React.Fragment key={messageIdentifier}>
+                {isUnreadFirst && (
+                  <div
+                    ref={unreadDividerRef}
+                    id="unread-divider"
+                    className="my-4 flex items-center gap-3 select-none"
+                  >
+                    <div className="h-px flex-1 bg-amber-400/60" />
+                    <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-900 shadow-2xs">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                      本次打开时未读 ({initialUnreadCount} 条)
+                    </div>
+                    <div className="h-px flex-1 bg-amber-400/60" />
                   </div>
                 )}
 
-                {/* Message Content Stack */}
-                <div className="flex flex-col min-w-0">
-                  {/* Sender Name & Smart Time (Requirement 3) */}
-                  {!isSelf && !isGroupContinued && (
-                    <div className="flex items-center gap-1.5 mb-1 px-1">
-                      <span className="text-[11px] font-semibold text-stone-800">
-                        {msg.sender_screen_name ||
-                          msg.from_user?.screen_name ||
-                          "群成员"}
-                      </span>
-                      <span className="text-[10px] text-stone-400 font-mono">
-                        {smartTimeStr}
+                <div
+                  data-testid={"message-" + messageIdentifier}
+                  className={`group flex items-start gap-2.5 max-w-[85%] sm:max-w-[75%] ${
+                    isGroupContinued ? "mt-1" : "mt-3"
+                  } ${isSelf ? "ml-auto flex-row-reverse" : "mr-auto"}`}
+                >
+                  {!isGroupContinued ? (
+                    <WeiboAvatar
+                      src={
+                        isSelf
+                          ? currentUser?.avatar ||
+                            "https://tvax1.sinaimg.cn/default/images/default_avatar_male_50.gif"
+                          : messageItem.from_user?.avatar_large ||
+                            messageItem.from_user?.profile_image_url ||
+                            messageItem.sender?.avatar_large
+                      }
+                      name={
+                        isSelf
+                          ? currentUser?.name || "我"
+                          : messageItem.sender_screen_name ||
+                            messageItem.from_user?.name ||
+                            "群成员"
+                      }
+                      size="sm"
+                      className="mt-0.5"
+                    />
+                  ) : (
+                    <div className="w-8 flex-shrink-0 flex justify-center items-center">
+                      <span className="text-[9px] text-stone-400 opacity-0 group-hover:opacity-100 transition-opacity font-mono select-none">
+                        {smartTimeDisplay}
                       </span>
                     </div>
                   )}
 
-                  {/* Bubble */}
-                  <div
-                    className={`px-3.5 py-2 rounded-2xl text-xs leading-relaxed break-words shadow-2xs border transition-colors ${
-                      isSelf
-                        ? "bg-[#FFF7ED] border-[#FDBA74] text-stone-900 rounded-tr-xs"
-                        : hasMentionMe
-                        ? "bg-[#FEF3C7] text-stone-900 border-amber-400 rounded-tl-xs ring-1 ring-amber-400/40"
-                        : isRecalled
-                        ? "bg-rose-50/80 text-stone-700 border-rose-200 rounded-tl-xs"
-                        : "bg-white text-stone-900 border-[#E7E1D8] rounded-tl-xs"
-                    }`}
-                  >
-                    {/* Mention Tag */}
-                    {hasMentionMe && (
-                      <div className="text-[10px] font-bold text-orange-700 mb-0.5 flex items-center gap-1">
-                        <span>@提到你</span>
-                      </div>
-                    )}
-
-                    {/* Recalled Message Label (Requirement 4) */}
-                    {isRecalled && (
-                      <div className="mb-1 flex items-center gap-1">
-                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-300 select-none">
-                          已撤回
+                  <div className="flex flex-col min-w-0">
+                    {!isSelf && !isGroupContinued && (
+                      <div className="flex items-center gap-1.5 mb-1 px-1">
+                        <span className="text-[11px] font-semibold text-stone-800">
+                          {messageItem.sender_screen_name ||
+                            messageItem.from_user?.screen_name ||
+                            messageItem.from_user?.name ||
+                            "群成员"}
                         </span>
-                        <span className="text-[10px] text-rose-600/80">
-                          (历史存档内容)
+                        <span className="text-[10px] text-stone-400 font-mono">
+                          {smartTimeDisplay}
                         </span>
                       </div>
                     )}
 
-                    {/* Text content (if not just "分享图片" without image) */}
-                    {msg.text !== "分享图片" && (
-                      <div>{msg.text || msg.content}</div>
-                    )}
-
-                    {/* Real Image Rendering (Requirement 2: 分享图片渲染) */}
-                    {resolvedImageUrl && (
-                      <div className="mt-1.5 rounded-xl overflow-hidden border border-[#E7E1D8] max-w-sm bg-stone-50 shadow-2xs">
-                        <img
-                          src={`/api/avatar?url=${encodeURIComponent(resolvedImageUrl)}`}
-                          alt="分享图片"
-                          className="w-full max-h-72 object-contain hover:scale-101 transition-transform cursor-zoom-in"
-                          onClick={() => setViewingImageUrl(resolvedImageUrl!)}
-                        />
-                        <div className="p-1.5 bg-stone-50/90 border-t border-stone-200 flex items-center justify-between text-[10px] text-stone-400">
-                          <span className="flex items-center gap-1">
-                            <ImageIcon className="h-3 w-3 text-orange-500" />
-                            <span>微博图片</span>
-                          </span>
-                          <span className="hover:text-stone-700 cursor-pointer" onClick={() => setViewingImageUrl(resolvedImageUrl!)}>点击放大预览</span>
+                    <div
+                      className={`px-3.5 py-2 rounded-2xl text-xs leading-relaxed break-words shadow-2xs border transition-colors ${
+                        isSelf
+                          ? "bg-[#FFF7ED] border-[#FDBA74] text-stone-900 rounded-tr-xs"
+                          : hasMentionMe
+                          ? "bg-[#FEF3C7] text-stone-900 border-amber-400 rounded-tl-xs ring-1 ring-amber-400/40"
+                          : isRecalled
+                          ? "bg-rose-50/80 text-stone-700 border-rose-200 rounded-tl-xs"
+                          : "bg-white text-stone-900 border-[#E7E1D8] rounded-tl-xs"
+                      }`}
+                    >
+                      {hasMentionMe && (
+                        <div className="text-[10px] font-bold text-orange-700 mb-0.5 flex items-center gap-1">
+                          <span>@提到你</span>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {/* Rich URL Cards */}
-                    {msg.url_objects && msg.url_objects.length > 0 && (
-                      <div className="mt-2 space-y-1.5">
-                        {msg.url_objects.map((obj, i) => {
-                          const article = obj.object?.object;
-                          if (!article && !obj.url_ori) return null;
-                          return (
-                            <a
-                              key={i}
-                              href={article?.target_url || obj.url_ori}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="p-2 rounded-lg bg-[#FAF8F5] border border-[#E7E1D8] flex items-center gap-2.5 hover:border-orange-300 transition-colors group/card block text-left"
+                      {isRecalled && (
+                        <div className="mb-1 flex items-center gap-1">
+                          <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 text-rose-700 border border-rose-300 select-none">
+                            已撤回
+                          </span>
+                          <span className="text-[10px] text-rose-600/80">
+                            (历史存档内容)
+                          </span>
+                        </div>
+                      )}
+
+                      {messageItem.text !== "分享图片" && (
+                        <div>{messageItem.text || messageItem.content}</div>
+                      )}
+
+                      {resolvedImage && (
+                        <div className="mt-1.5 rounded-xl overflow-hidden border border-[#E7E1D8] max-w-sm bg-stone-50 shadow-2xs">
+                          <img
+                            src={"/api/avatar?url=" + encodeURIComponent(resolvedImage)}
+                            alt="分享图片"
+                            className="w-full max-h-72 object-contain hover:scale-101 transition-transform cursor-zoom-in"
+                            onClick={() => setViewingImageUrl(resolvedImage)}
+                          />
+                          <div className="p-1.5 bg-stone-50/90 border-t border-stone-200 flex items-center justify-between text-[10px] text-stone-400">
+                            <span className="flex items-center gap-1">
+                              <ImageIcon className="h-3 w-3 text-orange-500" />
+                              <span>微博图片</span>
+                            </span>
+                            <span
+                              className="hover:text-stone-700 cursor-pointer"
+                              onClick={() => setViewingImageUrl(resolvedImage)}
                             >
-                              {article?.image?.url && (
-                                <img
-                                  src={`/api/avatar?url=${encodeURIComponent(article.image.url)}`}
-                                  alt="缩略图"
-                                  className="h-10 w-10 rounded object-cover flex-shrink-0"
-                                />
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <p className="text-[11px] font-medium text-stone-900 truncate group-hover/card:text-orange-600 transition-colors">
-                                  {article?.display_name || "网页卡片分享"}
-                                </p>
-                                {article?.summary && (
-                                  <p className="text-[10px] text-stone-500 line-clamp-1">
-                                    {article.summary}
-                                  </p>
+                              点击放大预览
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {messageItem.url_objects && messageItem.url_objects.length > 0 && (
+                        <div className="mt-2 space-y-1.5">
+                          {messageItem.url_objects.map((urlObject, objectIndex) => {
+                            const article = urlObject.object?.object;
+                            if (!article && !urlObject.url_ori) {
+                              return null;
+                            }
+                            return (
+                              <a
+                                key={objectIndex}
+                                href={article?.target_url || urlObject.url_ori}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="p-2 rounded-lg bg-[#FAF8F5] border border-[#E7E1D8] flex items-center gap-2.5 hover:border-orange-300 transition-colors group/card block text-left"
+                              >
+                                {article?.image?.url && (
+                                  <img
+                                    src={"/api/avatar?url=" + encodeURIComponent(article.image.url)}
+                                    alt="缩略图"
+                                    className="h-10 w-10 rounded object-cover flex-shrink-0"
+                                  />
                                 )}
-                              </div>
-                              <ExternalLink className="h-3 w-3 text-stone-400 flex-shrink-0 group-hover/card:text-orange-500" />
-                            </a>
-                          );
-                        })}
-                      </div>
-                    )}
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-[11px] font-medium text-stone-900 truncate group-hover/card:text-orange-600 transition-colors">
+                                    {article?.display_name || "网页卡片分享"}
+                                  </p>
+                                  {article?.summary && (
+                                    <p className="text-[10px] text-stone-500 line-clamp-1">
+                                      {article.summary}
+                                    </p>
+                                  )}
+                                </div>
+                                <ExternalLink className="h-3 w-3 text-stone-400 flex-shrink-0 group-hover/card:text-orange-500" />
+                              </a>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </React.Fragment>
-          );
-        })}
-        <div ref={messagesEndRef} />
-      </div>
+              </React.Fragment>
+            );
+          })}
+          <div ref={messagesEndRef} />
+        </div>
+      )}
 
-      {/* Scroll to Bottom Floating Button */}
       {showScrollBottom && (
         <button
           onClick={handleScrollToBottom}
@@ -570,14 +615,13 @@ export function MessagePane({
         </button>
       )}
 
-      {/* MVP Mode Footer Notice */}
-      <footer className="px-4 py-2 bg-[#F5F2EC] border-t border-[#E5DFD5] flex items-center justify-between text-xs text-stone-500 select-none">
+      <footer className="px-4 py-2 bg-[#F5F2EC] border-t border-[#E5DFD5] flex items-center justify-between text-xs text-stone-500 select-none flex-shrink-0">
         <div className="flex items-center gap-2">
           <Badge
             variant="outline"
             className="text-[10px] font-semibold text-orange-700 border-orange-300 bg-orange-50"
           >
-            微博真实数据流
+            微博数据流
           </Badge>
           <span className="text-[11px] text-stone-600">
             支持真图渲染、撤回存档显示、智能时态与官方已读消除游标
@@ -590,9 +634,8 @@ export function MessagePane({
         </div>
       </footer>
 
-      {/* Fullscreen Interactive Image Viewer Modal */}
       <ImageViewerModal
-        isOpen={!!viewingImageUrl}
+        isOpen={Boolean(viewingImageUrl)}
         imageUrl={viewingImageUrl}
         onClose={() => setViewingImageUrl(null)}
       />

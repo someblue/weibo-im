@@ -1,0 +1,334 @@
+import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
+import { getContactConversationKey, parseConversationKey } from "@/domain/im/conversation";
+import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
+import * as transport from "@/client/im/transport";
+import { applyArchiveToMessageList, loadArchivedMap, persistArchivedMessages } from "@/client/im/archive";
+import { playMessageSound, sendDesktopNotification } from "@/client/im/notifications";
+
+export interface ConversationViewState {
+  messages: WeiboMessage[];
+  loading: boolean;
+  loadingHistory: boolean;
+  hasMoreHistory: boolean;
+  nextCursor: string | null;
+  error: string | null;
+  readState: "idle" | "pending" | "acknowledged" | "error";
+  readError: string | null;
+  initialUnreadCount: number;
+  unreadBoundaryId: string | null;
+}
+
+export interface ImSnapshot {
+  accountId: string;
+  contacts: WeiboContact[];
+  contactsLoading: boolean;
+  contactsError: string | null;
+  selectedKey: string | null;
+  conversations: Record<string, ConversationViewState>;
+}
+
+export interface ControllerOptions {
+  settings: IMSettings;
+  onToast: (toast: { title: string; body: string; isMention?: boolean }) => void;
+}
+
+export const EMPTY_VIEW: ConversationViewState = {
+  messages: [], loading: false, loadingHistory: false, hasMoreHistory: false,
+  nextCursor: null, error: null, readState: "idle", readError: null,
+  initialUnreadCount: 0, unreadBoundaryId: null,
+};
+
+type RequestKind = "load" | "history" | "poll" | "read";
+
+export class ImController {
+  private snapshot: ImSnapshot = {
+    accountId: "", contacts: [], contactsLoading: true, contactsError: null,
+    selectedKey: null, conversations: {},
+  };
+  private listeners = new Set<() => void>();
+  private requests = new Map<RequestKind, AbortController>();
+  private contactsRequest: AbortController | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private contactsTimer: ReturnType<typeof setTimeout> | null = null;
+  private generation = 0;
+  private running = false;
+  private contactVersions = new Map<string, number>();
+  private mentionVersions = new Map<string, number>();
+  private acknowledgedLatest = new Map<string, string>();
+  private notified = new Set<string>();
+
+  constructor(private options: ControllerOptions) {}
+
+  getSnapshot = () => this.snapshot;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  configure = (options: ControllerOptions) => { this.options = options; };
+
+  private publish(patch: Partial<ImSnapshot>) {
+    this.snapshot = { ...this.snapshot, ...patch };
+    this.listeners.forEach(listener => listener());
+  }
+
+  private patchView(key: string, patch: Partial<ConversationViewState>) {
+    this.publish({ conversations: {
+      ...this.snapshot.conversations,
+      [key]: { ...(this.snapshot.conversations[key] || EMPTY_VIEW), ...patch },
+    } });
+  }
+
+  private updateContact(key: string, update: (contact: WeiboContact) => WeiboContact) {
+    this.contactVersions.set(key, (this.contactVersions.get(key) || 0) + 1);
+    this.publish({ contacts: this.snapshot.contacts.map(contact =>
+      getContactConversationKey(contact) === key ? update(contact) : contact) });
+  }
+
+  private cancelSelection() {
+    this.generation += 1;
+    this.requests.forEach(request => request.abort());
+    this.requests.clear();
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private begin(kind: RequestKind) {
+    this.requests.get(kind)?.abort();
+    const request = new AbortController();
+    this.requests.set(kind, request);
+    const generation = this.generation;
+    return {
+      request,
+      current: () => this.running && !request.signal.aborted &&
+        generation === this.generation && this.requests.get(kind) === request,
+    };
+  }
+
+  start = () => { this.running = true; void this.refreshContacts(); };
+
+  stop = () => {
+    this.running = false;
+    this.cancelSelection();
+    this.contactsRequest?.abort();
+    if (this.contactsTimer) clearTimeout(this.contactsTimer);
+    this.contactsTimer = null;
+  };
+
+  private resetAccount(message: string) {
+    this.cancelSelection();
+    this.contactVersions.clear();
+    this.mentionVersions.clear();
+    this.acknowledgedLatest.clear();
+    this.notified.clear();
+    this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
+      contactsLoading: false, contactsError: message });
+  }
+
+  private handleFailure(error: unknown): string {
+    const message = error instanceof Error ? error.message : "请求失败，请重试";
+    if (error instanceof transport.ImTransportError &&
+        (error.status === 401 || error.code === "ACCOUNT_MISMATCH")) {
+      this.resetAccount(message);
+    }
+    return message;
+  }
+
+  refreshContacts = async () => {
+    this.contactsRequest?.abort();
+    if (this.contactsTimer) clearTimeout(this.contactsTimer);
+    const request = new AbortController();
+    this.contactsRequest = request;
+    const capturedVersions = new Map(this.contactVersions);
+    const wasEmpty = !this.snapshot.accountId;
+    if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null });
+    try {
+      const result = await transport.fetchContacts({ signal: request.signal });
+      if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
+      if (this.snapshot.accountId && result.accountId !== this.snapshot.accountId) {
+        this.resetAccount("账号已切换，已清除旧会话状态");
+      }
+      const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
+      const contacts = result.contacts.map(contact => {
+        const key = getContactConversationKey(contact);
+        const previous = existing.get(key);
+        if (!previous) return contact;
+        const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
+        const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === getMessageId(contact.message);
+        const protectRead = changedDuringRequest || sameAcknowledgedMessage || key === this.snapshot.selectedKey;
+        return { ...contact, isMuted: previous.isMuted,
+          ...(protectRead ? { message: previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
+      });
+      if (wasEmpty || !existing.size) {
+        contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
+      }
+      this.publish({ accountId: result.accountId, contacts, contactsLoading: false, contactsError: null });
+      if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
+        if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
+        else { this.cancelSelection(); this.publish({ selectedKey: null }); }
+      } else if (!wasEmpty) {
+        contacts.forEach(contact => {
+          const key = getContactConversationKey(contact);
+          const previous = existing.get(key);
+          if (key !== this.snapshot.selectedKey && previous && contact.unread_count > previous.unread_count &&
+              getMessageId(contact.message) !== getMessageId(previous.message)) this.notify(contact, contact.message);
+        });
+      }
+    } catch (error) {
+      if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
+      const message = this.handleFailure(error);
+      this.publish({ contactsLoading: false, contactsError: message });
+    } finally {
+      if (this.running && this.contactsRequest === request) {
+        this.contactsTimer = setTimeout(() => { void this.refreshContacts(); }, 12000);
+      }
+    }
+  };
+
+  selectConversation = (key: string) => {
+    if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
+    this.cancelSelection();
+    this.publish({ selectedKey: key });
+    void this.loadConversation();
+  };
+
+  private archive(key: string, messages: WeiboMessage[]) {
+    const accountId = this.snapshot.accountId;
+    const resolved = applyArchiveToMessageList(messages, loadArchivedMap(accountId, key));
+    persistArchivedMessages(accountId, key, messages);
+    return resolved;
+  }
+
+  loadConversation = async () => {
+    const key = this.snapshot.selectedKey;
+    if (!key || !this.snapshot.accountId) return;
+    this.cancelSelection();
+    const { request, current } = this.begin("load");
+    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
+    const openingUnread = contact.unread_count;
+    this.patchView(key, { ...EMPTY_VIEW, loading: true, initialUnreadCount: openingUnread });
+    try {
+      const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
+        signal: request.signal, expectedAccountId: this.snapshot.accountId });
+      if (!current()) return;
+      const messages = this.archive(key, mergeMessages([], result.messages));
+      this.patchView(key, { messages, loading: false, hasMoreHistory: result.hasMore,
+        nextCursor: result.nextCursor, unreadBoundaryId: openingUnread > 0 && messages.length
+          ? getMessageId(messages[Math.max(0, messages.length - openingUnread)]) : null });
+      this.schedulePoll();
+    } catch (error) {
+      if (!current()) return;
+      const message = this.handleFailure(error);
+      if (current()) this.patchView(key, { loading: false, error: message });
+    }
+  };
+
+  loadHistory = async () => {
+    const key = this.snapshot.selectedKey;
+    const view = key ? this.snapshot.conversations[key] : null;
+    if (!key || !view || view.loading || view.loadingHistory || !view.hasMoreHistory || !view.nextCursor) return;
+    const cursor = view.nextCursor;
+    const { request, current } = this.begin("history");
+    this.patchView(key, { loadingHistory: true });
+    try {
+      const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
+        signal: request.signal, expectedAccountId: this.snapshot.accountId });
+      if (!current()) return;
+      this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, this.archive(key, result.messages)),
+        loadingHistory: false, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+        nextCursor: result.nextCursor });
+    } catch (error) {
+      if (!current()) return;
+      const message = this.handleFailure(error);
+      if (current()) this.patchView(key, { loadingHistory: false, error: message });
+    }
+  };
+
+  private schedulePoll() {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    if (this.running) this.pollTimer = setTimeout(() => { void this.poll(); }, 4000);
+  }
+
+  private async poll() {
+    const key = this.snapshot.selectedKey;
+    if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
+    const { request, current } = this.begin("poll");
+    try {
+      const { id, isGroup } = parseConversationKey(key);
+      const result = await transport.fetchPoll({ activeId: id, isGroup, sinceTime: 0,
+        signal: request.signal, expectedAccountId: this.snapshot.accountId });
+      if (!current()) return;
+      const before = this.snapshot.conversations[key].messages;
+      const knownIds = new Set(before.map(getMessageId));
+      const incoming = mergeMessages([], this.archive(key, result.newMessages));
+      const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
+      this.patchView(key, { messages: mergeMessages(before, incoming), error: null });
+      const received = fresh.filter(message => !message.isSelf);
+      if (received.length) {
+        const mentioned = received.some(message => isMessageMention(message));
+        if (mentioned) this.mentionVersions.set(key, (this.mentionVersions.get(key) || 0) + 1);
+        this.updateContact(key, contact => ({ ...contact,
+          message: fresh[fresh.length - 1], unread_count: contact.unread_count + received.length,
+          hasMention: contact.hasMention || mentioned }));
+        const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
+        received.forEach(message => this.notify(contact, message));
+      }
+    } catch (error) {
+      if (!current()) return;
+      const message = this.handleFailure(error);
+      if (current()) this.patchView(key, { error: message });
+    } finally {
+      if (current()) this.schedulePoll();
+    }
+  }
+
+  acknowledge = async (manual = false) => {
+    const key = this.snapshot.selectedKey;
+    const view = key ? this.snapshot.conversations[key] : null;
+    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+    if (!key || !view || !contact || view.loading || view.error || view.readState === "pending" ||
+        (!manual && view.readState === "error") || (!contact.unread_count && !contact.hasMention) ||
+        typeof document === "undefined" || document.visibilityState !== "visible") return;
+    const unreadSnapshot = contact.unread_count;
+    const mentionSnapshot = this.mentionVersions.get(key) || 0;
+    const latestId = getMessageId(contact.message);
+    const { request, current } = this.begin("read");
+    this.patchView(key, { readState: "pending", readError: null });
+    try {
+      await transport.postRead({ ...parseConversationKey(key), signal: request.signal,
+        expectedAccountId: this.snapshot.accountId });
+      if (!current()) return;
+      this.acknowledgedLatest.set(key, latestId);
+      this.updateContact(key, latest => ({ ...latest,
+        unread_count: Math.max(0, latest.unread_count - unreadSnapshot),
+        hasMention: (this.mentionVersions.get(key) || 0) > mentionSnapshot && latest.hasMention }));
+      this.patchView(key, { readState: "acknowledged", readError: null });
+    } catch (error) {
+      if (!current()) return;
+      const message = this.handleFailure(error);
+      if (current()) this.patchView(key, { readState: "error", readError: message });
+    }
+  };
+
+  markCurrentConversationAsRead = () => this.acknowledge(true);
+
+  toggleMute = (key: string) => {
+    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+    if (!contact) return;
+    this.updateContact(key, current => ({ ...current, isMuted: !current.isMuted }));
+    this.options.onToast({ title: contact.user.name, body: contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰" });
+  };
+
+  private notify(contact: WeiboContact, message: WeiboMessage) {
+    const identity = getContactConversationKey(contact) + ":" + getMessageId(message);
+    if (this.notified.has(identity) || message.isSelf) return;
+    this.notified.add(identity);
+    if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
+    const mention = isMessageMention(message);
+    const settings = this.options.settings;
+    if ((settings.notifyOnMentionOnly && !mention) || ((settings.doNotDisturb || contact.isMuted) && !mention)) return;
+    const body = `${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
+    if (settings.soundEnabled) playMessageSound();
+    if (settings.desktopNotification) sendDesktopNotification(contact.user.name, { body, tag: identity });
+    this.options.onToast({ title: contact.user.name, body, isMention: mention });
+  }
+}

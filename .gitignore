@@ -47,3 +47,9 @@ src-tauri/gen/
 dev.log
 dev.pid
 
+/.local/
+/test-results/
+/playwright-report/
+/artifacts/
+/src/lib/weibo-session.json
+/src/lib/weibo-mock-data.json

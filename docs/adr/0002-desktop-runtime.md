@@ -16,6 +16,7 @@
 - App 内含 Node、standalone server、static 和 public；不依赖源码路径、nvm、pnpm、3000 或终端。构建每次清空 staging，生成 build ID/revision/dirty 标志及文件 SHA256 清单；禁止复用 `out`。
 - 服务固定绑定 `127.0.0.1:43183`，保留 WebView localStorage 的稳定 origin；端口占用就失败，绝不复用陌生服务。随机端口会丢失现有按 origin 保存的静音/归档，因此本轮不采用。多实例/端口冲突恢复列为后续工作。
 - 每次启动随机 token；bootstrap 换取 HttpOnly、SameSite=Strict 的会话 cookie；校验 Host/Origin；健康检查也鉴权。只允许同 origin 导航，不向外站开放 Tauri IPC 权限。
+- Next 生产路由内部 URL 的 hostname 可能不同于 WebView 的公开地址；已读 CSRF 校验复用受信配置生成的 desktop origin，不能以内部 `request.nextUrl.origin` 拒绝合法的127.0.0.1请求，也不能改成信任任意 Origin。
 - Rust 等待认证健康检查与预期 build ID，失败不显示旧消息；退出回收子进程，Node 检测父进程消失后退出。原生启动失败会退出并留下日志；尚无图形化故障恢复向导。
 - 用户 Cookie 在应用数据目录 `weibo-session.json`，不在 bundle、静态 JS、Git 或日志；目录 700，文件应为 600。独立启动不继承开发进程 Cookie。当前手工配置；Keychain 与登录 UI 未实现。
 - macOS arm64 本机内部交付，尚无 Developer ID 公证/自动升级，不能当作跨平台公开发行包。

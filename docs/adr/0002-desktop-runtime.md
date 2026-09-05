@@ -2,6 +2,7 @@
 
 - 日期：2026-09-05
 - 状态：修订，采用随包生产 Node 服务；原“未来 Rust command”方案保留为候选，不代表已实现
+- 修订（2026-09-05，由 ADR-0003 决定，S-38 阶段 1 落地前代码仍为本文描述的实现）：启动 token、`/desktop-start` cookie 交换、健康检查 token 头与 `Origin` 校验移除，服务对本机进程与浏览器开放，只保留 Host 允许列表；`env_clear()` 改为捕获登录 shell 环境后透传。loopback 绑定、端口独占、随包 Node 与 build ID 校验不变。
 
 `tauri.conf.json` 指向 `../out`，但默认 `pnpm build` 产出 `.next`；静态导出又不能承载凭 Cookie 请求的动态 route handlers。不存在“构建成功即独立桌面客户端可用”的推论。
 

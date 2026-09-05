@@ -1,0 +1,55 @@
+{
+  "at": "2026-09-05T06:45:31.816Z",
+  "revision": "2739fba6b40110259166f21bb732553ee4406d83",
+  "buildId": "tINIwJ2gbnv4GbA3HkOd7",
+  "mock": false,
+  "nativeUI": false,
+  "engine": "Playwright WebKit against actual bundle runtime",
+  "groups": [
+    {
+      "group": "discussion",
+      "identityMatches": true,
+      "messageCount": 20,
+      "newestTimestamp": 1788590058,
+      "unreadBefore": 0,
+      "readCheck": "API idempotent confirmation; positive unread automatic-read precondition unavailable",
+      "idempotentRead": {
+        "status": 200,
+        "ok": true
+      },
+      "unreadAfter": 0
+    },
+    {
+      "group": "sharing",
+      "identityMatches": true,
+      "messageCount": 20,
+      "newestTimestamp": 1788585619,
+      "unreadBefore": 0,
+      "readCheck": "API idempotent confirmation; positive unread automatic-read precondition unavailable",
+      "idempotentRead": {
+        "status": 200,
+        "ok": true
+      },
+      "unreadAfter": 0
+    }
+  ],
+  "reads": [
+    {
+      "group": 0,
+      "status": 200,
+      "ok": true
+    },
+    {
+      "group": 1,
+      "status": 200,
+      "ok": true
+    }
+  ],
+  "polls": [
+    {
+      "status": 200
+    }
+  ],
+  "messageOverlap": 0,
+  "renderedBoth": true
+}

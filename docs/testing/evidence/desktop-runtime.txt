@@ -1,0 +1,59 @@
+$ node --test tests/desktop-runtime.test.mjs
+TAP version 13
+# Subtest: relocated bundled Node serves exact build without system Node, pnpm, or port 3000
+ok 1 - relocated bundled Node serves exact build without system Node, pnpm, or port 3000
+  ---
+  duration_ms: 1461.112417
+  type: 'test'
+  ...
+# Subtest: unauthenticated, wrong-token, and foreign-origin requests cannot access desktop APIs
+ok 2 - unauthenticated, wrong-token, and foreign-origin requests cannot access desktop APIs
+  ---
+  duration_ms: 14.465709
+  type: 'test'
+  ...
+# Subtest: bootstrap is private and missing Weibo credentials yield an error, never sample history
+ok 3 - bootstrap is private and missing Weibo credentials yield an error, never sample history
+  ---
+  duration_ms: 12.6185
+  type: 'test'
+  ...
+# Subtest: occupied port fails instead of reusing a different service
+ok 4 - occupied port fails instead of reusing a different service
+  ---
+  duration_ms: 249.745875
+  type: 'test'
+  ...
+# Subtest: same-origin production read reaches validation, not a false internal-host CSRF rejection
+ok 5 - same-origin production read reaches validation, not a false internal-host CSRF rejection
+  ---
+  duration_ms: 7.901
+  type: 'test'
+  ...
+# Subtest: server exits when its owning process no longer exists
+ok 6 - server exits when its owning process no longer exists
+  ---
+  duration_ms: 1025.289
+  type: 'test'
+  ...
+# Subtest: Chromium: production assets switch groups, auto-read, and receive a later poll
+ok 7 - Chromium: production assets switch groups, auto-read, and receive a later poll
+  ---
+  duration_ms: 5439.273125
+  type: 'test'
+  ...
+# Subtest: WebKit: production assets switch groups, auto-read, and receive a later poll
+ok 8 - WebKit: production assets switch groups, auto-read, and receive a later poll
+  ---
+  duration_ms: 5068.427125
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 15148.374875

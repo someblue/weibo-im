@@ -1,0 +1,98 @@
+$ tauri build --bundles app && node scripts/sign-desktop.mjs
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `pnpm desktop:prepare`
+$ node scripts/prepare-desktop.mjs
+$ next build
+▲ Next.js 16.3.4 (Turbopack)
+✓ Running next.config.ts took 106ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 1965ms
+  Running TypeScript ...
+  Finished TypeScript in 3.7s ...
+  Collecting page data using 11 workers ...
+  Generating static pages using 11 workers (0/4) ...
+  Generating static pages using 11 workers (1/4) 
+  Generating static pages using 11 workers (2/4) 
+  Generating static pages using 11 workers (3/4) 
+✓ Generating static pages using 11 workers (4/4) in 513ms
+Turbopack build encountered 2 warnings:
+./src/server/weibo/session.ts:34:9
+Warning: Dynamic filesystem access causes tracing of the whole project
+  32 |
+  33 |   try {
+> 34 |     if (fs.existsSync(sessionFilePath)) {
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  35 |       const fileContent = fs.readFileSync(sessionFilePath, "utf8");
+  36 |       const parsedData = JSON.parse(fileContent);
+  37 |       if (
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.existsSync(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./src/server/weibo/session.ts
+    ./src/app/api/weibo/read/route.ts
+
+
+./src/server/weibo/session.ts:35:27
+Warning: Dynamic filesystem access causes tracing of the whole project
+  33 |   try {
+  34 |     if (fs.existsSync(sessionFilePath)) {
+> 35 |       const fileContent = fs.readFileSync(sessionFilePath, "utf8");
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  36 |       const parsedData = JSON.parse(fileContent);
+  37 |       if (
+  38 |         parsedData &&
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.readFileSync(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./src/server/weibo/session.ts
+    ./src/app/api/weibo/read/route.ts
+
+
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /api/avatar
+├ ƒ /api/desktop/health
+├ ƒ /api/weibo/contacts
+├ ƒ /api/weibo/messages
+├ ƒ /api/weibo/poll
+└ ƒ /api/weibo/read
+
+
+ƒ Proxy (Middleware)
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+
+Desktop payload: tINIwJ2gbnv4GbA3HkOd7; 1395 files
+   Compiling weibo-im v0.2.0 (<repo>/src-tauri)
+    Finished `release` profile [optimized] target(s) in 27.40s
+       Built application at: <repo>/src-tauri/target/release/weibo-im
+    Bundling Weibo IM.app (<repo>/src-tauri/target/release/bundle/macos/Weibo IM.app)
+    Finished 1 bundle at:
+        <repo>/src-tauri/target/release/bundle/macos/Weibo IM.app
+
+Verified 1395 payload entries, including pnpm symlinks.
+src-tauri/target/release/bundle/macos/Weibo IM.app: replacing existing signature
+Local ad-hoc bundle seal verified; this is not Developer ID notarization.

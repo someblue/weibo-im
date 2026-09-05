@@ -13,7 +13,9 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --bundles app && node scripts/sign-desktop.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
-    "test:desktop": "node --test tests/desktop-runtime.test.mjs"
+    "test:desktop": "node --test tests/desktop-runtime.test.mjs",
+    "build:cli": "node scripts/build-cli.mjs",
+    "weibo-im": "node dist/cli/cli.cjs --server http://127.0.0.1:3000"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -33,14 +35,18 @@
     "@playwright/test": "^1.62.1",
     "@tailwindcss/postcss": "^4",
     "@tauri-apps/cli": "^2.11.4",
-    "@types/node": "^20",
+    "@types/node": "^24.0.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^5.0.0"
   },
-  "packageManager": "pnpm@11.25.0"
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.5"
+  }
 }

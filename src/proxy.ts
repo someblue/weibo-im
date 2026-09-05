@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
+import { desktopOrigin } from "@/server/desktop/origin";
 
 function matches(candidate: string | null | undefined, secret: string): boolean {
   if (!candidate) return false;
@@ -11,7 +12,7 @@ function matches(candidate: string | null | undefined, secret: string): boolean 
 export function proxy(request: NextRequest) {
   const token = process.env.WEIBO_DESKTOP_TOKEN;
   if (!token) return NextResponse.next();
-  const origin = `http://127.0.0.1:${process.env.PORT || "43183"}`;
+  const origin = desktopOrigin()!;
   if (request.headers.get("host") !== new URL(origin).host ||
       (request.headers.get("origin") && request.headers.get("origin") !== origin)) {
     return new NextResponse("Forbidden origin", { status: 403 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import os from "node:os";
@@ -97,6 +97,17 @@ test("occupied port fails instead of reusing a different service", async () => {
     assert.equal(code, 1);
     assert.equal((await fetch(`${origin}/api/desktop/health`, { headers: { cookie } })).status, 200);
   } finally { clearTimeout(timeout); }
+});
+
+test("same-origin production read reaches validation, not a false internal-host CSRF rejection", async () => {
+  const session = path.join(directory, "missing-session.json");
+  writeFileSync(session, JSON.stringify({ cookie: "synthetic-not-a-real-weibo-session" }), { mode: 0o600 });
+  try {
+    const response = await fetch(`${origin}/api/weibo/read`, { method: "POST",
+      headers: { cookie, Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).ok, false);
+  } finally { rmSync(session); }
 });
 
 test("server exits when its owning process no longer exists", async () => {

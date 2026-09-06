@@ -17,8 +17,14 @@
 | APP-MEDIA | 原生打开真实图片、加载历史 | 图片可见且可缩放/拖动，历史游标不污染另一会话 | 原生 UI+真实上游 |
 | APP-PERSIST | 修改静音/已有归档，退出重开 | 相同账号/会话设置与缓存保留；账号变化隔离 | 原生 UI |
 | PKG-06 | 扫描 bundle和打包清单 | 无 .local/.env/Cookie/真实历史抓包/开发机绝对源码路径依赖 | 构建扫描 |
+| PKG-07 | `pnpm desktop:prepare` 后搬移 runtime，PATH 无 Node | `runtime/cli/cli.cjs` 与 `runtime/cli/weibo-im` 存在、可执行且在清单内；shim 内容与 ADR-0003 一致；随包 Node 跑 `cli.cjs --help` 退出 0；直接执行 shim 输出相同（`../node` 相对查找在搬移后成立） | `pnpm test:desktop` |
+| PKG-08 | 同上 | `runtime/adapters/node_modules` 是 `npm install --omit=dev` 生成的真实目录树：两个 adapter 的 `dist/index.js` 在清单内，且随包 Node 以 `require.resolve(name, { paths: [WEIBO_IM_ADAPTER_ROOT] })` 从 payload 外解析到树内；`@openai/codex-darwin-arm64` 与 `@anthropic-ai/claude-agent-sdk-darwin-arm64` 平台包存在；树内仅有 npm `.bin` 相对软链接且不逃逸 payload；`manifest.adapters` 记录的版本与树内 `package.json` 一致 | 构建扫描 + `pnpm test:desktop` |
+| PKG-09 | 以任意继承环境启动 launcher | 服务进程收到的 `WEIBO_IM_CLI_DIR` / `WEIBO_IM_ADAPTER_ROOT` 指向 payload 内的 `cli` / `adapters`，继承值被覆盖 | `pnpm test:desktop` |
+| APP-AGENT | 安装到应用程序目录后冷启动，侧边栏探测 Claude / Codex | 两个 adapter 由随包 Node 从 `runtime/adapters` 拉起，探测返回 `available`；会话内 `weibo-im whoami` 走的是 `runtime/cli` 的 shim。本项依赖阶段 2 的 acp 服务与阶段 3 的侧边栏，阶段 3 打包子任务只交付 PKG-07 到 PKG-09 | 原生 UI + 真实 Agent |
 
-`pnpm test:desktop` 必须搬移到系统临时目录，而不是仓库的 artifacts 子目录：后者会让 Node 沿父目录找到开发 node_modules，掩盖包内漏依赖。最终构建会重新复制保留相对软链接的 runtime、逐条验证清单后签名，因为 Tauri resources 的目录复制会遗漏 pnpm 软链接。
+`pnpm test:desktop` 必须搬移到系统临时目录，而不是仓库的 artifacts 子目录：后者会让 Node 沿父目录找到开发 node_modules，掩盖包内漏依赖。同样的理由，`runtime/adapters` 在系统临时目录里用 npm 装出后再复制进 payload，不在仓库内安装。最终构建会重新复制保留相对软链接的 runtime、逐条验证清单后签名，因为 Tauri resources 的目录复制会遗漏软链接（standalone 里的 pnpm 软链接与 adapter 树里的 npm `.bin` 软链接都在此列）。
+
+adapter 树带 Codex 与 Claude Code 的 darwin-arm64 原生二进制（各约 200 MB），payload 随之增大约 540 MB；这是 ADR-0003 D10 已接受的代价，验收时以 `manifest.adapters` 与包内清单核对 adapter 身份，不以体积判断。
 
 Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
 

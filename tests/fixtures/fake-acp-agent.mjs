@@ -11,30 +11,36 @@
  *   FAKE_ACP_AUTH_REQUIRED=1      `session/new` fails with the ACP auth error (-32000)
  *   FAKE_ACP_EXIT_ON_START=1      exit before answering anything (spawn failure path)
  *   FAKE_ACP_NO_LOAD=1            advertise `loadSession: false` and reject `session/load`
+ *   FAKE_ACP_NO_DELETE=1          drop the `session/delete` capability, leaving only `session/close`
  *
  * Prompt markers:
  *   [title:Text]        emit `session_info_update` with that title
  *   [permission]        request permission offering reject_once, allow_once and allow_always
  *   [permission-once]   request permission offering reject_once and allow_once only
  *   [hang]              wait for `session/cancel`, then raise a late permission request
+ *   [after-turn]        end the turn, then raise a permission request once the turn is over
+ *   [chatter:N]         emit N agent message chunks before ending the turn
  *   [slow]              take ~400ms before ending the turn
  *   [fail]              answer the prompt with a JSON-RPC error
  *   [crash]             exit mid-turn
+ *   [leak]              write secret-looking lines to stderr, then exit mid-turn
  *
- * Sessions persist in `fake-acp-state.json` under the working directory so a fresh process
- * can replay them through `session/load`, mirroring what the real adapters do.
+ * Sessions persist in `$FAKE_ACP_STATE_FILE` under the working directory (one file per adapter,
+ * so two adapters sharing a workspace cannot race) and a fresh process replays them through
+ * `session/load`, mirroring what the real adapters do.
  */
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const STATE_FILE = path.join(process.cwd(), "fake-acp-state.json");
+const STATE_FILE = path.join(process.cwd(), process.env.FAKE_ACP_STATE_FILE ?? "fake-acp-state.json");
 const MODE_IDS = (process.env.FAKE_ACP_MODES ?? "default,bypassPermissions,agent-full-access")
   .split(",")
   .map((value) => value.trim())
   .filter((value) => value.length > 0);
 const AUTH_REQUIRED = process.env.FAKE_ACP_AUTH_REQUIRED === "1";
 const SUPPORTS_LOAD = process.env.FAKE_ACP_NO_LOAD !== "1";
+const SUPPORTS_DELETE = process.env.FAKE_ACP_NO_DELETE !== "1";
 const MODEL_CHOICES = ["fast-1", "fast-2", "smart-1"];
 
 if (process.env.FAKE_ACP_EXIT_ON_START === "1") {
@@ -79,9 +85,11 @@ function request(method, params) {
 
 function readState() {
   try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    const state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    state.closed = state.closed ?? [];
+    return state;
   } catch {
-    return { counter: 0, sessions: {} };
+    return { counter: 0, sessions: {}, closed: [] };
   }
 }
 
@@ -96,6 +104,7 @@ function persist(session) {
   state.sessions[session.id] = {
     id: session.id,
     cwd: session.cwd,
+    title: session.title ?? null,
     history: session.history,
     config: session.config,
   };
@@ -109,8 +118,8 @@ function allocateSessionId() {
   return `fake-session-${state.counter}`;
 }
 
-function trackSession(id, cwd, config, history) {
-  const session = { id, cwd, config, history, cancelled: false, cancelWaiters: [] };
+function trackSession(id, cwd, config, history, title = null) {
+  const session = { id, cwd, config, history, title, cancelled: false, cancelWaiters: [] };
   liveSessions.set(id, session);
   return session;
 }
@@ -260,6 +269,7 @@ async function runPrompt(id, params) {
   }
   const title = /\[title:([^\]]+)\]/.exec(text);
   if (title) {
+    session.title = title[1];
     notify("session/update", {
       sessionId: session.id,
       update: { sessionUpdate: "session_info_update", title: title[1] },
@@ -269,6 +279,11 @@ async function runPrompt(id, params) {
   if (text.includes("[crash]")) {
     process.stderr.write("fake-acp-agent: crashing on request\n");
     process.exit(3);
+  }
+  if (text.includes("[leak]")) {
+    process.stderr.write("upstream refused Cookie: SUB=super-secret-value; SUBP=other\n");
+    process.stderr.write("    at /Users/nobody/private/adapter.js:42\n");
+    process.exit(4);
   }
   if (text.includes("[permission]") || text.includes("[permission-once]")) {
     const response = await request("session/request_permission", {
@@ -295,6 +310,26 @@ async function runPrompt(id, params) {
     respond(id, { stopReason: "cancelled", usage: null });
     return;
   }
+  if (text.includes("[after-turn]")) {
+    persist(session);
+    respond(id, { stopReason: "end_turn", usage: null });
+    // Long enough for the client to settle the prompt and close the turn out.
+    await sleep(50);
+    const response = await request("session/request_permission", {
+      sessionId: session.id,
+      toolCall: { toolCallId: "call-after", title: "Tool call after the turn", kind: "execute", status: "pending" },
+      options: permissionOptions(false),
+    });
+    say(`after-turn-permission:${describeOutcome(response.outcome)}`);
+    return;
+  }
+  const chatter = /\[chatter:(\d+)\]/.exec(text);
+  if (chatter) {
+    const count = Number(chatter[1]);
+    for (let index = 0; index < count; index += 1) {
+      say(`chatter-${index}`);
+    }
+  }
   if (text.includes("[slow]")) {
     await sleep(400);
     say(" ...done");
@@ -318,7 +353,7 @@ async function handleRequest(id, method, params) {
         agentCapabilities: {
           loadSession: SUPPORTS_LOAD,
           promptCapabilities: { image: false, audio: false, embeddedContext: false },
-          sessionCapabilities: { close: {} },
+          sessionCapabilities: SUPPORTS_DELETE ? { close: {}, delete: {} } : { close: {} },
         },
         authMethods: [],
         _meta: {
@@ -359,7 +394,13 @@ async function handleRequest(id, method, params) {
         fail(id, -32602, "Unknown session");
         return;
       }
-      const session = trackSession(stored.id, params.cwd, stored.config, stored.history);
+      const session = trackSession(stored.id, params.cwd, stored.config, stored.history, stored.title ?? null);
+      if (session.title) {
+        notify("session/update", {
+          sessionId: session.id,
+          update: { sessionUpdate: "session_info_update", title: session.title },
+        });
+      }
       for (const update of session.history) {
         notify("session/update", { sessionId: session.id, update });
       }
@@ -406,6 +447,22 @@ async function handleRequest(id, method, params) {
       return;
     case "session/close": {
       liveSessions.delete(params.sessionId);
+      const closedState = readState();
+      closedState.closed.push(params.sessionId);
+      writeState(closedState);
+      respond(id, {});
+      return;
+    }
+    case "session/delete": {
+      if (!SUPPORTS_DELETE) {
+        fail(id, -32601, "session/delete is not supported");
+        return;
+      }
+      liveSessions.delete(params.sessionId);
+      // Also drop it from the persisted history, which is what `session/list` would report.
+      const state = readState();
+      delete state.sessions[params.sessionId];
+      writeState(state);
       respond(id, {});
       return;
     }

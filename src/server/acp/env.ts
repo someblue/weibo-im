@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { AgentUnavailableError } from "./errors";
 import { acpGlobals } from "./globals";
 
 /**
@@ -25,7 +26,12 @@ export function resolveAgentWorkspace(): string {
   return path.join(resolveDataDirectory(), "agent");
 }
 
-/** The bundled `AGENTS.md`; `WEIBO_IM_AGENTS_TEMPLATE` lets the packaged app point at its copy. */
+/**
+ * The bundled `AGENTS.md`. The default resolves under `process.cwd()`, which the standalone
+ * server sets to its own directory, and `next.config.ts` pins `resources/agent-workspace` into
+ * the traced payload so the file is actually there. `WEIBO_IM_AGENTS_TEMPLATE` stays as an
+ * escape hatch for a layout that puts the template somewhere else.
+ */
 export function resolveAgentsTemplatePath(): string {
   const configured = process.env.WEIBO_IM_AGENTS_TEMPLATE?.trim();
   if (configured && configured.length > 0) {
@@ -65,8 +71,18 @@ export function ensureAgentWorkspace(): string {
     return workspace;
   }
   fs.mkdirSync(workspace, { recursive: true });
-  // The template location is runtime configuration; bundler tracing cannot pin it down.
-  const template = fs.readFileSync(/* turbopackIgnore: true */ resolveAgentsTemplatePath(), "utf8");
+  const templatePath = resolveAgentsTemplatePath();
+  let template: string;
+  try {
+    // The template location is runtime configuration; bundler tracing cannot pin it down.
+    template = fs.readFileSync(/* turbopackIgnore: true */ templatePath, "utf8");
+  } catch {
+    // The path is only useful to whoever reads the log; the shared sanitizer redacts it anyway.
+    console.error(`[acp] the bundled AGENTS.md could not be read at ${templatePath}`);
+    throw new AgentUnavailableError(
+      "The bundled AGENTS.md is missing from this build; set WEIBO_IM_AGENTS_TEMPLATE to point at it"
+    );
+  }
   fs.writeFileSync(path.join(workspace, AGENTS_FILE), template, "utf8");
   linkClaudeInstructions(workspace);
   globals.preparedWorkspace = workspace;

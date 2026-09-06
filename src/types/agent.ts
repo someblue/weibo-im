@@ -109,6 +109,15 @@ export interface SetSessionConfigRequest {
   value: string | boolean;
 }
 
+/**
+ * Acknowledgement-only success bodies: `POST /api/agent/sessions/:id/cancel` and
+ * `DELETE /api/agent/sessions/:id`. Both act on the adapter and have nothing to report back;
+ * failures still use the ADR-0001 `{ ok: false, error }` envelope.
+ */
+export interface AgentAckResponse {
+  ok: true;
+}
+
 export interface SetSessionConfigResponse {
   ok: true;
   configOptions: AcpConfigOption[];

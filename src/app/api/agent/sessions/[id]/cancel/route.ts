@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { cancelSession, parseSessionId } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
+import type { AgentAckResponse } from "@/types/agent";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,8 @@ export async function POST(_request: NextRequest, context: RouteContext) {
   try {
     const id = parseSessionId((await context.params).id);
     await cancelSession(id);
-    return jsonResponse({ ok: true });
+    const body: AgentAckResponse = { ok: true };
+    return jsonResponse(body);
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

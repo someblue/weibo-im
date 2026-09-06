@@ -45,6 +45,7 @@ create table contacts (
   unread_count      integer not null default 0,
   last_message_id   text,
   last_message_ord  integer,
+  position          integer not null default 0, -- index in the upstream snapshot; replays pinned order
   updated_at        integer not null,           -- unix seconds
   primary key (account_id, conversation_key)
 );
@@ -93,7 +94,7 @@ create table agent_sessions (
 
 - `message_ord` 只在 SQL 内比较与排序；JS 侧以 `BigInt` 绑定，读取时启用 `readBigInts`；游标一律使用 `message_id` 文本；超过 int64 的 id 以 `INVALID_PARAMS` 拒绝。
 - 所有上游 raw 记录（含系统通知）入库，`isSystemNotice` 过滤在读取时做；`raw_json` 每次 upsert 覆盖为最新记录。
-- `contacts` 镜像最近一次成功快照：快照内不存在的行删除；`unread_count` 只在 `upstream.status = "ok"` 时可信。
+- `contacts` 镜像最近一次成功快照：快照内不存在的行删除；返回顺序按 `position` 复现上游快照顺序，不按消息时间重排，否则置顶会话会离开原位；`unread_count` 只在 `upstream.status = "ok"` 时可信。
 - `DatabaseSync` 连接、single-flight 表与 TTL 时间戳都挂在 `globalThis` 单例上；TTL 时间戳只在进程内存中，重启后首读必走上游，`upstream.fetchedAt` 与之同源。
 
 读穿规则：
@@ -111,6 +112,8 @@ messages(key, before?, count)          # before excluded from the window
     else fetch upstream page at before -> upsert (drop the record equal to before), extend range, serve
   response:
     order      = (time, message_ord) ascending (ADR-0001)
+    window     = clamped to the covered range holding its newest row, so a page never
+                 spans a gap and nextCursor lands on that range's lower bound
     hasMore    = rows exist below the window, or reached_start = 0
     nextCursor = smallest message_id of the raw window, filtered or not
   upstream failure:

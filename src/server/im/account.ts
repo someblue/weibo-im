@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 /**
- * Account identity is the namespace for every stored row (ADR-0003 "账号标识").
+ * Account identity is the namespace for every stored row (ADR-0003 §account-identity).
  *
  * `uid:<WEIBO_ACCOUNT_ID>` survives re-login; the cookie hash fallback does not, so history
  * written under it lands in a fresh namespace once the session is replaced. Clients only ever

@@ -25,6 +25,7 @@ import {
   countMessagesInWindow,
   countStoredContacts,
   findRangeContaining,
+  hasMessage,
   listRanges,
   listStoredContacts,
   maxOrd,
@@ -42,7 +43,14 @@ import {
 const CONTACTS_TTL_MS = 3000;
 const MESSAGES_TTL_MS = 2000;
 const MAX_BACKFILL_PAGES = 5;
+const BACKFILL_PAGE_DELAY_MS = 150;
 const POLL_PAGE_COUNT = 20;
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
 
 function contactsScope(accountId: string): string {
   return `contacts:${accountId}`;
@@ -201,10 +209,17 @@ async function fetchAndStorePage(
   }
 
   // Anchoring the new interval at the cursor is what makes it adjacent to — and therefore
-  // mergeable with — the interval the cursor came from (ADR-0003 "区间合并").
+  // mergeable with — the interval the cursor came from (ADR-0003 §range-merge). It is only sound
+  // for a cursor the store can vouch for: an arbitrary caller id would fabricate an upper bound
+  // and mark the gap below it as covered, which is exactly what D4 forbids.
+  const anchorIsKnown =
+    anchorOrd !== null &&
+    (findRangeContaining(session.accountId, params.conversationKey, anchorOrd) !== null ||
+      hasMessage(session.accountId, params.conversationKey, params.maxMid));
+
   let rangeMinOrd = pageMinOrd;
   let rangeMaxOrd = pageMaxOrd;
-  if (anchorOrd !== null) {
+  if (anchorOrd !== null && anchorIsKnown) {
     rangeMinOrd = rangeMinOrd === null ? anchorOrd : rangeMinOrd;
     rangeMaxOrd = rangeMaxOrd === null ? anchorOrd : maxOrd(rangeMaxOrd, anchorOrd);
   }
@@ -224,7 +239,11 @@ async function fetchAndStorePage(
   if (incoming) {
     mergeRange(session.accountId, params.conversationKey, incoming);
   }
-  markFetched(messagesScope(session.accountId, params.conversationKey));
+  // Only a latest-page fetch may refresh the TTL: it is the timestamp the latest-page freshness
+  // check and `upstream.fetchedAt` both read, and an older page says nothing about the head.
+  if (anchorOrd === null) {
+    markFetched(messagesScope(session.accountId, params.conversationKey));
+  }
 
   return { reachedStart, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped };
 }
@@ -247,6 +266,9 @@ async function backfillOlderPages(
 ): Promise<void> {
   let cursorOrd = params.fromOrd;
   for (let page = 0; page < MAX_BACKFILL_PAGES; page += 1) {
+    if (page > 0) {
+      await delay(BACKFILL_PAGE_DELAY_MS);
+    }
     const outcome = await fetchAndStorePage(session, {
       id: params.id,
       isGroup: params.isGroup,
@@ -264,7 +286,13 @@ async function backfillOlderPages(
   }
 }
 
+/**
+ * One walk per conversation, one page at a time process-wide. Without both, concurrent readers of
+ * a cold conversation each schedule an identical five page walk; the resulting burst is what makes
+ * upstream answer 403, which this app reports to the caller as an expired session.
+ */
 function scheduleBackfill(
+  scope: string,
   session: ServerSession,
   params: {
     id: string;
@@ -276,21 +304,30 @@ function scheduleBackfill(
   }
 ): void {
   const globals = storeGlobals();
-  const pending = backfillOlderPages(session, params)
-    .catch(() => {
-      // A backfill is opportunistic: its failure must not change what the caller already received.
+  if (globals.backfills.has(scope)) {
+    return;
+  }
+  const queued = globals.backfillQueue.then(
+    () => backfillOlderPages(session, params),
+    () => backfillOlderPages(session, params)
+  );
+  // A backfill is opportunistic: its failure must not change what the caller already received,
+  // and must not break the chain the next backfill waits on.
+  const settled = queued.catch(() => undefined);
+  globals.backfillQueue = settled;
+  globals.backfills.set(
+    scope,
+    settled.finally(() => {
+      globals.backfills.delete(scope);
     })
-    .finally(() => {
-      globals.backfills.delete(pending);
-    });
-  globals.backfills.add(pending);
+  );
 }
 
 /** Lets tests await the opportunistic work the response deliberately does not wait for. */
 export async function settleBackfillsForTests(): Promise<void> {
   const globals = storeGlobals();
   while (globals.backfills.size > 0) {
-    await Promise.all([...globals.backfills]);
+    await Promise.all([...globals.backfills.values()]);
   }
 }
 
@@ -308,6 +345,38 @@ export interface ReadMessagesResult {
   hasMore: boolean;
   nextCursor: string | null;
   upstream: UpstreamStatus;
+}
+
+/**
+ * Cuts a window at the lower bound of the interval its newest row belongs to (ADR-0003 D4).
+ *
+ * The store window is filled by row count, so without this it spans a hole: two rows either side
+ * of a gap arrive adjacent in one page, and `nextCursor` jumps past the missing segment for good,
+ * because the cursor then lands in the lower interval whose own coverage test is already
+ * satisfied. Stopping at the boundary makes the next page's cursor the interval's lower bound,
+ * where the coverage test fails and the hole is fetched. Fewer than `count` rows is the expected
+ * outcome at a boundary and never means the conversation start: `hasMore` is derived from the
+ * stored rows and intervals below, never from how many rows this page happened to hold.
+ */
+function clampWindowToItsInterval(
+  accountId: string,
+  conversationKey: string,
+  window: StoredMessageRow[]
+): StoredMessageRow[] {
+  let topOrd: bigint | null = null;
+  for (const row of window) {
+    if (topOrd === null || row.ord > topOrd) {
+      topOrd = row.ord;
+    }
+  }
+  if (topOrd === null) {
+    return window;
+  }
+  const topRange = findRangeContaining(accountId, conversationKey, topOrd);
+  if (!topRange) {
+    return window;
+  }
+  return window.filter((row) => row.ord >= topRange.minOrd);
 }
 
 function needsUpstream(
@@ -342,38 +411,41 @@ export async function readMessages(
   let reachedStartHint = false;
 
   if (needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope)) {
-    const previousRanges = listRanges(session.accountId, conversationKey);
     try {
-      const outcome = await singleFlight(`${scope}:${params.before ?? "latest"}`, () =>
-        fetchAndStorePage(session, {
+      // Scheduling lives inside the shared call so joiners inherit the leader's decision instead
+      // of each queuing an identical walk.
+      const outcome = await singleFlight(`${scope}:${params.before ?? "latest"}`, async () => {
+        const previousRanges = listRanges(session.accountId, conversationKey);
+        const pageOutcome = await fetchAndStorePage(session, {
           id: params.id,
           isGroup: params.isGroup,
           conversationKey,
           maxMid: params.before ?? "0",
           count: params.count,
-        })
-      );
-      reachedStartHint = outcome.reachedStart;
-      if (
-        beforeOrd === null &&
-        !outcome.overlapped &&
-        !outcome.reachedStart &&
-        outcome.minOrd !== null
-      ) {
-        const gapTargetOrd = previousRanges.reduce<bigint | null>(
-          (highest, range) =>
-            highest === null ? range.maxOrd : maxOrd(highest, range.maxOrd),
-          null
-        );
-        scheduleBackfill(session, {
-          id: params.id,
-          isGroup: params.isGroup,
-          conversationKey,
-          count: params.count,
-          fromOrd: outcome.minOrd,
-          gapTargetOrd,
         });
-      }
+        if (
+          beforeOrd === null &&
+          !pageOutcome.overlapped &&
+          !pageOutcome.reachedStart &&
+          pageOutcome.minOrd !== null
+        ) {
+          const gapTargetOrd = previousRanges.reduce<bigint | null>(
+            (highest, range) =>
+              highest === null ? range.maxOrd : maxOrd(highest, range.maxOrd),
+            null
+          );
+          scheduleBackfill(scope, session, {
+            id: params.id,
+            isGroup: params.isGroup,
+            conversationKey,
+            count: params.count,
+            fromOrd: pageOutcome.minOrd,
+            gapTargetOrd,
+          });
+        }
+        return pageOutcome;
+      });
+      reachedStartHint = outcome.reachedStart;
     } catch (error: unknown) {
       failure = classifyFailure(error, countMessages(session.accountId, conversationKey));
     }
@@ -387,7 +459,11 @@ export async function readMessages(
       fetchedAtSeconds(scope) !== null;
   }
 
-  const window = selectMessageWindow(session.accountId, conversationKey, beforeOrd, params.count);
+  const window = clampWindowToItsInterval(
+    session.accountId,
+    conversationKey,
+    selectMessageWindow(session.accountId, conversationKey, beforeOrd, params.count)
+  );
 
   let windowMinOrd: bigint | null = null;
   let windowMinId: string | null = null;
@@ -402,6 +478,8 @@ export async function readMessages(
   const rowsBelow =
     bottomOrd === null ? 0 : countMessagesBelow(session.accountId, conversationKey, bottomOrd);
 
+  // Rows below the clamped bottom include every lower interval, so a clamped page still reports
+  // more history; `reached_start` only ends the conversation for the bottom-most interval.
   let hasMore: boolean;
   if (rowsBelow > 0) {
     hasMore = true;
@@ -447,7 +525,10 @@ export async function readLatestMessages(
   };
 }
 
-function toContactSnapshotRow(raw: RawWeiboContact): ContactSnapshotRow | null {
+function toContactSnapshotRow(
+  raw: RawWeiboContact,
+  position: number
+): ContactSnapshotRow | null {
   const userId = raw.user?.id;
   if (userId === undefined || userId === null || !/^[1-9]\d*$/.test(String(userId))) {
     return null;
@@ -461,6 +542,7 @@ function toContactSnapshotRow(raw: RawWeiboContact): ContactSnapshotRow | null {
     unreadCount: Number(raw.unread_count) || 0,
     lastMessageId: lastMessageId.length > 0 ? lastMessageId : null,
     lastMessageOrd,
+    position,
   };
 }
 
@@ -478,7 +560,7 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
       await singleFlight(scope, async () => {
         const rawContacts = await fetchRawContacts(session.cookie);
         const rows = rawContacts
-          .map(toContactSnapshotRow)
+          .map((raw, position) => toContactSnapshotRow(raw, position))
           .filter((row): row is ContactSnapshotRow => row !== null);
         replaceContactsSnapshot(session.accountId, rows, nowSeconds());
         markFetched(scope);

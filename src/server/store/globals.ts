@@ -11,12 +11,16 @@ import type { DatabaseSync } from "node:sqlite";
 export interface StoreGlobals {
   db: DatabaseSync | null;
   dbPath: string | null;
-  /** Scope key -> `Date.now()` of the last successful upstream fetch for that scope. */
+  /** Depth of the transaction this module opened; `DatabaseSync.isTransaction` needs Node 22.20. */
+  transactionDepth: number;
+  /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
   lastFetchMs: Map<string, number>;
   /** Scope key -> in-flight upstream call, so concurrent UI and CLI reads share one request. */
   inflight: Map<string, Promise<unknown>>;
-  /** Backfills started after a response; tracked so tests can await them deterministically. */
-  backfills: Set<Promise<void>>;
+  /** Scope key -> the single backfill walk allowed to be in flight for that conversation. */
+  backfills: Map<string, Promise<void>>;
+  /** Process-wide chain that keeps every backfill page strictly serial. */
+  backfillQueue: Promise<unknown>;
 }
 
 interface GlobalWithStore {
@@ -29,9 +33,11 @@ export function storeGlobals(): StoreGlobals {
     holder.__weiboImStoreGlobals__ = {
       db: null,
       dbPath: null,
+      transactionDepth: 0,
       lastFetchMs: new Map(),
       inflight: new Map(),
-      backfills: new Set(),
+      backfills: new Map(),
+      backfillQueue: Promise.resolve(),
     };
   }
   return holder.__weiboImStoreGlobals__;

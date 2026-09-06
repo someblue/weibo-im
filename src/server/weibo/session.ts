@@ -1,16 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hashCookie, resolveAccountId } from "@/server/im/account";
+import { resolveAccountId } from "@/server/im/account";
 
 export interface ServerSession {
   cookie: string;
   accountId: string;
   ownUserId?: string;
-}
-
-/** Kept for compatibility; the store namespace now comes from `resolveAccountId` (ADR-0003). */
-export function computeAccountId(cookie: string): string {
-  return hashCookie(cookie);
 }
 
 export function loadSessionCookie(): string | null {

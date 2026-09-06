@@ -15,7 +15,13 @@ const bundlePath = path.join(outputDirectory, "cli.cjs");
 const shimPath = path.join(outputDirectory, "weibo-im");
 
 const SHIM_CONTENT = `#!/bin/sh
-exec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"
+directory=$(dirname "$0")
+# The packaged payload puts its own Node one level up; a developer checkout has none,
+# so fall back to whatever Node the caller's PATH provides.
+if [ -x "$directory/../node" ]; then
+  exec "$directory/../node" "$directory/cli.cjs" "$@"
+fi
+exec node "$directory/cli.cjs" "$@"
 `;
 
 async function main() {

@@ -50,21 +50,90 @@ export function emptyTranscript(): TranscriptState {
 }
 
 /**
- * Adapters do not notify the user's own message while the turn runs; it only shows up in the
- * `session/load` replay. The panel therefore echoes the prompt locally so the user sees what
- * was sent. The echo lives in the live transcript only: a replay rebuilds from the log and
- * whatever the log carries wins, so the two can never end up duplicated.
+ * A prompt the user sent that the event log does not carry back.
+ *
+ * Adapters do not notify the user's own message while the turn runs, so the server's in-memory
+ * log holds no `user_message_chunk` for it; only a `session/load` replay reproduces one. The
+ * echo therefore cannot live inside `TranscriptState`, which a replay replaces wholesale — it
+ * is kept beside the state and merged in at render time, then reconciled against every replay.
  */
-export function appendLocalPrompt(
-  state: TranscriptState,
-  localTurnId: string,
-  text: string
-): TranscriptState {
-  return appendChunk(state, "user", localTurnId, text);
+export interface PendingPrompt {
+  /** Local entry id, distinct from the `e<seq>` ids the reducer mints. */
+  id: string;
+  /** Turn id from `PromptResponse`, null until the prompt round trip answers. */
+  turnId: string | null;
+  text: string;
+  /** Where the echo belongs among the log-derived entries while its turn is still unknown. */
+  anchor: number;
 }
 
-export function dropEntry(state: TranscriptState, entryId: string): TranscriptState {
-  return { ...state, entries: state.entries.filter((entry) => entry.id !== entryId) };
+export function pendingPromptEntry(prompt: PendingPrompt): TranscriptEntry {
+  return { id: prompt.id, kind: "user", turnId: prompt.turnId, text: prompt.text, tool: null, code: null };
+}
+
+/**
+ * Renders the log-derived transcript together with the prompts the log does not carry. A
+ * prompt whose turn is already visible is placed right before that turn's first entry, so the
+ * question keeps sitting above its answer; anything else falls back to where it was sent.
+ */
+export function mergePendingPrompts(
+  state: TranscriptState,
+  pending: readonly PendingPrompt[]
+): TranscriptEntry[] {
+  if (pending.length === 0) {
+    return state.entries;
+  }
+  const merged = state.entries.slice();
+  let inserted = 0;
+  for (const prompt of pending) {
+    const turnStart =
+      prompt.turnId === null ? -1 : merged.findIndex((entry) => entry.turnId === prompt.turnId);
+    const at = turnStart >= 0 ? turnStart : Math.min(prompt.anchor + inserted, merged.length);
+    merged.splice(at, 0, pendingPromptEntry(prompt));
+    inserted += 1;
+  }
+  return merged;
+}
+
+/**
+ * Prompts a freshly replayed log does not already account for. A `session/load` replay carries
+ * the user's own messages back (with no turn id, since the load runs outside any turn), so the
+ * echo has to be matched by text and consumed once per occurrence; a log written by a live
+ * process carries none of them, and every pending prompt survives.
+ */
+export function reconcilePendingPrompts(
+  state: TranscriptState,
+  pending: readonly PendingPrompt[]
+): PendingPrompt[] {
+  if (pending.length === 0) {
+    return [];
+  }
+  const replayedTurns = new Set<string>();
+  const replayedText = new Map<string, number>();
+  for (const entry of state.entries) {
+    if (entry.kind !== "user") {
+      continue;
+    }
+    if (entry.turnId !== null) {
+      replayedTurns.add(entry.turnId);
+    }
+    const key = stripInjectedContext(entry.text).trim();
+    replayedText.set(key, (replayedText.get(key) ?? 0) + 1);
+  }
+  const kept: PendingPrompt[] = [];
+  for (const prompt of pending) {
+    if (prompt.turnId !== null && replayedTurns.has(prompt.turnId)) {
+      continue;
+    }
+    const remaining = replayedText.get(prompt.text) ?? 0;
+    if (remaining > 0) {
+      replayedText.set(prompt.text, remaining - 1);
+      continue;
+    }
+    // Newer than everything the log holds, so it belongs after the replayed history.
+    kept.push({ ...prompt, anchor: state.entries.length });
+  }
+  return kept;
 }
 
 /** Entry kinds whose consecutive chunks belong to one bubble. */

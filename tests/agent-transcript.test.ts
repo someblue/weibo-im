@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   contentText,
   emptyTranscript,
+  mergePendingPrompts,
+  reconcilePendingPrompts,
   reduceTranscript,
   stripInjectedContext,
   type TranscriptState,
@@ -151,6 +153,57 @@ describe("agent transcript reduction", () => {
     expect(contentText({ type: "image", mimeType: "image/png" })).toBe("[图片]");
     expect(contentText({ type: "resource_link", name: "AGENTS.md" })).toBe("[资源链接] AGENTS.md");
     expect(contentText(null)).toBe("");
+  });
+
+  it("places a pending prompt above the answer of the turn it started", () => {
+    const state = apply([
+      { type: "turn_start", sessionId: SESSION, turnId: "turn-1" },
+      chunk("agent_message_chunk", "echo: 问题"),
+    ]);
+    const merged = mergePendingPrompts(state, [
+      { id: "p1", turnId: "turn-1", text: "问题", anchor: 0 },
+    ]);
+    expect(merged.map((entry) => [entry.kind, entry.text])).toEqual([
+      ["user", "问题"],
+      ["agent", "echo: 问题"],
+    ]);
+  });
+
+  it("keeps a pending prompt no replayed user message accounts for", () => {
+    const state = apply([
+      { type: "turn_start", sessionId: SESSION, turnId: "turn-1" },
+      chunk("agent_message_chunk", "上一轮的回答"),
+    ]);
+    const kept = reconcilePendingPrompts(state, [
+      { id: "p1", turnId: "turn-2", text: "还没被记录的提问", anchor: 0 },
+    ]);
+    // Newer than the whole log, so it is re-anchored after it.
+    expect(kept).toEqual([{ id: "p1", turnId: "turn-2", text: "还没被记录的提问", anchor: 1 }]);
+  });
+
+  it("drops a pending prompt the replay carries back, once per occurrence", () => {
+    const state = apply([
+      chunk("user_message_chunk", "同一句话", null),
+      chunk("agent_message_chunk", "回答", null),
+    ]);
+    const kept = reconcilePendingPrompts(state, [
+      { id: "p1", turnId: null, text: "同一句话", anchor: 0 },
+      { id: "p2", turnId: null, text: "同一句话", anchor: 0 },
+    ]);
+    expect(kept.map((prompt) => prompt.id)).toEqual(["p2"]);
+  });
+
+  it("matches a replayed prompt through the context the server injected into it", () => {
+    const state = apply([
+      chunk(
+        "user_message_chunk",
+        '<weibo-im-context conversation="group:101" name="群聊" kind="group" />\n' +
+          "Fetch messages with `weibo-im messages group:101`; see `weibo-im --help`.\n" +
+          "总结一下这个群",
+        null
+      ),
+    ]);
+    expect(reconcilePendingPrompts(state, [{ id: "p1", turnId: null, text: "总结一下这个群", anchor: 0 }])).toEqual([]);
   });
 
   it("hides the injected conversation context from the user bubble", () => {

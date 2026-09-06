@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   countMessages,
   countMessagesBelow,
@@ -69,6 +73,15 @@ describe("store schema", () => {
     expect(versions).toHaveLength(1);
   });
 
+  it("keeps the migration list and the recorded version in step", () => {
+    expect(latestSchemaVersion()).toBe(2);
+    const columns = getDatabase()
+      .prepare("select name from pragma_table_info('contacts')")
+      .all() as { name: string }[];
+    // Proves migration 2 ran on top of migration 1 rather than being folded into it.
+    expect(columns.map((column) => column.name)).toContain("position");
+  });
+
   it("resolves the database path from the documented precedence", () => {
     expect(resolveDatabasePath()).toBe(":memory:");
 
@@ -86,6 +99,73 @@ describe("store schema", () => {
       else process.env.WEIBO_IM_DB = previousDb;
       if (previousDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
       else process.env.WEIBO_IM_DATA_DIR = previousDir;
+    }
+  });
+});
+
+describe("file backed database", () => {
+  let temporaryRoot: string | null = null;
+  let previousDb: string | undefined;
+  let previousDataDir: string | undefined;
+
+  beforeEach(() => {
+    previousDb = process.env.WEIBO_IM_DB;
+    previousDataDir = process.env.WEIBO_IM_DATA_DIR;
+    // A system temp directory, never one inside the repository: a store rooted in the checkout
+    // can reach the project's dev dependencies and hide packaging mistakes (retrospective 2026-09-05).
+    temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-im-store-"));
+    delete process.env.WEIBO_IM_DB;
+    process.env.WEIBO_IM_DATA_DIR = path.join(temporaryRoot, "nested", "data");
+    resetStoreForTests();
+  });
+
+  afterEach(() => {
+    if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
+    else process.env.WEIBO_IM_DB = previousDb;
+    if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
+    else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
+    resetStoreForTests();
+    if (temporaryRoot) {
+      fs.rmSync(temporaryRoot, { recursive: true, force: true });
+      temporaryRoot = null;
+    }
+  });
+
+  it("creates the data directory, runs in WAL, and survives closing the connection", () => {
+    const databasePath = resolveDatabasePath();
+    expect(databasePath).toBe(path.join(temporaryRoot!, "nested", "data", "weibo-im.sqlite"));
+    expect(fs.existsSync(databasePath)).toBe(true);
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+
+    const journalMode = getDatabase().prepare("pragma journal_mode").get() as {
+      journal_mode: string;
+    };
+    expect(journalMode.journal_mode).toBe("wal");
+    const busyTimeout = getDatabase().prepare("pragma busy_timeout").get() as {
+      timeout: number | bigint;
+    };
+    expect(Number(busyTimeout.timeout)).toBe(5000);
+
+    upsertMessages(ACCOUNT, KEY, [record("1001"), record("1002")], 1700000000);
+    mergeRange(ACCOUNT, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1002), reachedStart: true });
+
+    // Close and reopen the same file: migrations must not re-apply and rows must still be there.
+    resetStoreForTests();
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+    expect(countMessages(ACCOUNT, KEY)).toBe(2);
+    expect(listRanges(ACCOUNT, KEY)).toEqual([
+      { minOrd: BigInt(1001), maxOrd: BigInt(1002), reachedStart: true },
+    ]);
+
+    // A second, independent connection sees the committed rows, which is what WAL is for.
+    const reader = new DatabaseSync(databasePath);
+    try {
+      const total = reader
+        .prepare("select count(*) as total from messages where account_id = ?")
+        .get(ACCOUNT) as { total: number | bigint };
+      expect(Number(total.total)).toBe(2);
+    } finally {
+      reader.close();
     }
   });
 });
@@ -203,22 +283,40 @@ describe("contacts mirror", () => {
     replaceContactsSnapshot(
       ACCOUNT,
       [
-        { conversationKey: "group:101", rawJson: "{\"a\":1}", unreadCount: 3, lastMessageId: "10", lastMessageOrd: BigInt(10) },
-        { conversationKey: "dm:303", rawJson: "{\"a\":2}", unreadCount: 0, lastMessageId: "20", lastMessageOrd: BigInt(20) },
+        { conversationKey: "group:101", rawJson: "{\"a\":1}", unreadCount: 3, lastMessageId: "10", lastMessageOrd: BigInt(10), position: 0 },
+        { conversationKey: "dm:303", rawJson: "{\"a\":2}", unreadCount: 0, lastMessageId: "20", lastMessageOrd: BigInt(20), position: 1 },
       ],
       100
     );
-    expect(listStoredContacts(ACCOUNT).map((row) => row.conversationKey)).toEqual(["dm:303", "group:101"]);
+    expect(listStoredContacts(ACCOUNT).map((row) => row.conversationKey)).toEqual(["group:101", "dm:303"]);
 
     replaceContactsSnapshot(
       ACCOUNT,
-      [{ conversationKey: "group:101", rawJson: "{\"a\":3}", unreadCount: 7, lastMessageId: "11", lastMessageOrd: BigInt(11) }],
+      [{ conversationKey: "group:101", rawJson: "{\"a\":3}", unreadCount: 7, lastMessageId: "11", lastMessageOrd: BigInt(11), position: 0 }],
       200
     );
     const rows = listStoredContacts(ACCOUNT);
     expect(rows).toHaveLength(1);
     expect(rows[0].conversationKey).toBe("group:101");
     expect(rows[0].unreadCount).toBe(7);
+  });
+
+  it("replays snapshot order rather than message recency", () => {
+    // A pinned conversation whose newest message is the oldest of the three must stay first.
+    replaceContactsSnapshot(
+      ACCOUNT,
+      [
+        { conversationKey: "group:101", rawJson: "{\"pinned\":true}", unreadCount: 0, lastMessageId: "10", lastMessageOrd: BigInt(10), position: 0 },
+        { conversationKey: "dm:404", rawJson: "{}", unreadCount: 0, lastMessageId: null, lastMessageOrd: null, position: 1 },
+        { conversationKey: "dm:303", rawJson: "{}", unreadCount: 0, lastMessageId: "99", lastMessageOrd: BigInt(99), position: 2 },
+      ],
+      100
+    );
+    expect(listStoredContacts(ACCOUNT).map((row) => row.conversationKey)).toEqual([
+      "group:101",
+      "dm:404",
+      "dm:303",
+    ]);
   });
 });
 

@@ -23,9 +23,11 @@ weibo-im image <fid> --out ./picture.jpg         # download an image attachment
 ```
 
 Conversation keys look like `group:<id>` or `dm:<id>`. Output is JSON when stdout is not
-a TTY, so pipe into `jq` freely. `contacts`, `messages`, `watch` and `whoami` report
-`upstream.status`; when it is `unreachable` the data came from local history and may be
-stale. `search` only reads local history.
+a TTY, so pipe into `jq` freely. `contacts`, `messages` and `whoami` carry an
+`upstream.status` field; when it is `unreachable` the rows came from local history and may
+be stale, and the CLI also writes one warning line to stderr. `watch` reports the same
+condition on stderr only, because its stdout is one message per line. `search` always reads
+local history.
 
 The user message may start with a `<weibo-im-context conversation="..." />` tag. That is
 the conversation the user has open right now; start there unless they ask otherwise.

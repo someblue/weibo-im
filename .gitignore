@@ -48,6 +48,7 @@ dev.log
 dev.pid
 
 /.local/
+/dist/
 /test-results/
 /playwright-report/
 /artifacts/

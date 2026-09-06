@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getServerSession } from "@/server/weibo/session";
 import { markConversationRead } from "@/server/weibo/service";
 import {
@@ -7,7 +7,7 @@ import {
   buildConversationKey,
 } from "@/server/weibo/validation";
 import { SessionMissingError, InvalidParamsError } from "@/server/weibo/errors";
-import { toErrorResponse } from "@/server/weibo/http";
+import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
@@ -47,11 +47,11 @@ export async function POST(request: NextRequest) {
 
     const conversationKey = buildConversationKey(targetId, isGroup);
 
-    return NextResponse.json({
+    return jsonResponse({
       ok: true,
       accountId: session.accountId,
       conversationKey,
-    }, { headers: { "Cache-Control": "private, no-store" } });
+    });
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

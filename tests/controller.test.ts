@@ -2,6 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImController } from "@/client/im/controller";
 import * as transport from "@/client/im/transport";
 import { WeiboContact, WeiboMessage } from "@/types/im";
+import type { UpstreamStatus } from "@/types/api";
+
+const upstreamOk: UpstreamStatus = { status: "ok", fetchedAt: 1700000000 };
+const upstreamOffline: UpstreamStatus = {
+  status: "unreachable",
+  fetchedAt: 1700000000,
+  error: { code: "UPSTREAM_TIMEOUT", message: "Upstream request timed out" },
+};
 
 function deferred<Result>() {
   let resolve!: (result: Result) => void;
@@ -16,8 +24,8 @@ const contact = (id: string, unread: number): WeiboContact => ({
 });
 const contacts = [contact("101", 3), contact("202", 5)];
 const page = (id: string, messages: WeiboMessage[] = [message(id + "3")]): transport.MessagesResponse => ({
-  source: "live", accountId: "test-account", conversationKey: `group:${id}`, messages,
-  hasMore: true, nextCursor: "99",
+  ok: true, accountId: "test-account", conversationKey: `group:${id}`, messages,
+  hasMore: true, nextCursor: "99", upstream: upstreamOk,
 });
 const acknowledgement = (id: string): transport.ReadResponse => ({ ok: true, accountId: "test-account", conversationKey: `group:${id}` });
 let controller: ImController;
@@ -26,11 +34,12 @@ let toasts = vi.fn<(toast: { title: string; body: string; isMention?: boolean })
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.stubGlobal("document", { visibilityState: "visible" });
-  vi.spyOn(transport, "fetchContacts").mockResolvedValue({ source: "live", accountId: "test-account", contacts });
+  vi.spyOn(transport, "fetchContacts").mockResolvedValue({ ok: true, accountId: "test-account", contacts, upstream: upstreamOk });
   vi.spyOn(transport, "fetchMessages").mockImplementation(async request => page(String(request.id)));
   vi.spyOn(transport, "postRead").mockImplementation(async request => acknowledgement(String(request.id)));
   vi.spyOn(transport, "fetchPoll").mockImplementation(async request => ({
     ok: true, accountId: "test-account", conversationKey: `group:${request.activeId}`, newMessages: [],
+    upstream: upstreamOk,
   }));
   toasts = vi.fn();
   controller = new ImController({ onToast: toasts, settings: {
@@ -55,7 +64,7 @@ describe("Astro state-machine acceptance", () => {
     const pending = deferred<transport.ReadResponse>();
     vi.mocked(transport.postRead).mockReturnValueOnce(pending.promise);
     const reading = controller.acknowledge();
-    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [{ ...message("1014", 11), group_chat_xinfo: { at: 1 } }] });
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [{ ...message("1014", 11), group_chat_xinfo: { at: 1 } }], upstream: upstreamOk });
     await vi.advanceTimersByTimeAsync(4000);
     expect(controller.getSnapshot().contacts[0].unread_count).toBe(4);
     pending.resolve(acknowledgement("101"));
@@ -73,7 +82,7 @@ describe("Astro state-machine acceptance", () => {
     vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
     const refreshing = controller.refreshContacts();
     await controller.acknowledge();
-    pending.resolve({ source: "live", accountId: "test-account", contacts });
+    pending.resolve({ ok: true, accountId: "test-account", contacts, upstream: upstreamOk });
     await refreshing;
     expect(controller.getSnapshot().contacts[0].unread_count).toBe(0);
   });
@@ -94,7 +103,7 @@ describe("Astro state-machine acceptance", () => {
     const pending = deferred<transport.MessagesResponse>();
     vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);
     const history = controller.loadHistory();
-    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [message("1014", 11)] });
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [message("1014", 11)], upstream: upstreamOk });
     await vi.advanceTimersByTimeAsync(4000);
     pending.resolve({ ...page("101", [message("1011", 1)]), hasMore: false, nextCursor: null });
     await history;
@@ -102,13 +111,24 @@ describe("Astro state-machine acceptance", () => {
   });
 
   it("merges same-id recall updates and never notifies duplicate polling messages", async () => {
-    vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [message("1014", 11)] });
+    vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [message("1014", 11)], upstream: upstreamOk });
     await vi.advanceTimersByTimeAsync(8000);
     expect(toasts).toHaveBeenCalledTimes(1);
-    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [{ ...message("1014", 11), isRecalled: true }] });
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101", newMessages: [{ ...message("1014", 11), isRecalled: true }], upstream: upstreamOk });
     await vi.advanceTimersByTimeAsync(4000);
     expect(controller.getSnapshot().conversations["group:101"].messages.find(entry => entry.id === "1014")?.isRecalled).toBe(true);
     expect(toasts).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes upstream reachability from contacts and poll reads", async () => {
+    expect(controller.getSnapshot().upstream).toEqual(upstreamOk);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({
+      ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [], upstream: upstreamOffline,
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(controller.getSnapshot().upstream).toEqual(upstreamOffline);
+    expect(controller.getSnapshot().contactsError).toBeNull();
   });
 
   it("clears visible account state on session mismatch", async () => {

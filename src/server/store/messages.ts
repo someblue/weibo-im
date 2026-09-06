@@ -1,0 +1,224 @@
+import { getDatabase, runInTransaction } from "./db";
+import { asBigInt, asNumber } from "./ord";
+
+export interface StoredMessageRow {
+  messageId: string;
+  ord: bigint;
+  time: number;
+  rawJson: string;
+  preservedText: string | null;
+  preservedImage: string | null;
+  isRecalled: boolean;
+}
+
+export interface StoredMessageHit extends StoredMessageRow {
+  conversationKey: string;
+}
+
+export interface MessageUpsert {
+  messageId: string;
+  ord: bigint;
+  time: number;
+  rawJson: string;
+  isRecalled: boolean;
+  /** First non-recalled body; persisted once and never overwritten (ADR-0003 D5). */
+  bodyText: string | null;
+  /** First non-recalled image url; persisted once and never overwritten. */
+  imageUrl: string | null;
+}
+
+const SELECT_COLUMNS =
+  "message_id, message_ord, time, raw_json, preserved_text, preserved_image, is_recalled";
+
+interface RawMessageRecord {
+  message_id: string;
+  message_ord: bigint | number;
+  time: bigint | number;
+  raw_json: string;
+  preserved_text: string | null;
+  preserved_image: string | null;
+  is_recalled: bigint | number;
+  conversation_key?: string;
+}
+
+function toStoredRow(record: RawMessageRecord): StoredMessageRow {
+  return {
+    messageId: record.message_id,
+    ord: asBigInt(record.message_ord),
+    time: asNumber(record.time),
+    rawJson: record.raw_json,
+    preservedText: record.preserved_text,
+    preservedImage: record.preserved_image,
+    isRecalled: asNumber(record.is_recalled) === 1,
+  };
+}
+
+const UPSERT_SQL = `
+insert into messages (
+  account_id, conversation_key, message_id, message_ord, time, raw_json,
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at
+) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+on conflict (account_id, conversation_key, message_id) do update set
+  message_ord = excluded.message_ord,
+  time = excluded.time,
+  raw_json = excluded.raw_json,
+  preserved_text = case
+    when messages.preserved_text is null and excluded.is_recalled = 0 then excluded.preserved_text
+    else messages.preserved_text end,
+  preserved_image = case
+    when messages.preserved_image is null and excluded.is_recalled = 0 then excluded.preserved_image
+    else messages.preserved_image end,
+  is_recalled = case when messages.is_recalled = 1 then 1 else excluded.is_recalled end,
+  last_seen_at = excluded.last_seen_at
+`;
+
+export function upsertMessages(
+  accountId: string,
+  conversationKey: string,
+  records: MessageUpsert[],
+  nowSeconds: number
+): void {
+  if (records.length === 0) {
+    return;
+  }
+  runInTransaction(() => {
+    const statement = getDatabase().prepare(UPSERT_SQL);
+    for (const record of records) {
+      const recalledFlag = record.isRecalled ? 1 : 0;
+      statement.run(
+        accountId,
+        conversationKey,
+        record.messageId,
+        record.ord,
+        record.time,
+        record.rawJson,
+        record.isRecalled ? null : record.bodyText,
+        record.isRecalled ? null : record.imageUrl,
+        recalledFlag,
+        nowSeconds,
+        nowSeconds
+      );
+    }
+  });
+}
+
+/**
+ * The `count` newest rows strictly below `beforeOrd` (or the newest rows overall), returned in
+ * ADR-0001 read order: `(time, message_ord)` ascending.
+ */
+export function selectMessageWindow(
+  accountId: string,
+  conversationKey: string,
+  beforeOrd: bigint | null,
+  count: number
+): StoredMessageRow[] {
+  const database = getDatabase();
+  const statement =
+    beforeOrd === null
+      ? database.prepare(
+          `select ${SELECT_COLUMNS} from messages
+           where account_id = ? and conversation_key = ?
+           order by message_ord desc limit ?`
+        )
+      : database.prepare(
+          `select ${SELECT_COLUMNS} from messages
+           where account_id = ? and conversation_key = ? and message_ord < ?
+           order by message_ord desc limit ?`
+        );
+  statement.setReadBigInts(true);
+  const records = (
+    beforeOrd === null
+      ? statement.all(accountId, conversationKey, count)
+      : statement.all(accountId, conversationKey, beforeOrd, count)
+  ) as unknown as RawMessageRecord[];
+
+  const rows = records.map(toStoredRow);
+  rows.sort((first, second) => {
+    if (first.time !== second.time) {
+      return first.time - second.time;
+    }
+    return first.ord < second.ord ? -1 : first.ord > second.ord ? 1 : 0;
+  });
+  return rows;
+}
+
+export function countMessagesBelow(
+  accountId: string,
+  conversationKey: string,
+  ord: bigint
+): number {
+  const statement = getDatabase().prepare(
+    `select count(*) as total from messages
+     where account_id = ? and conversation_key = ? and message_ord < ?`
+  );
+  const row = statement.get(accountId, conversationKey, ord) as { total: number | bigint };
+  return asNumber(row.total);
+}
+
+/** Rows the store already holds inside `[fromOrd, beforeOrd)`; drives the older-page coverage test. */
+export function countMessagesInWindow(
+  accountId: string,
+  conversationKey: string,
+  fromOrd: bigint,
+  beforeOrd: bigint
+): number {
+  const statement = getDatabase().prepare(
+    `select count(*) as total from messages
+     where account_id = ? and conversation_key = ?
+       and message_ord >= ? and message_ord < ?`
+  );
+  const row = statement.get(accountId, conversationKey, fromOrd, beforeOrd) as {
+    total: number | bigint;
+  };
+  return asNumber(row.total);
+}
+
+export function countMessages(accountId: string, conversationKey: string): number {
+  const statement = getDatabase().prepare(
+    "select count(*) as total from messages where account_id = ? and conversation_key = ?"
+  );
+  const row = statement.get(accountId, conversationKey) as { total: number | bigint };
+  return asNumber(row.total);
+}
+
+function escapeLikePattern(query: string): string {
+  return query.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+/**
+ * Local substring search over `preserved_text` only, so a recalled message still matches on the
+ * body captured before the recall (ADR-0003 "撤回合并").
+ */
+export function searchPreservedText(
+  accountId: string,
+  query: string,
+  conversationKey: string | null,
+  count: number
+): StoredMessageHit[] {
+  const database = getDatabase();
+  const pattern = `%${escapeLikePattern(query)}%`;
+  const statement = conversationKey
+    ? database.prepare(
+        `select conversation_key, ${SELECT_COLUMNS} from messages
+         where account_id = ? and conversation_key = ?
+           and preserved_text is not null and preserved_text like ? escape '\\'
+         order by time desc, message_ord desc limit ?`
+      )
+    : database.prepare(
+        `select conversation_key, ${SELECT_COLUMNS} from messages
+         where account_id = ?
+           and preserved_text is not null and preserved_text like ? escape '\\'
+         order by time desc, message_ord desc limit ?`
+      );
+  statement.setReadBigInts(true);
+  const records = (
+    conversationKey
+      ? statement.all(accountId, conversationKey, pattern, count)
+      : statement.all(accountId, pattern, count)
+  ) as unknown as RawMessageRecord[];
+
+  return records.map((record) => ({
+    ...toStoredRow(record),
+    conversationKey: record.conversation_key ?? "",
+  }));
+}

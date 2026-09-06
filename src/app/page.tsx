@@ -43,6 +43,7 @@ export default function Home() {
     selectedKey,
     selectedContact,
     activeState,
+    upstream,
     selectConversation,
     loadHistory,
     markCurrentConversationAsRead,
@@ -88,6 +89,7 @@ export default function Home() {
         accountId={accountId}
         contactsLoading={contactsLoading}
         contactsError={contactsError}
+        upstreamOffline={upstream?.status === "unreachable"}
         onRetryContacts={retryContacts}
       />
 

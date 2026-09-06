@@ -1,0 +1,293 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  countMessages,
+  countMessagesBelow,
+  countMessagesInWindow,
+  currentSchemaVersion,
+  deleteAgentSession,
+  getAgentSession,
+  getDatabase,
+  insertAgentSession,
+  latestSchemaVersion,
+  listAgentSessions,
+  listRanges,
+  listStoredContacts,
+  mergeRange,
+  messageOrdFromId,
+  replaceContactsSnapshot,
+  resetStoreForTests,
+  resolveDatabasePath,
+  searchPreservedText,
+  selectMessageWindow,
+  updateAgentSession,
+  upsertMessages,
+} from "@/server/store";
+import type { MessageUpsert } from "@/server/store";
+
+const ACCOUNT = "uid:1234";
+const KEY = "group:101";
+
+function record(id: string, overrides: Partial<MessageUpsert> = {}): MessageUpsert {
+  return {
+    messageId: id,
+    ord: messageOrdFromId(id),
+    time: Number(id),
+    rawJson: JSON.stringify({ id, content: `message-${id}` }),
+    isRecalled: false,
+    bodyText: `message-${id}`,
+    imageUrl: null,
+    ...overrides,
+  };
+}
+
+function range(min: string, max: string, reachedStart = false) {
+  return { minOrd: BigInt(min), maxOrd: BigInt(max), reachedStart };
+}
+
+beforeEach(() => {
+  resetStoreForTests();
+});
+
+describe("store schema", () => {
+  it("applies every migration once and records the version", () => {
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+
+    const tables = getDatabase()
+      .prepare("select name from sqlite_master where type = 'table' order by name")
+      .all() as { name: string }[];
+    const names = tables.map((table) => table.name);
+    expect(names).toContain("contacts");
+    expect(names).toContain("messages");
+    expect(names).toContain("message_ranges");
+    expect(names).toContain("agent_sessions");
+    expect(names).toContain("schema_version");
+
+    // A second connection over the same schema must be a no-op, not a re-apply.
+    expect(() => getDatabase()).not.toThrow();
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+    const versions = getDatabase().prepare("select version from schema_version").all();
+    expect(versions).toHaveLength(1);
+  });
+
+  it("resolves the database path from the documented precedence", () => {
+    expect(resolveDatabasePath()).toBe(":memory:");
+
+    const previousDb = process.env.WEIBO_IM_DB;
+    const previousDir = process.env.WEIBO_IM_DATA_DIR;
+    try {
+      delete process.env.WEIBO_IM_DB;
+      process.env.WEIBO_IM_DATA_DIR = "/tmp/weibo-im-store-test";
+      expect(resolveDatabasePath()).toBe("/tmp/weibo-im-store-test/weibo-im.sqlite");
+
+      delete process.env.WEIBO_IM_DATA_DIR;
+      expect(resolveDatabasePath()).toBe(`${process.cwd()}/.local/weibo-im.sqlite`);
+    } finally {
+      if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
+      else process.env.WEIBO_IM_DB = previousDb;
+      if (previousDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
+      else process.env.WEIBO_IM_DATA_DIR = previousDir;
+    }
+  });
+});
+
+describe("message ordering and 64-bit identifiers", () => {
+  it("round-trips an ord above the safe integer range without losing precision", () => {
+    const hugeId = "9007199254740993";
+    upsertMessages(ACCOUNT, KEY, [record(hugeId, { time: 10 })], 100);
+
+    const rows = selectMessageWindow(ACCOUNT, KEY, null, 10);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].messageId).toBe(hugeId);
+    expect(rows[0].ord).toBe(BigInt(hugeId));
+    expect(String(rows[0].ord)).toBe(hugeId);
+  });
+
+  it("rejects an identifier beyond the signed 64-bit range", () => {
+    expect(() => messageOrdFromId("9223372036854775808")).toThrowError(/64-bit/);
+    expect(() => messageOrdFromId("not-a-number")).toThrowError(/decimal integer/);
+    expect(messageOrdFromId("9223372036854775807")).toBe(BigInt("9223372036854775807"));
+  });
+
+  it("returns the newest rows below a cursor in (time, ord) ascending order", () => {
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      [
+        record("10", { time: 100 }),
+        record("20", { time: 300 }),
+        record("30", { time: 200 }),
+        record("40", { time: 400 }),
+      ],
+      1
+    );
+
+    const latest = selectMessageWindow(ACCOUNT, KEY, null, 2);
+    expect(latest.map((row) => row.messageId)).toEqual(["30", "40"]);
+
+    const older = selectMessageWindow(ACCOUNT, KEY, BigInt(30), 10);
+    expect(older.map((row) => row.messageId)).toEqual(["10", "20"]);
+
+    expect(countMessagesBelow(ACCOUNT, KEY, BigInt(30))).toBe(2);
+    expect(countMessagesInWindow(ACCOUNT, KEY, BigInt(20), BigInt(40))).toBe(2);
+    expect(countMessages(ACCOUNT, KEY)).toBe(4);
+  });
+});
+
+describe("recall preservation", () => {
+  it("keeps the first non-recalled body and never lets a recall unset itself", () => {
+    upsertMessages(ACCOUNT, KEY, [record("10", { bodyText: "原始正文", imageUrl: "https://img/1.png" })], 1);
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      [
+        record("10", {
+          isRecalled: true,
+          bodyText: "对方撤回了一条消息",
+          imageUrl: null,
+          rawJson: JSON.stringify({ id: "10", content: "对方撤回了一条消息", recall_status: 1 }),
+        }),
+      ],
+      2
+    );
+
+    const [row] = selectMessageWindow(ACCOUNT, KEY, null, 10);
+    expect(row.isRecalled).toBe(true);
+    expect(row.preservedText).toBe("原始正文");
+    expect(row.preservedImage).toBe("https://img/1.png");
+    expect(JSON.parse(row.rawJson).recall_status).toBe(1);
+
+    // A later non-recalled sighting must not resurrect the message as visible.
+    upsertMessages(ACCOUNT, KEY, [record("10", { bodyText: "改写" })], 3);
+    const [afterRow] = selectMessageWindow(ACCOUNT, KEY, null, 10);
+    expect(afterRow.isRecalled).toBe(true);
+    expect(afterRow.preservedText).toBe("原始正文");
+  });
+
+  it("does not fabricate a body for a message first seen as recalled", () => {
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      [record("11", { isRecalled: true, bodyText: "撤回提示", imageUrl: "https://img/2.png" })],
+      1
+    );
+    const [row] = selectMessageWindow(ACCOUNT, KEY, null, 10);
+    expect(row.preservedText).toBeNull();
+    expect(row.preservedImage).toBeNull();
+  });
+});
+
+describe("range coverage", () => {
+  it("merges overlapping intervals and leaves disjoint ones alone", () => {
+    mergeRange(ACCOUNT, KEY, range("10", "20"));
+    mergeRange(ACCOUNT, KEY, range("40", "50"));
+    expect(listRanges(ACCOUNT, KEY)).toEqual([range("10", "20"), range("40", "50")]);
+
+    mergeRange(ACCOUNT, KEY, range("15", "45"));
+    expect(listRanges(ACCOUNT, KEY)).toEqual([range("10", "50")]);
+  });
+
+  it("carries reached_start only from the interval that owns the merged lower bound", () => {
+    mergeRange(ACCOUNT, KEY, range("10", "20", true));
+    mergeRange(ACCOUNT, KEY, range("18", "40", false));
+    expect(listRanges(ACCOUNT, KEY)).toEqual([range("10", "40", true)]);
+
+    mergeRange(ACCOUNT, "group:202", range("50", "60", true));
+    mergeRange(ACCOUNT, "group:202", range("30", "55", false));
+    // The lower bound moved below the interval that claimed the start, so the claim is dropped.
+    expect(listRanges(ACCOUNT, "group:202")).toEqual([range("30", "60", false)]);
+  });
+});
+
+describe("contacts mirror", () => {
+  it("replaces the snapshot and deletes conversations the account no longer has", () => {
+    replaceContactsSnapshot(
+      ACCOUNT,
+      [
+        { conversationKey: "group:101", rawJson: "{\"a\":1}", unreadCount: 3, lastMessageId: "10", lastMessageOrd: BigInt(10) },
+        { conversationKey: "dm:303", rawJson: "{\"a\":2}", unreadCount: 0, lastMessageId: "20", lastMessageOrd: BigInt(20) },
+      ],
+      100
+    );
+    expect(listStoredContacts(ACCOUNT).map((row) => row.conversationKey)).toEqual(["dm:303", "group:101"]);
+
+    replaceContactsSnapshot(
+      ACCOUNT,
+      [{ conversationKey: "group:101", rawJson: "{\"a\":3}", unreadCount: 7, lastMessageId: "11", lastMessageOrd: BigInt(11) }],
+      200
+    );
+    const rows = listStoredContacts(ACCOUNT);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].conversationKey).toBe("group:101");
+    expect(rows[0].unreadCount).toBe(7);
+  });
+});
+
+describe("local search", () => {
+  it("matches preserved bodies, including a message that was later recalled", () => {
+    upsertMessages(ACCOUNT, KEY, [record("10", { bodyText: "会议纪要在这里" })], 1);
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      [record("10", { isRecalled: true, bodyText: "对方撤回了一条消息" })],
+      2
+    );
+    upsertMessages(ACCOUNT, "dm:303", [record("20", { bodyText: "另一个会话的会议纪要" })], 3);
+
+    expect(searchPreservedText(ACCOUNT, "会议纪要", null, 10).map((hit) => hit.messageId)).toEqual([
+      "20",
+      "10",
+    ]);
+    expect(searchPreservedText(ACCOUNT, "会议纪要", KEY, 10).map((hit) => hit.messageId)).toEqual(["10"]);
+  });
+
+  it("treats LIKE wildcards in the query as literal characters", () => {
+    upsertMessages(ACCOUNT, KEY, [record("10", { bodyText: "百分之五十" })], 1);
+    upsertMessages(ACCOUNT, KEY, [record("20", { bodyText: "折扣 50% off" })], 1);
+
+    expect(searchPreservedText(ACCOUNT, "%", null, 10).map((hit) => hit.messageId)).toEqual(["20"]);
+    expect(searchPreservedText(ACCOUNT, "_", null, 10)).toHaveLength(0);
+  });
+});
+
+describe("agent session index", () => {
+  it("round-trips the camelCase record through the snake_case columns", () => {
+    insertAgentSession({
+      id: "session-1",
+      agentId: "claude",
+      acpSessionId: "acp-1",
+      title: null,
+      cwd: "/tmp/agent",
+      model: "opus",
+      effort: "high",
+      conversationKey: "group:101",
+      promptCount: 0,
+      createdAt: 100,
+      updatedAt: 100,
+    });
+
+    expect(getAgentSession("session-1")).toEqual({
+      id: "session-1",
+      agentId: "claude",
+      acpSessionId: "acp-1",
+      title: null,
+      cwd: "/tmp/agent",
+      model: "opus",
+      effort: "high",
+      conversationKey: "group:101",
+      promptCount: 0,
+      createdAt: 100,
+      updatedAt: 100,
+    });
+
+    const updated = updateAgentSession("session-1", { promptCount: 2, title: "第一轮", updatedAt: 200 });
+    expect(updated?.promptCount).toBe(2);
+    expect(updated?.title).toBe("第一轮");
+    expect(updated?.updatedAt).toBe(200);
+
+    expect(listAgentSessions()).toHaveLength(1);
+    expect(deleteAgentSession("session-1")).toBe(true);
+    expect(deleteAgentSession("session-1")).toBe(false);
+    expect(getAgentSession("session-1")).toBeNull();
+    expect(listAgentSessions()).toEqual([]);
+  });
+});

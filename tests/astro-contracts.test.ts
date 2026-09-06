@@ -6,12 +6,21 @@ import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { POST as readRoute } from "@/app/api/weibo/read/route";
 import { GET as imageRoute } from "@/app/api/avatar/route";
 import * as transport from "@/client/im/transport";
+import { resetStoreForTests } from "@/server/store";
+import { settleBackfillsForTests } from "@/server/im/read-through";
+
+const upstreamOk = { status: "ok", fetchedAt: 1700000000 };
 
 beforeEach(() => {
+  // Each case starts from an empty store, so "nothing locally" is what the failure rules see.
+  resetStoreForTests();
   vi.stubEnv("WEIBO_COOKIE", "synthetic-session-only");
   vi.stubEnv("WEIBO_SESSION_FILE", "/nonexistent-test-session.json");
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  await settleBackfillsForTests();
+  vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+});
 
 describe("Astro protocol acceptance", () => {
   it("rejects missing payload arrays instead of treating protocol errors as empty data", async () => {
@@ -87,10 +96,38 @@ describe("Astro protocol acceptance", () => {
 
 describe("Astro client envelope acceptance", () => {
   it("rejects missing identity and invalid successful payload shapes", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ source: "live", contacts: [] })));
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ ok: true, upstream: upstreamOk, contacts: [] })));
     await expect(transport.fetchContacts()).rejects.toThrow();
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ source: "live", accountId: "test", conversationKey: "group:101" })));
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ ok: true, upstream: upstreamOk, accountId: "test", conversationKey: "group:101" })));
     await expect(transport.fetchMessages({ id: "101", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
+  });
+
+  it("rejects a read-through payload that omits the ok or upstream fields", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({
+      accountId: "test", contacts: [], upstream: upstreamOk,
+    })));
+    await expect(transport.fetchContacts({ expectedAccountId: "test" })).rejects.toThrow();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({
+      ok: true, accountId: "test", contacts: [],
+    })));
+    await expect(transport.fetchContacts({ expectedAccountId: "test" })).rejects.toThrow();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({
+      ok: true, accountId: "test", conversationKey: "group:101", messages: [], hasMore: false,
+      nextCursor: null, upstream: { status: "offline", fetchedAt: null },
+    })));
+    await expect(transport.fetchMessages({ id: "101", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
+  });
+
+  it("surfaces an unreachable upstream as a successful read", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({
+      ok: true, accountId: "test", conversationKey: "group:101",
+      messages: [{ id: "11", time: 10, content: "本地历史" }], hasMore: false, nextCursor: "11",
+      upstream: { status: "unreachable", fetchedAt: 1700000000, error: { code: "SESSION_EXPIRED", message: "expired" } },
+    })));
+    const result = await transport.fetchMessages({ id: "101", isGroup: true, expectedAccountId: "test" });
+    expect(result.upstream.status).toBe("unreachable");
+    expect(result.upstream.error?.code).toBe("SESSION_EXPIRED");
+    expect(result.messages).toHaveLength(1);
   });
 
   it("rejects wrong account and wrong conversation, including read acknowledgements", async () => {

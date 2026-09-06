@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
+import { hashCookie, resolveAccountId } from "@/server/im/account";
 
 export interface ServerSession {
   cookie: string;
@@ -8,8 +8,9 @@ export interface ServerSession {
   ownUserId?: string;
 }
 
+/** Kept for compatibility; the store namespace now comes from `resolveAccountId` (ADR-0003). */
 export function computeAccountId(cookie: string): string {
-  return crypto.createHash("sha256").update(cookie.trim()).digest("hex");
+  return hashCookie(cookie);
 }
 
 export function loadSessionCookie(): string | null {
@@ -55,7 +56,7 @@ export function getServerSession(): ServerSession | null {
     return null;
   }
 
-  const accountId = computeAccountId(cookie);
+  const accountId = resolveAccountId(cookie);
   const ownUserId =
     process.env.WEIBO_ACCOUNT_ID && process.env.WEIBO_ACCOUNT_ID.trim().length > 0
       ? process.env.WEIBO_ACCOUNT_ID.trim()

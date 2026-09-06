@@ -75,3 +75,34 @@ export function buildConversationKey(
 ): `group:${string}` | `dm:${string}` {
   return isGroup ? `group:${id}` : `dm:${id}`;
 }
+
+const MAX_SEARCH_QUERY_LENGTH = 200;
+
+export function parseSearchQuery(value: unknown): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new InvalidParamsError("q is required");
+  }
+  const trimmedQuery = value.trim();
+  if (trimmedQuery.length > MAX_SEARCH_QUERY_LENGTH) {
+    throw new InvalidParamsError(
+      `q must be at most ${MAX_SEARCH_QUERY_LENGTH} characters`
+    );
+  }
+  return trimmedQuery;
+}
+
+export function parseConversationKeyParam(
+  value: unknown
+): `group:${string}` | `dm:${string}` | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new InvalidParamsError("key must be a conversation key string");
+  }
+  const trimmedKey = value.trim();
+  if (!/^(group|dm):[1-9]\d{0,31}$/.test(trimmedKey)) {
+    throw new InvalidParamsError("key must look like group:<id> or dm:<id>");
+  }
+  return trimmedKey as `group:${string}` | `dm:${string}`;
+}

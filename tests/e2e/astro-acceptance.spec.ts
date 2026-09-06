@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
-import { SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/synthetic-data";
+import { SYNTHETIC_MESSAGES_GROUP_101, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
 
 function gate() {
   let release!: () => void;
@@ -17,7 +17,8 @@ test("ISO-04 verified: an actual in-flight A poll is aborted when switching to B
     if (parameters.get("activeId") !== "101") return route.fallback();
     started.release();
     await pending.promise;
-    await route.fulfill({ json: { ok: true, accountId: "test-account", conversationKey: "group:101",
+    await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK,
+      accountId: "test-account", conversationKey: "group:101",
       newMessages: [{ id: "1004", content: "迟到的A轮询", time: 1700000999 }] } });
   });
   await page.goto("/");
@@ -118,7 +119,8 @@ test("DATA-01 verified: same-second distinct messages from real polling are dedu
   await setupDeterministicMocks(page);
   await page.route("**/api/weibo/poll*", async route => {
     polls += 1;
-    await route.fulfill({ json: { ok: true, accountId: "test-account", conversationKey: "group:101",
+    await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK,
+      accountId: "test-account", conversationKey: "group:101",
       newMessages: [{ id: "1004", time: 1700000999, content: "同秒甲" }, { id: "1005", time: 1700000999, content: "同秒乙" }],
     } });
   });

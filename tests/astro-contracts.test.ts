@@ -69,18 +69,22 @@ describe("Astro protocol acceptance", () => {
     expect(body).not.toContain("private-value");
   });
 
-  it("rejects cross-origin and non-JSON read mutations before upstream calls", async () => {
+  it("rejects non-JSON read mutations before upstream calls and no longer inspects Origin (ADR-0003 D2)", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    const foreign = new NextRequest("http://localhost/api/weibo/read", { method: "POST", headers: {
-      "content-type": "application/json", origin: "https://attacker.example",
-    }, body: JSON.stringify({ id: "101", isGroup: true }) });
-    expect((await readRoute(foreign)).status).toBe(403);
     const text = new NextRequest("http://localhost/api/weibo/read", { method: "POST", headers: {
       "content-type": "text/plain",
     }, body: JSON.stringify({ id: "101", isGroup: true }) });
     expect((await readRoute(text)).status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockImplementation(async () => Response.json({ result: true }));
+    const foreign = new NextRequest("http://localhost/api/weibo/read", { method: "POST", headers: {
+      "content-type": "application/json", origin: "https://attacker.example",
+    }, body: JSON.stringify({ id: "101", isGroup: true }) });
+    const response = await readRoute(foreign);
+    expect(response.status).toBe(200);
+    expect((await response.json()).ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("never forwards cookies to public image CDN and rejects redirects", async () => {

@@ -147,12 +147,12 @@ for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]
       const upstream = { status: "ok", fetchedAt: 1700000000 };
       const reads = [];
       const message = (id, text) => ({ id, content: text, text, time: 1700000000, sender_id: "9001", sender_screen_name: "测试成员" });
-      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { ok: true, source: "live", accountId, upstream,
+      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { ok: true, accountId, upstream,
         contacts: ["101", "202"].map(id => ({ user: { id, type: 2, name: `测试群${id}`, screen_name: `测试群${id}` },
           message: message(`${id}1`, `会话${id}最新内容`), unread_count: reads.includes(id) ? 0 : 2 })) } }));
       await page.route("**/api/weibo/messages*", route => {
         const id = new URL(route.request().url()).searchParams.get("id");
-        return route.fulfill({ json: { ok: true, source: "live", accountId, upstream, conversationKey: `group:${id}`,
+        return route.fulfill({ json: { ok: true, accountId, upstream, conversationKey: `group:${id}`,
           messages: [message(`${id}1`, `会话${id}最新内容`)], hasMore: false, nextCursor: null } });
       });
       await page.route("**/api/weibo/read", route => {

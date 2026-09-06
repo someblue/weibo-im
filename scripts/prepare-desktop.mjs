@@ -6,6 +6,11 @@ import path from "node:path";
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   throw new Error("This release pipeline currently supports macOS arm64 only.");
 }
+// The payload carries this very binary, so a Node linked against libnode or Homebrew dylibs
+// produces a bundle that only runs on the build machine. Homebrew builds set node_shared.
+if (process.config.variables.node_shared) {
+  throw new Error(`Refusing to bundle a dynamically linked Node (${process.execPath}); use an official self-contained build.`);
+}
 const root = process.cwd();
 const runtime = path.join(root, "src-tauri/runtime");
 rmSync(runtime, { recursive: true, force: true });
@@ -24,6 +29,7 @@ const manifest = {
   dirty: execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim().length > 0,
   buildId: readFileSync(".next/BUILD_ID", "utf8").trim(),
   node: process.version,
+  nodeEngines: JSON.parse(readFileSync("package.json", "utf8")).engines.node,
   platform: `${process.platform}-${process.arch}`,
   files: {},
 };

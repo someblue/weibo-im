@@ -15,7 +15,7 @@ import { EXIT_SUCCESS } from "../errors";
 import { formatUtcTimestamp, renderTable, toSingleLine, truncateToWidth } from "../format";
 import { MESSAGES_HELP, MESSAGES_USAGE } from "../help";
 import { projectMessage, type CliMessage } from "../project";
-import { normalizeUpstream, reportUpstream } from "../upstream";
+import { mergeWorstUpstream, normalizeUpstream, reportUpstream } from "../upstream";
 
 export const DEFAULT_MAX_PAGES = 20;
 const MAX_MAX_PAGES = 500;
@@ -78,10 +78,7 @@ export async function runMessages(context: CliContext, argv: string[]): Promise<
     pagesRead += 1;
     lastResponse = response;
 
-    const upstream = normalizeUpstream(response.upstream);
-    if (upstream.status === "unreachable" && worstUpstream.status === "ok") {
-      worstUpstream = upstream;
-    }
+    worstUpstream = mergeWorstUpstream(worstUpstream, normalizeUpstream(response.upstream));
 
     const pageMessages = Array.isArray(response.messages) ? response.messages : [];
     // Pages walk backwards in time, so each new page belongs in front of the previous one.

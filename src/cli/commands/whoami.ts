@@ -3,7 +3,7 @@ import { expectNoExtraPositionals, parseCommandArgs } from "../args";
 import { ApiClient } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
 import { resolveServer } from "../discovery";
-import { EXIT_SESSION_EXPIRED, EXIT_SUCCESS, SessionExpiredError } from "../errors";
+import { EXIT_SUCCESS, RequestFailedError, SessionExpiredError } from "../errors";
 import { WHOAMI_HELP, WHOAMI_USAGE } from "../help";
 import { isSessionExpired, normalizeUpstream, reportUpstream } from "../upstream";
 
@@ -55,7 +55,10 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
     };
     exitCode = reportUpstream(context, upstream);
   } catch (error: unknown) {
-    if (!(error instanceof SessionExpiredError)) {
+    // A failed conversation read is still a diagnosis: the health probe already proved the
+    // app is up, so report what is known and let the exit code carry the failure. Only a
+    // dead service (ServiceUnavailableError) escapes, because then there is nothing to say.
+    if (!(error instanceof SessionExpiredError) && !(error instanceof RequestFailedError)) {
       throw error;
     }
     context.stderr("warning: " + error.message + "\n");
@@ -67,14 +70,15 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
       revision: health.revision,
       accountId: null,
       persistent: false,
-      sessionValid: false,
+      // Only an outright rejection disproves the session; a 5xx says nothing about it.
+      sessionValid: !(error instanceof SessionExpiredError),
       upstream: {
         status: "unreachable",
         fetchedAt: null,
-        error: { code: "SESSION_EXPIRED", message: error.message },
+        error: { code: error.code ?? "UNKNOWN", message: error.message },
       },
     };
-    exitCode = EXIT_SESSION_EXPIRED;
+    exitCode = error.exitCode;
   }
 
   if (shouldRenderJson(context, parsed.global)) {

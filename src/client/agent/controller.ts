@@ -1,10 +1,11 @@
 import * as transport from "@/client/agent/transport";
 import {
-  appendLocalPrompt,
-  dropEntry,
   emptyTranscript,
+  mergePendingPrompts,
+  reconcilePendingPrompts,
   reduceTranscript,
   FATAL_SESSION_ERROR_CODES,
+  type PendingPrompt,
   type TranscriptEntry,
   type TranscriptState,
 } from "@/client/agent/transcript";
@@ -87,8 +88,13 @@ type RequestKind = "detail" | "prompt" | "cancel" | "config" | "delete";
 
 const MAX_RECONNECT_DELAY_MS = 8000;
 const MAX_RECONNECT_ATTEMPTS = 5;
-/** Circuit breaker for a stream that keeps opening and dying, which would respawn the adapter. */
+/**
+ * Circuit breaker for a stream that keeps opening and dying, which would respawn the adapter
+ * in a loop. It counts opens inside a moving window rather than for the whole selection, so a
+ * panel left open all day is not tripped by a dozen unrelated hiccups hours apart.
+ */
 const MAX_STREAM_OPENS = 12;
+const STREAM_OPEN_WINDOW_MS = 60_000;
 const REPLAY_PROGRESS_STEP = 20;
 
 function emptyView(sessionId: string, record: AgentSessionRecord | null): AgentSessionView {
@@ -149,14 +155,21 @@ export class AgentController {
   /** Buffer for the events between `replay_start` and `replay_end`; committed on `replay_end`. */
   private replay: TranscriptState | null = null;
   private replayCount = 0;
-  /** Counter for the pseudo turn ids of local prompt echoes, so two sends never merge. */
-  private localTurns = 0;
+  /**
+   * Prompts the user sent that the event log does not carry back, per session. They live
+   * outside `TranscriptState` because a replay replaces that state entirely, which used to
+   * erase the message the user had just typed; `commitReplay` reconciles them instead.
+   */
+  private pendingPrompts = new Map<string, PendingPrompt[]>();
+  /** Counter for the local ids of pending prompts, so two sends never share an entry key. */
+  private localPrompts = 0;
 
   private stream: transport.AgentStream | null = null;
   private streamToken: { active: boolean } | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
-  private streamOpens = 0;
+  /** Timestamps of the stream opens still inside `STREAM_OPEN_WINDOW_MS`. */
+  private streamOpens: number[] = [];
 
   /**
    * Config options seen for each agent, so the new-session form can offer the real model and
@@ -233,8 +246,7 @@ export class AgentController {
     // Reopening the panel resubscribes; the replay rebuilds whatever the transcript held.
     const selected = this.snapshot.selectedId;
     if (selected) {
-      this.reconnectAttempt = 0;
-      this.streamOpens = 0;
+      this.resetStreamBudget();
       this.openStream(selected);
       void this.refreshDetail(selected);
     }
@@ -305,7 +317,12 @@ export class AgentController {
 
   /** Drops the current selection without selecting another session. */
   private detach() {
+    const sessionId = this.snapshot.selectedId;
     this.cancelSelection();
+    if (sessionId) {
+      // The session is gone from the server; its unlogged prompts have nowhere left to go.
+      this.pendingPrompts.delete(sessionId);
+    }
     this.publish({ selectedId: null, view: null });
   }
 
@@ -315,13 +332,23 @@ export class AgentController {
       return;
     }
     this.cancelSelection();
-    this.reconnectAttempt = 0;
-    this.streamOpens = 0;
+    this.resetStreamBudget();
     const record = this.snapshot.sessions.find((session) => session.id === sessionId) ?? null;
-    this.publish({ selectedId: sessionId, composing: false, view: emptyView(sessionId, record) });
+    const view = emptyView(sessionId, record);
+    this.publish({
+      selectedId: sessionId,
+      composing: false,
+      // Coming back to a session shows what the user asked it right away, before the replay.
+      view: { ...view, entries: this.entriesFor(sessionId) },
+    });
     void this.refreshDetail(sessionId);
     this.openStream(sessionId);
   };
+
+  /** Log-derived entries plus the prompts only this browser knows about. */
+  private entriesFor(sessionId: string): TranscriptEntry[] {
+    return mergePendingPrompts(this.transcript, this.pendingFor(sessionId));
+  }
 
   openComposer = () => {
     this.publish({ composing: true, createError: null });
@@ -356,6 +383,8 @@ export class AgentController {
     this.createRequest?.abort();
     const request = new AbortController();
     this.createRequest = request;
+    // `initialize` may take a minute, which is long enough for the user to go elsewhere.
+    const generation = this.generation;
     this.publish({ creating: true, createError: null });
     try {
       const created = await transport.createSession(
@@ -376,6 +405,12 @@ export class AgentController {
         createError: null,
         sessions: [created.session, ...this.snapshot.sessions.filter((s) => s.id !== created.session.id)],
       });
+      // ADR-0001 generation discipline: the user moved to another session while this one was
+      // being created. It is listed and can be opened by hand, but selecting it here would
+      // cancel that selection and abort the prompt it may already be running.
+      if (generation !== this.generation) {
+        return;
+      }
       this.selectSession(created.session.id);
       this.patchView(created.session.id, { record: created.session, configOptions: created.configOptions });
     } catch (error: unknown) {
@@ -401,6 +436,7 @@ export class AgentController {
     if (this.snapshot.selectedId === sessionId) {
       this.detach();
     }
+    this.pendingPrompts.delete(sessionId);
     this.publish({ sessions: this.snapshot.sessions.filter((session) => session.id !== sessionId) });
     void this.refreshSessions();
   };
@@ -419,9 +455,15 @@ export class AgentController {
         return;
       }
       this.rememberOptions(detail.session.agentId, detail.configOptions);
+      // While the stream is live the event log is the authority on `busy`. Outside it — the
+      // first fetch of a selection, a reconnect, a recycled process — the transcript can be
+      // stuck on a `turn_start` whose `turn_end` was never delivered, and the server's answer
+      // is the only thing that can unlock the composer again.
+      const streamAuthoritative = this.snapshot.view?.phase === "live";
       this.patchView(sessionId, {
         record: detail.session,
         configOptions: detail.configOptions,
+        ...(streamAuthoritative ? {} : { busy: detail.busy }),
       });
       this.publish({
         sessions: this.snapshot.sessions.map((session) =>
@@ -459,20 +501,37 @@ export class AgentController {
     }
   }
 
+  /** Clears the reconnect budget for a deliberate (re)subscription. */
+  private resetStreamBudget() {
+    this.reconnectAttempt = 0;
+    this.streamOpens = [];
+  }
+
+  /** True when the stream was opened too often inside the moving window. */
+  private streamBudgetExhausted(): boolean {
+    const since = Date.now() - STREAM_OPEN_WINDOW_MS;
+    this.streamOpens = this.streamOpens.filter((at) => at > since);
+    return this.streamOpens.length >= MAX_STREAM_OPENS;
+  }
+
   private openStream(sessionId: string) {
     this.closeStream();
     if (!this.running) {
       return;
     }
-    if (this.streamOpens >= MAX_STREAM_OPENS) {
+    if (this.streamBudgetExhausted()) {
       this.patchView(sessionId, {
         phase: "disconnected",
+        // Nothing will report the end of a turn any more; leaving the composer locked would
+        // strand the panel with no way back.
+        busy: false,
         error: "事件流反复断开，已停止自动重连",
         errorCode: "STREAM_UNSTABLE",
       });
+      void this.refreshDetail(sessionId);
       return;
     }
-    this.streamOpens += 1;
+    this.streamOpens.push(Date.now());
     // A replay interrupted by the previous stream must not be committed by the next one.
     this.replay = null;
     this.replayCount = 0;
@@ -486,7 +545,7 @@ export class AgentController {
       this.streamToken === token &&
       this.snapshot.selectedId === sessionId;
 
-    this.patchView(sessionId, { phase: this.replay ? "replaying" : "connecting" });
+    this.patchView(sessionId, { phase: "connecting" });
     this.stream = transport.openSessionStream(sessionId, {
       onOpen: () => {
         if (!guard()) {
@@ -501,14 +560,13 @@ export class AgentController {
         }
         this.applyEvent(sessionId, event);
       },
-      onError: (reconnecting) => {
+      onError: () => {
         if (!guard()) {
           return;
         }
-        if (reconnecting) {
-          this.patchView(sessionId, { phase: "reconnecting" });
-          return;
-        }
+        // Every failure is handled here, including the ones the browser would have retried on
+        // its own: that retry is invisible to both budgets below and would reach `GET /events`
+        // after an idle recycle, spawning the adapter the server had just released.
         this.scheduleReconnect(sessionId);
       },
     });
@@ -519,9 +577,11 @@ export class AgentController {
     if (this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
       this.patchView(sessionId, {
         phase: "disconnected",
+        busy: false,
         error: "事件流已断开，点击重连恢复",
         errorCode: "STREAM_CLOSED",
       });
+      void this.refreshDetail(sessionId);
       return;
     }
     const delay = Math.min(1000 * 2 ** this.reconnectAttempt, MAX_RECONNECT_DELAY_MS);
@@ -541,8 +601,7 @@ export class AgentController {
     if (!sessionId) {
       return;
     }
-    this.reconnectAttempt = 0;
-    this.streamOpens = 0;
+    this.resetStreamBudget();
     this.patchView(sessionId, { error: null, errorCode: null });
     this.openStream(sessionId);
     void this.refreshDetail(sessionId);
@@ -582,7 +641,7 @@ export class AgentController {
       return;
     }
     this.transcript = reduceTranscript(this.transcript, event);
-    this.patchView(sessionId, { entries: this.transcript.entries, busy: this.transcript.busy });
+    this.patchView(sessionId, { entries: this.entriesFor(sessionId), busy: this.transcript.busy });
     if (this.changesRecord(event)) {
       void this.refreshDetail(sessionId);
     }
@@ -607,18 +666,37 @@ export class AgentController {
     );
   }
 
+  /**
+   * Swaps the replayed log in for the live one. The replay is the whole truth about the log,
+   * but not about the prompts the log never carried, so those are reconciled rather than
+   * dropped: whatever the replay accounts for disappears, the rest is kept and re-anchored
+   * after the replayed history.
+   */
   private commitReplay(sessionId: string) {
     if (!this.replay) {
       return;
     }
     this.transcript = this.replay;
     this.replay = null;
+    this.setPendingPrompts(sessionId, reconcilePendingPrompts(this.transcript, this.pendingFor(sessionId)));
     this.patchView(sessionId, {
-      entries: this.transcript.entries,
+      entries: this.entriesFor(sessionId),
       busy: this.transcript.busy,
       replaying: false,
       replayProgress: this.replayCount,
     });
+  }
+
+  private pendingFor(sessionId: string): PendingPrompt[] {
+    return this.pendingPrompts.get(sessionId) ?? [];
+  }
+
+  private setPendingPrompts(sessionId: string, prompts: PendingPrompt[]) {
+    if (prompts.length === 0) {
+      this.pendingPrompts.delete(sessionId);
+      return;
+    }
+    this.pendingPrompts.set(sessionId, prompts);
   }
 
   /**
@@ -674,23 +752,29 @@ export class AgentController {
     // A recycled or dropped process respawns on the prompt; resubscribe first so the whole
     // turn is observed, replay included.
     if (!this.stream || this.stream.closed) {
-      this.reconnectAttempt = 0;
-      this.streamOpens = 0;
+      this.resetStreamBudget();
       this.openStream(sessionId);
     }
     const { request, current } = this.begin("prompt");
     // Echo the prompt before the round trip so the panel shows it in the order it was sent.
-    this.localTurns += 1;
-    this.transcript = appendLocalPrompt(this.transcript, `local-${String(this.localTurns)}`, text);
-    const echoId = this.transcript.entries[this.transcript.entries.length - 1].id;
+    // It is held outside the transcript because the replay this send is about to trigger
+    // would otherwise wipe it out along with the rest of the state it replaces.
+    this.localPrompts += 1;
+    const pending: PendingPrompt = {
+      id: `p${String(this.localPrompts)}`,
+      turnId: null,
+      text,
+      anchor: this.transcript.entries.length,
+    };
+    this.setPendingPrompts(sessionId, [...this.pendingFor(sessionId), pending]);
     this.patchView(sessionId, {
       sending: true,
       sendError: null,
       draft: "",
-      entries: this.transcript.entries,
+      entries: this.entriesFor(sessionId),
     });
     try {
-      await transport.sendPrompt(
+      const accepted = await transport.sendPrompt(
         sessionId,
         { text, conversationKey: this.options.conversationKey ?? undefined },
         { signal: request.signal }
@@ -698,18 +782,29 @@ export class AgentController {
       if (!current()) {
         return;
       }
-      this.patchView(sessionId, { sending: false });
+      // The server's turn id is what lets a later replay recognise this prompt and lets the
+      // echo sit above the answer instead of after it.
+      this.setPendingPrompts(
+        sessionId,
+        this.pendingFor(sessionId).map((prompt) =>
+          prompt.id === pending.id ? { ...prompt, turnId: accepted.turnId } : prompt
+        )
+      );
+      this.patchView(sessionId, { sending: false, entries: this.entriesFor(sessionId) });
     } catch (error: unknown) {
       if (isAbort(error) || !current()) {
         return;
       }
       // A refused prompt never happened: drop the echo and give the text back.
-      this.transcript = dropEntry(this.transcript, echoId);
+      this.setPendingPrompts(
+        sessionId,
+        this.pendingFor(sessionId).filter((prompt) => prompt.id !== pending.id)
+      );
       this.patchView(sessionId, {
         sending: false,
         sendError: describe(error),
         draft: text,
-        entries: this.transcript.entries,
+        entries: this.entriesFor(sessionId),
       });
     }
   };

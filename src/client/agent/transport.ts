@@ -173,8 +173,8 @@ const STREAM_EVENT_NAMES: readonly AgentSessionEvent["type"][] = [
 export interface AgentStreamHandlers {
   onOpen(): void;
   onEvent(event: AgentSessionEvent): void;
-  /** `reconnecting` is true when the browser scheduled its own retry, false when it gave up. */
-  onError(reconnecting: boolean): void;
+  /** The stream is closed by the time this runs; reopening is the caller's decision. */
+  onError(): void;
 }
 
 export interface AgentStream {
@@ -183,9 +183,13 @@ export interface AgentStream {
 }
 
 /**
- * Subscribes to a session's SSE stream. The caller must close the stream on `PROCESS_IDLE`:
- * the server recycled the adapter process, and letting the browser reconnect would spawn it
- * again immediately.
+ * Subscribes to a session's SSE stream.
+ *
+ * The browser's own reconnect is deliberately never used: `GET /events` spawns the adapter
+ * process when it is not running, so an automatic retry after a clean EOF — an idle recycle,
+ * a dev server restart, a laptop waking up — would resurrect a process the server had just
+ * released, and would do so outside every budget the controller keeps. The stream is closed
+ * on the first error instead, and the caller decides whether to open a new one.
  */
 export function openSessionStream(sessionId: string, handlers: AgentStreamHandlers): AgentStream {
   const source = new EventSource(`${BASE}/sessions/${encodeURIComponent(sessionId)}/events`);
@@ -224,11 +228,10 @@ export function openSessionStream(sessionId: string, handlers: AgentStreamHandle
     if (closed) {
       return;
     }
-    const reconnecting = source.readyState === EventSource.CONNECTING;
-    if (!reconnecting) {
-      close();
-    }
-    handlers.onError(reconnecting);
+    // `readyState === CONNECTING` means the browser already scheduled its own retry; closing
+    // here is what cancels it.
+    close();
+    handlers.onError();
   };
 
   return {

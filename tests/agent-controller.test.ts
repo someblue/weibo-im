@@ -69,7 +69,7 @@ function emit(sessionId: string, ...events: AgentSessionEvent[]): void {
   }
 }
 
-function chunk(sessionId: string, text: string, turnId = "turn-1"): AgentSessionEvent {
+function chunk(sessionId: string, text: string, turnId: string | null = "turn-1"): AgentSessionEvent {
   return {
     type: "update",
     sessionId,
@@ -78,8 +78,23 @@ function chunk(sessionId: string, text: string, turnId = "turn-1"): AgentSession
   };
 }
 
+/** A user message as `session/load` replays it: outside any turn, so it carries no turn id. */
+function loadedPrompt(sessionId: string, text: string): AgentSessionEvent {
+  return {
+    type: "update",
+    sessionId,
+    turnId: null,
+    update: { sessionUpdate: "user_message_chunk", content: { type: "text", text } },
+  };
+}
+
 function replay(sessionId: string, ...events: AgentSessionEvent[]): void {
   emit(sessionId, { type: "replay_start", sessionId }, ...events, { type: "replay_end", sessionId });
+}
+
+/** What the panel renders: log-derived entries and local echoes in one list. */
+function shown(): [string, string][] {
+  return (controller.getSnapshot().view?.entries ?? []).map((entry) => [entry.kind, entry.text]);
 }
 
 /** Lets the controller's own promise chains settle without waiting on wall-clock time. */
@@ -286,7 +301,155 @@ describe("agent sidebar controller", () => {
     ]);
   });
 
-  it("keeps the prompt text when the session is busy", async () => {
+  it("keeps the prompt the user just sent when the replay that follows omits it", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+
+    controller.updateDraft("刚敲下的问题");
+    await controller.send();
+    await settle();
+    expect(shown()).toEqual([["user", "刚敲下的问题"]]);
+
+    // The prompt respawned the adapter, so the subscription replays the whole log — which
+    // carries the answer but never a `user_message_chunk` for what was just typed.
+    replay(
+      "s1",
+      { type: "turn_start", sessionId: "s1", turnId: "turn-1" },
+      chunk("s1", "echo: 刚敲下的问题")
+    );
+    await settle();
+    expect(shown()).toEqual([
+      ["user", "刚敲下的问题"],
+      ["agent", "echo: 刚敲下的问题"],
+    ]);
+  });
+
+  it("shows the user's own message again after leaving the session and coming back", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+    controller.updateDraft("会话甲的提问");
+    await controller.send();
+    await settle();
+    emit(
+      "s1",
+      { type: "turn_start", sessionId: "s1", turnId: "turn-1" },
+      chunk("s1", "echo: 会话甲的提问"),
+      { type: "turn_end", sessionId: "s1", turnId: "turn-1", stopReason: "end_turn", usage: null }
+    );
+    await settle();
+
+    controller.selectSession("s2");
+    await settle();
+    replay("s2");
+    await settle();
+    expect(shown()).toEqual([]);
+
+    controller.selectSession("s1");
+    await settle();
+    replay(
+      "s1",
+      { type: "turn_start", sessionId: "s1", turnId: "turn-1" },
+      chunk("s1", "echo: 会话甲的提问"),
+      { type: "turn_end", sessionId: "s1", turnId: "turn-1", stopReason: "end_turn", usage: null }
+    );
+    await settle();
+    expect(shown()).toEqual([
+      ["user", "会话甲的提问"],
+      ["agent", "echo: 会话甲的提问"],
+    ]);
+  });
+
+  it("does not echo a prompt twice once session/load replays it back", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+    controller.updateDraft("落盘的提问");
+    await controller.send();
+    await settle();
+
+    // A dead process is reloaded through `session/load`, whose replay does carry the user's
+    // own messages; the local echo has to step aside for it.
+    replay("s1", loadedPrompt("s1", "落盘的提问"), chunk("s1", "echo: 落盘的提问", null));
+    await settle();
+    expect(shown()).toEqual([
+      ["user", "落盘的提问"],
+      ["agent", "echo: 落盘的提问"],
+    ]);
+  });
+
+  it("takes the server's busy flag while the stream is not delivering events", async () => {
+    vi.mocked(transport.fetchSessionDetail).mockResolvedValueOnce({
+      ok: true,
+      session: record("s1"),
+      configOptions: null,
+      busy: true,
+    });
+    controller.selectSession("s1");
+    await settle();
+    // Nothing has been replayed yet, so the running turn is only knowable from the record.
+    expect(controller.getSnapshot().view?.busy).toBe(true);
+
+    replay("s1");
+    await settle();
+    expect(controller.getSnapshot().view?.busy).toBe(false);
+  });
+
+  it("unlocks the composer when the stream dies mid-turn and never comes back", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+    emit("s1", { type: "turn_start", sessionId: "s1", turnId: "turn-1" });
+    expect(controller.getSnapshot().view?.busy).toBe(true);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      streamFor("s1").handlers.onError();
+      await vi.advanceTimersByTimeAsync(10000);
+    }
+    streamFor("s1").handlers.onError();
+    await settle();
+    // The turn ended somewhere the panel could not see it; the server settles the question.
+    expect(controller.getSnapshot().view).toMatchObject({ phase: "disconnected", busy: false });
+  });
+
+  it("does not let a late createSession steal the selection or abort its prompt", async () => {
+    const late = deferred<AgentSessionResponse>();
+    vi.spyOn(transport, "createSession").mockImplementation(() => late.promise);
+    const prompt = deferred<{ ok: true; turnId: string }>();
+    vi.mocked(transport.sendPrompt).mockImplementationOnce(() => prompt.promise);
+
+    controller.openComposer();
+    controller.updateDraftSession({ agentId: "claude" });
+    const creating = controller.createSession();
+    // `initialize` is slow, so the user opens another session and prompts it meanwhile.
+    controller.selectSession("s2");
+    await settle();
+    replay("s2");
+    await settle();
+    controller.updateDraft("发给 s2 的提问");
+    const sending = controller.send();
+    await settle();
+
+    late.resolve({ ok: true, session: record("s3"), configOptions: null, busy: false });
+    await creating;
+    await settle();
+    prompt.resolve({ ok: true, turnId: "turn-9" });
+    await sending;
+    await settle();
+
+    expect(controller.getSnapshot().selectedId).toBe("s2");
+    // The created session is still real and reachable from the list.
+    expect(controller.getSnapshot().sessions.map((session) => session.id)).toContain("s3");
+    expect(controller.getSnapshot().view?.sendError).toBeNull();
+    expect(shown()).toEqual([["user", "发给 s2 的提问"]]);
+  });
+
+  it("gives the prompt text back when the server answers 409 SESSION_BUSY", async () => {
     controller.selectSession("s1");
     await settle();
     replay("s1");
@@ -301,6 +464,8 @@ describe("agent sidebar controller", () => {
       draft: "second prompt",
       sendError: "A prompt turn is already running for this session",
     });
+    // A prompt the server refused never happened, so its echo must be gone as well.
+    expect(controller.getSnapshot().view?.entries).toEqual([]);
   });
 
   it("reconnects with a backoff and gives up after the bounded attempts", async () => {
@@ -310,27 +475,68 @@ describe("agent sidebar controller", () => {
     await settle();
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      streamFor("s1").handlers.onError(false);
+      streamFor("s1").handlers.onError();
       expect(controller.getSnapshot().view?.phase).toBe("reconnecting");
       await vi.advanceTimersByTimeAsync(10000);
     }
     const openedStreams = streams.length;
-    streamFor("s1").handlers.onError(false);
+    streamFor("s1").handlers.onError();
     await vi.advanceTimersByTimeAsync(10000);
     expect(controller.getSnapshot().view).toMatchObject({ phase: "disconnected", errorCode: "STREAM_CLOSED" });
     expect(streams.length).toBe(openedStreams);
   });
 
-  it("does not schedule a reconnect while the browser is retrying on its own", async () => {
+  it("takes a failing stream over instead of leaving the browser to retry it", async () => {
     controller.selectSession("s1");
     await settle();
     replay("s1");
     await settle();
     const opened = streams.length;
-    streamFor("s1").handlers.onError(true);
-    await vi.advanceTimersByTimeAsync(10000);
+    const stream = streamFor("s1");
+
+    // The browser would have retried this one on its own, which `GET /events` answers by
+    // respawning a recycled adapter without either budget below ever seeing it.
+    stream.handlers.onError();
+    expect(stream.closed).toBe(true);
     expect(controller.getSnapshot().view?.phase).toBe("reconnecting");
-    expect(streams.length).toBe(opened);
+
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(streams.length).toBe(opened + 1);
+  });
+
+  it("counts stream opens inside a moving window, not for the whole selection", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+
+    // Fourteen unrelated hiccups spread over a working day: each one connects successfully
+    // before the next failure, so the breaker must never see them as one storm.
+    for (let attempt = 0; attempt < 14; attempt += 1) {
+      streamFor("s1").handlers.onOpen();
+      streamFor("s1").handlers.onError();
+      await vi.advanceTimersByTimeAsync(3600_000);
+    }
+    expect(controller.getSnapshot().view?.phase).toBe("connecting");
+    expect(controller.getSnapshot().view?.errorCode).toBeNull();
+  });
+
+  it("trips the breaker when the stream keeps dying inside one window", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      streamFor("s1").handlers.onOpen();
+      streamFor("s1").handlers.onError();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(controller.getSnapshot().view).toMatchObject({
+      phase: "disconnected",
+      errorCode: "STREAM_UNSTABLE",
+      busy: false,
+    });
   });
 
   it("creates a session with the panel's conversation binding and selects it", async () => {

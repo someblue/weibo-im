@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentUnavailableError,
   NeverPromptedError,
@@ -17,11 +17,17 @@ import {
 } from "@/server/acp";
 import { retireProcess, waitForExit } from "@/server/acp/process";
 import { resolveAccountId } from "@/server/im/account";
-import { getAgentSession, insertAgentSession, replaceContactsSnapshot } from "@/server/store";
+import {
+  getAgentSession,
+  insertAgentSession,
+  replaceContactsSnapshot,
+  updateAgentSession,
+} from "@/server/store";
 import type { AcpConfigOption } from "@/types/agent";
 import {
   createMemorySink,
   isAgentChunk,
+  readFakeState,
   setupAcpHarness,
   sleep,
   turnEventTypes,
@@ -431,15 +437,177 @@ describe("ACP runtime against the fake agent", () => {
     expect(getSessionDetail(session.id).busy).toBe(false);
   });
 
-  it("closes the session and deletes the index entry", async () => {
+  it("closes the session, tells subscribers why, and deletes the index entry", async () => {
     harness = setupAcpHarness();
     const { session } = await createSession({ agentId: "claude" });
+    const sink = createMemorySink();
+    void runSubscription(session.id, sink.sink);
+    await sink.waitFor((event) => event.type === "replay_end");
     await promptSession(session.id, { text: "hello" });
     await waitUntil(() => getLiveProcess(session.id)?.turn === null, 5000, "turn end");
+
     await closeSession(session.id);
     expect(getLiveProcess(session.id)).toBeNull();
     expect(getAgentSession(session.id)).toBeNull();
     expect(acpGlobals().processes.size).toBe(0);
+    // Another tab must be able to tell a deliberate delete from a dropped connection.
+    const closed = sink.events.find((event) => event.type === "session_error");
+    expect(closed).toMatchObject({ code: "SESSION_CLOSED", sessionId: session.id });
+    await sink.waitForClose();
+  });
+
+  it("keeps streaming once the replay log rolls past its ceiling", async () => {
+    harness = setupAcpHarness({ maxEvents: 8 });
+    const { session } = await createSession({ agentId: "claude" });
+    const live = createMemorySink();
+    void runSubscription(session.id, live.sink);
+    await live.waitFor((event) => event.type === "replay_end");
+
+    // More events than the log can hold, so the oldest are dropped mid-turn.
+    const first = await promptSession(session.id, { text: "[chatter:12]" });
+    const end = await live.waitFor((event) => event.type === "turn_end");
+    expect(end).toMatchObject({ turnId: first.turnId, stopReason: "end_turn" });
+
+    const managed = getLiveProcess(session.id)!;
+    expect(managed.events.length).toBe(8);
+    expect(managed.droppedEvents).toBeGreaterThan(0);
+    const chatter = live.events.filter((event) => (updateText(event) ?? "").startsWith("chatter-"));
+    expect(chatter).toHaveLength(12);
+    // A subscriber that kept up missed nothing, so it is never told the log was truncated.
+    expect(live.events.some((event) => event.type === "session_error")).toBe(false);
+
+    // The next turn still reaches the same subscriber; the cursor did not stall at the ceiling.
+    const second = await promptSession(session.id, { text: "still here" });
+    const secondEnd = await live.waitFor(
+      (event) => event.type === "turn_end" && event.turnId === second.turnId
+    );
+    expect(secondEnd).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("tells a reconnecting subscriber that the replay is incomplete", async () => {
+    harness = setupAcpHarness({ maxEvents: 8 });
+    const { session } = await createSession({ agentId: "claude" });
+    await promptSession(session.id, { text: "[chatter:12]" });
+    await waitUntil(() => getLiveProcess(session.id)?.turn === null, 5000, "turn end");
+    const managed = getLiveProcess(session.id)!;
+    const dropped = managed.droppedEvents;
+    expect(dropped).toBeGreaterThan(0);
+
+    const late = createMemorySink();
+    void runSubscription(session.id, late.sink);
+    await late.waitFor((event) => event.type === "replay_end");
+    const truncated = late.events.find((event) => event.type === "session_error");
+    expect(truncated).toMatchObject({ code: "LOG_TRUNCATED", sessionId: session.id });
+    expect((truncated as { message: string }).message).toContain(String(dropped));
+    // The marker leads the replay, and what follows is exactly the window the log still holds.
+    expect(late.events.map((event) => event.type).indexOf("session_error")).toBe(1);
+    const replayEnd = late.events.findIndex((event) => event.type === "replay_end");
+    expect(late.events.slice(2, replayEnd)).toEqual(managed.events);
+
+    const { turnId } = await promptSession(session.id, { text: "after the gap" });
+    const end = await late.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
+    expect(end).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("redacts adapter stderr before it reaches the browser or the log", async () => {
+    harness = setupAcpHarness();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { session } = await createSession({ agentId: "claude" });
+      const sink = createMemorySink();
+      void runSubscription(session.id, sink.sink);
+      await promptSession(session.id, { text: "[leak]" });
+
+      const failure = await sink.waitFor(
+        (event) => event.type === "session_error" && event.code === "PROCESS_EXITED"
+      );
+      const message = (failure as { message: string }).message;
+      expect(message).toContain("Cookie: [REDACTED]");
+      expect(message).toContain("[PATH]");
+      expect(message).not.toContain("super-secret-value");
+      expect(message).not.toContain("nobody");
+
+      const logged = warn.mock.calls.map((call) => String(call[0]));
+      // ADR-0003 asks for stderr in the log, not only in the message of an unexpected exit.
+      expect(logged.some((line) => line.includes("fake-acp-agent: started"))).toBe(true);
+      expect(logged.some((line) => line.includes("Cookie: [REDACTED]"))).toBe(true);
+      expect(logged.every((line) => !line.includes("super-secret-value"))).toBe(true);
+      expect(logged.every((line) => !line.includes("nobody"))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("hands the probe session back instead of leaving an empty one behind", async () => {
+    harness = setupAcpHarness();
+    const agents = await listAgents(true);
+    expect(agents.every((agent) => agent.available)).toBe(true);
+
+    for (const agentId of ["claude", "codex"] as const) {
+      const state = readFakeState(harness.workspace, agentId);
+      // The probe opened exactly one session and gave it back, so nothing is left to resume.
+      expect(state.counter).toBe(1);
+      expect(Object.keys(state.sessions)).toEqual([]);
+    }
+  });
+
+  it("falls back to session close when the agent cannot delete sessions", async () => {
+    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_NO_DELETE: "1" } });
+    const agents = await listAgents(true);
+    expect(agents.every((agent) => agent.available)).toBe(true);
+
+    const state = readFakeState(harness.workspace, "claude");
+    expect(state.closed).toEqual(["fake-session-1"]);
+  });
+
+  it("answers a permission request raised after the turn ended with cancelled", async () => {
+    harness = setupAcpHarness();
+    const { session } = await createSession({ agentId: "claude" });
+    const sink = createMemorySink();
+    void runSubscription(session.id, sink.sink);
+
+    const { turnId } = await promptSession(session.id, { text: "[after-turn]" });
+    const end = await sink.waitFor((event) => event.type === "turn_end");
+    expect(end).toMatchObject({ turnId, stopReason: "end_turn" });
+
+    const late = await sink.waitFor(
+      (event) => isAgentChunk(event) && (updateText(event) ?? "").startsWith("after-turn-permission:")
+    );
+    expect(updateText(late)).toBe("after-turn-permission:cancelled");
+    expect(sink.events.some((event) => event.type === "permission")).toBe(false);
+  });
+
+  it("keeps the title the agent restored while loading the session", async () => {
+    harness = setupAcpHarness();
+    const { session } = await createSession({ agentId: "claude" });
+    await promptSession(session.id, { text: "first [title:Stored title]" });
+    await waitUntil(() => getAgentSession(session.id)?.title === "Stored title", 5000, "title update");
+    const managed = getLiveProcess(session.id)!;
+    await waitUntil(() => managed.turn === null, 5000, "turn end");
+    retireProcess(managed, "closed");
+    await waitForExit(managed);
+    // An index row whose title never made it to disk, while the agent still knows one.
+    updateAgentSession(session.id, { title: null });
+
+    await promptSession(session.id, { text: "second prompt" });
+    expect(getAgentSession(session.id)).toMatchObject({ title: "Stored title", promptCount: 2 });
+  });
+
+  it("reports a clear failure when the bundled AGENTS.md is missing", async () => {
+    harness = setupAcpHarness({
+      agentsTemplate: path.join(process.cwd(), "resources", "agent-workspace", "does-not-exist.md"),
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(createSession({ agentId: "claude" })).rejects.toMatchObject({
+        errorCode: "AGENT_UNAVAILABLE",
+        statusCode: 503,
+        message: expect.stringContaining("WEIBO_IM_AGENTS_TEMPLATE"),
+      });
+      expect(acpGlobals().processes.size).toBe(0);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("fails cleanly when the adapter exits before answering", async () => {

@@ -6,6 +6,7 @@ import { AcpError } from "./errors";
 import { acpGlobals } from "./globals";
 import {
   createAgentSession,
+  discardAgentSession,
   initializeAgent,
   retireProcess,
   spawnAgentProcess,
@@ -17,6 +18,9 @@ import {
  * throwaway session to learn whether the full-access mode is offered. An agent that refuses to
  * offer it (Claude running as root, for example) is reported unavailable rather than silently
  * downgraded. Results are cached per adapter version until `refresh=1`.
+ *
+ * The throwaway session is handed back to the agent before the process dies, so a probe on
+ * every server start does not accumulate empty sessions in the agent's own history.
  */
 export async function listAgents(refresh: boolean): Promise<AgentDescriptor[]> {
   return Promise.all(ADAPTERS.map((spec) => describeAgent(spec, refresh)));
@@ -78,6 +82,7 @@ async function runProbe(adapter: ResolvedAdapter): Promise<AgentDescriptor> {
   } catch (error: unknown) {
     reason = error instanceof AcpError ? error.message : String(error);
   } finally {
+    await discardAgentSession(managed);
     retireProcess(managed, "closed");
     await waitForExit(managed);
   }

@@ -247,12 +247,14 @@ export function getSessionDetail(id: string): AgentSessionResponse {
  * conversation than the one recorded on the session.
  */
 export async function promptSession(id: string, input: PromptRequest): Promise<{ turnId: string }> {
-  const record = requireSession(id);
-  const managed = acquireProcess(record);
+  const managed = acquireProcess(requireSession(id));
   await awaitReady(managed);
   if (managed.turn) {
     throw new SessionBusyError();
   }
+  // Re-read after the wait: a `session/load` can take minutes, and a `session_info_update` that
+  // landed meanwhile has already written a title the derived one must not clobber.
+  const record = requireSession(id);
 
   const effectiveKey: ConversationKey | null = input.conversationKey ?? record.conversationKey;
   const inject = effectiveKey !== null && (record.promptCount === 0 || effectiveKey !== record.conversationKey);
@@ -319,6 +321,14 @@ export async function closeSession(id: string): Promise<void> {
   requireSession(id);
   const managed = getLiveProcess(id);
   if (managed) {
+    // Other tabs watching this session would otherwise see a bare end of stream and could not
+    // tell a deliberate delete from a dropped connection they should reconnect to.
+    emitEvent(managed, {
+      type: "session_error",
+      sessionId: id,
+      code: "SESSION_CLOSED",
+      message: "The session was closed",
+    });
     await closeAgentSession(managed);
     retireProcess(managed, "closed");
     await waitForExit(managed);
@@ -360,10 +370,22 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
     return;
   }
 
+  // Index into the process's logical event stream, dropped entries included: `managed.events`
+  // is a bounded window over it, so a plain array index would stop advancing once the log rolls.
   let cursor = 0;
   const flush = () => {
-    while (cursor < managed.events.length && !sink.closed) {
-      sink.send(managed.events[cursor]);
+    if (cursor < managed.droppedEvents && !sink.closed) {
+      const missed = managed.droppedEvents - cursor;
+      cursor = managed.droppedEvents;
+      sink.send({
+        type: "session_error",
+        sessionId: id,
+        code: "LOG_TRUNCATED",
+        message: `The event log outgrew its buffer; ${missed} earlier events are missing from this transcript`,
+      });
+    }
+    while (cursor - managed.droppedEvents < managed.events.length && !sink.closed) {
+      sink.send(managed.events[cursor - managed.droppedEvents]);
       cursor += 1;
     }
   };

@@ -8,10 +8,16 @@ import { resetStoreForTests } from "@/server/store";
 import type { AgentSessionEvent } from "@/types/agent";
 
 const FIXTURE_PATH = fileURLToPath(new URL("../fixtures/fake-acp-agent.mjs", import.meta.url));
-const ADAPTER_PACKAGES = [
-  "@agentclientprotocol/claude-agent-acp",
-  "@agentclientprotocol/codex-acp",
-] as const;
+const ADAPTER_PACKAGES = {
+  claude: "@agentclientprotocol/claude-agent-acp",
+  codex: "@agentclientprotocol/codex-acp",
+} as const;
+
+type FakeAgentId = keyof typeof ADAPTER_PACKAGES;
+
+function fakeStateFile(agentId: FakeAgentId): string {
+  return `fake-acp-state-${agentId}.json`;
+}
 
 const MANAGED_ENV = [
   "WEIBO_IM_DATA_DIR",
@@ -20,6 +26,8 @@ const MANAGED_ENV = [
   "WEIBO_IM_SERVER",
   "WEIBO_IM_ACP_IDLE_MS",
   "WEIBO_IM_ACP_PING_MS",
+  "WEIBO_IM_ACP_MAX_EVENTS",
+  "WEIBO_IM_AGENTS_TEMPLATE",
   "WEIBO_COOKIE",
   "WEIBO_SESSION_FILE",
   "WEIBO_ACCOUNT_ID",
@@ -42,6 +50,9 @@ export interface HarnessOptions {
   fakeEnv?: Record<string, string>;
   idleMs?: number;
   pingMs?: number;
+  /** Replay log ceiling; small values make the truncation path reachable in a test. */
+  maxEvents?: number;
+  agentsTemplate?: string;
 }
 
 /**
@@ -53,16 +64,19 @@ export function writeFakeAdapters(adapterRoot: string, fakeEnv: Record<string, s
   const assignments = Object.entries(fakeEnv)
     .map(([name, value]) => `process.env[${JSON.stringify(name)}] = ${JSON.stringify(value)};`)
     .join("\n");
-  for (const packageName of ADAPTER_PACKAGES) {
+  for (const [agentId, packageName] of Object.entries(ADAPTER_PACKAGES) as [FakeAgentId, string][]) {
     const packageRoot = path.join(adapterRoot, "node_modules", ...packageName.split("/"));
     fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
     fs.writeFileSync(
       path.join(packageRoot, "package.json"),
       JSON.stringify({ name: packageName, version: "0.0.0-fake", type: "module" })
     );
+    // One state file per adapter: both share a workspace, and two processes rewriting the same
+    // file would race whenever a test probes or creates sessions on both.
+    const stateFile = `process.env.FAKE_ACP_STATE_FILE = ${JSON.stringify(fakeStateFile(agentId))};`;
     fs.writeFileSync(
       path.join(packageRoot, "dist", "index.js"),
-      `${assignments}\nawait import(${JSON.stringify(pathToFileURL(FIXTURE_PATH).href)});\n`
+      `${assignments}\n${stateFile}\nawait import(${JSON.stringify(pathToFileURL(FIXTURE_PATH).href)});\n`
     );
   }
 }
@@ -114,6 +128,16 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
   } else {
     delete process.env.WEIBO_IM_ACP_PING_MS;
   }
+  if (options.maxEvents !== undefined) {
+    process.env.WEIBO_IM_ACP_MAX_EVENTS = String(options.maxEvents);
+  } else {
+    delete process.env.WEIBO_IM_ACP_MAX_EVENTS;
+  }
+  if (options.agentsTemplate !== undefined) {
+    process.env.WEIBO_IM_AGENTS_TEMPLATE = options.agentsTemplate;
+  } else {
+    delete process.env.WEIBO_IM_AGENTS_TEMPLATE;
+  }
 
   resetStoreForTests();
   resetProbeCache();
@@ -131,6 +155,24 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
       fs.rmSync(root, { recursive: true, force: true });
     },
   };
+}
+
+export interface FakeAgentState {
+  counter: number;
+  /** Sessions the agent still knows about, exactly what `session/list` would report. */
+  sessions: Record<string, { id: string; title: string | null }>;
+  /** Session ids the agent was asked to close, in call order. */
+  closed: string[];
+}
+
+/** Reads the fake agent's own view of its sessions from the workspace it runs in. */
+export function readFakeState(workspace: string, agentId: FakeAgentId): FakeAgentState {
+  const file = path.join(workspace, fakeStateFile(agentId));
+  if (!fs.existsSync(file)) {
+    return { counter: 0, sessions: {}, closed: [] };
+  }
+  const state = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<FakeAgentState>;
+  return { counter: state.counter ?? 0, sessions: state.sessions ?? {}, closed: state.closed ?? [] };
 }
 
 export function sleep(milliseconds: number): Promise<void> {

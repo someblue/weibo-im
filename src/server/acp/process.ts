@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { Readable } from "node:stream";
 import { ClientSideConnection, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import type * as acp from "@agentclientprotocol/sdk";
+import { sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AcpConfigOption, AgentSessionEvent } from "@/types/agent";
 import type { ResolvedAdapter } from "./adapters";
 import { flattenConfigOptions, withCurrentMode } from "./config";
@@ -31,7 +32,7 @@ export const CONFIG_TIMEOUT_MS = 30 * 1000;
 export const CLOSE_TIMEOUT_MS = 5 * 1000;
 const KILL_GRACE_MS = 3 * 1000;
 /** Upper bound of the replay log; a runaway agent must not grow the server heap without limit. */
-const MAX_LOGGED_EVENTS = 20_000;
+export const DEFAULT_MAX_LOGGED_EVENTS = 20_000;
 const STDERR_TAIL_LINES = 40;
 const STDERR_LINE_LIMIT = 400;
 
@@ -66,7 +67,14 @@ export interface ManagedProcess {
   acpSessionId: string | null;
   modes: acp.SessionModeState | null;
   configOptions: AcpConfigOption[];
+  /** Bounded replay log; the oldest entries are discarded once it reaches `maxLoggedEvents()`. */
   events: AgentSessionEvent[];
+  /**
+   * How many events were discarded from the front of `events`. Subscribers hold a cursor into
+   * the logical stream (dropped entries included), so the cursor keeps advancing after the log
+   * starts rolling instead of stalling at `events.length`.
+   */
+  droppedEvents: number;
   listeners: Set<ProcessListener>;
   turn: { turnId: string; cancelRequested: boolean } | null;
   pendingPermissions: Set<PendingPermission>;
@@ -90,6 +98,14 @@ export interface SpawnOptions {
 export function idleTimeoutMs(): number {
   const configured = Number(process.env.WEIBO_IM_ACP_IDLE_MS);
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_IDLE_MS;
+}
+
+/** Injectable so the truncation path can be exercised without emitting twenty thousand events. */
+export function maxLoggedEvents(): number {
+  const configured = Number(process.env.WEIBO_IM_ACP_MAX_EVENTS);
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_LOGGED_EVENTS;
 }
 
 function clientInfo(): acp.Implementation {
@@ -148,6 +164,7 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     modes: null,
     configOptions: [],
     events: [],
+    droppedEvents: 0,
     listeners: new Set(),
     turn: null,
     pendingPermissions: new Set(),
@@ -186,18 +203,28 @@ export function getLiveProcess(key: string): ManagedProcess | null {
   return managed;
 }
 
+/**
+ * Adapter stderr goes to the server log line by line while the process lives (ADR-0003 "ACP
+ * runtime"), and a bounded tail is kept so an unexpected exit can name a cause. Every line is
+ * redacted on the way in, because the tail also reaches the browser inside `session_error`:
+ * an adapter is free to echo a `Cookie:` header or a home directory into its diagnostics.
+ */
 function appendStderr(managed: ManagedProcess, chunk: string): void {
-  for (const line of chunk.split(/\r?\n/)) {
-    if (line.length === 0) {
+  for (const rawLine of chunk.split(/\r?\n/)) {
+    if (rawLine.length === 0) {
       continue;
     }
-    managed.stderrTail.push(line.length > STDERR_LINE_LIMIT ? line.slice(0, STDERR_LINE_LIMIT) : line);
+    const clipped = rawLine.length > STDERR_LINE_LIMIT ? rawLine.slice(0, STDERR_LINE_LIMIT) : rawLine;
+    const line = sanitizeErrorMessage(clipped);
+    console.warn(`[acp:${managed.adapter.id}] ${line}`);
+    managed.stderrTail.push(line);
     if (managed.stderrTail.length > STDERR_TAIL_LINES) {
       managed.stderrTail.splice(0, managed.stderrTail.length - STDERR_TAIL_LINES);
     }
   }
 }
 
+/** Safe to publish: the adapter name and exit status are ours, the tail is already redacted. */
 function describeExit(managed: ManagedProcess): string {
   const how =
     managed.exitSignal !== null
@@ -211,8 +238,11 @@ function describeExit(managed: ManagedProcess): string {
 
 export function emitEvent(managed: ManagedProcess, event: AgentSessionEvent): void {
   managed.events.push(event);
-  if (managed.events.length > MAX_LOGGED_EVENTS) {
-    managed.events.splice(0, managed.events.length - MAX_LOGGED_EVENTS);
+  const limit = maxLoggedEvents();
+  if (managed.events.length > limit) {
+    const surplus = managed.events.length - limit;
+    managed.events.splice(0, surplus);
+    managed.droppedEvents += surplus;
   }
   for (const listener of managed.listeners) {
     try {
@@ -251,6 +281,10 @@ function createClient(managed: ManagedProcess): acp.Client {
  * when offered, else `allow_once`. The decision is deferred by one macrotask so a
  * `session/cancel` that is already queued wins and the request is answered `cancelled`,
  * as the protocol requires for requests pending at cancellation time.
+ *
+ * A permission request belongs to a turn, so one that arrives without a live turn — the
+ * straggler an agent raises after a cancelled turn already ended — is answered `cancelled`
+ * too, rather than granting access to work nobody is waiting on.
  */
 function handlePermissionRequest(
   managed: ManagedProcess,
@@ -263,7 +297,7 @@ function handlePermissionRequest(
       if (!managed.pendingPermissions.delete(pending)) {
         return;
       }
-      if (managed.turn?.cancelRequested || managed.state === "exited") {
+      if (!managed.turn || managed.turn.cancelRequested || managed.state === "exited") {
         resolve({ outcome: { outcome: "cancelled" } });
         return;
       }
@@ -492,19 +526,65 @@ export async function cancelTurn(managed: ManagedProcess): Promise<void> {
   }
 }
 
+function sessionCapabilities(managed: ManagedProcess): acp.SessionCapabilities {
+  return managed.initializeResponse?.agentCapabilities?.sessionCapabilities ?? {};
+}
+
+/** The app-side session id if the agent can still be talked to, else null. */
+function liveAcpSessionId(managed: ManagedProcess): string | null {
+  if (!managed.acpSessionId || managed.state === "exited" || managed.connectionClosed) {
+    return null;
+  }
+  return managed.acpSessionId;
+}
+
+/**
+ * Releases the agent-side session behind a deliberate close (ADR-0003: `DELETE` is
+ * `session/close` plus the index row). Attempted whenever the connection is still usable —
+ * `session/close` is an optional method, and an agent that does not implement it answers
+ * "method not found", which costs one round trip and is swallowed below.
+ */
 export async function closeAgentSession(managed: ManagedProcess): Promise<void> {
-  if (!managed.acpSessionId || managed.state !== "ready") {
+  const sessionId = liveAcpSessionId(managed);
+  if (!sessionId) {
     return;
   }
   try {
     await withTimeout(
       managed,
-      managed.connection.closeSession({ sessionId: managed.acpSessionId }),
+      managed.connection.closeSession({ sessionId }),
       CLOSE_TIMEOUT_MS,
       "session.close"
     );
   } catch {
     // The process is retired right after; an agent that cannot close still gets killed.
+  }
+}
+
+/**
+ * Throws away a session the app will never use again — the probe's, which exists only to learn
+ * whether the full-access mode is offered. `session/delete` is the one that also removes it from
+ * `session/list`, so the user does not find an empty session in `claude --resume`;
+ * `session/close` is the fallback for agents that do not advertise `sessionCapabilities.delete`.
+ */
+export async function discardAgentSession(managed: ManagedProcess): Promise<void> {
+  const sessionId = liveAcpSessionId(managed);
+  if (!sessionId) {
+    return;
+  }
+  if (!sessionCapabilities(managed).delete) {
+    await closeAgentSession(managed);
+    return;
+  }
+  try {
+    await withTimeout(
+      managed,
+      managed.connection.deleteSession({ sessionId }),
+      CLOSE_TIMEOUT_MS,
+      "session.delete"
+    );
+  } catch {
+    // Best effort: the process is killed right after either way.
   }
 }
 

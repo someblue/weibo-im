@@ -65,6 +65,8 @@ pnpm test:desktop
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
 - `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权移除的决策与冻结契约；持久离线历史需要配置 `WEIBO_ACCOUNT_ID`。
+
+侧边栏可以直接唤起本机的 Claude Code 或 Codex，通过 ACP 协议交互，Agent 用随包的只读 `weibo-im` CLI 自行查阅会话与消息。Agent 以 full access 运行且不弹权限确认，工作目录是应用数据目录下的 `agent/`。
 - `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。
 - `docs/testing/task-breakdown.md`：Astro/Gemini 分工、接口合同。
 - `docs/testing/gemini-*-report.md`：前一轮历史实现记录，不是当前桌面验收依据。

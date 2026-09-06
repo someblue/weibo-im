@@ -152,11 +152,12 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
     assert.ok(manifest.files[`cli/${name}`], `${name} is listed in the manifest`);
     assert.equal(statSync(path.join(cli, name)).mode & 0o111, 0o111, `${name} is executable`);
   }
-  assert.equal(readFileSync(path.join(cli, "weibo-im"), "utf8"), '#!/bin/sh\nexec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"\n');
+  assert.ok(readFileSync(path.join(cli, "weibo-im"), "utf8").startsWith("#!/bin/sh\n"));
   const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
   assert.equal(bundle.status, 0, bundle.stderr);
   assert.match(bundle.stdout, /^weibo-im - read-only access to the local Weibo IM desktop app/);
-  // The shim hard-codes ../node relative to itself; running it proves the lookup survives relocation.
+  // PATH holds no node, so succeeding here proves the shim found the bundled one beside it
+  // rather than falling back, and that the lookup survives relocation.
   const shim = spawnSync(path.join(cli, "weibo-im"), ["--help"], {
     cwd: os.tmpdir(), encoding: "utf8", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
   });

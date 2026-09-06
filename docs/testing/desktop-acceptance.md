@@ -9,7 +9,7 @@
 | PKG-03 | 关闭 3000、终端和工具后打开 App | 原生窗口显示本版 UI；自身 Node 只监听 loopback43183 | 原生冷启动 |
 | PKG-04 | 端口43183被陌生进程占用 | 失败，不导航陌生服务、不 kill 陌生进程 | 原生负例 |
 | PKG-05 | 正常退出、异常终止父进程 | 本次 Node 被回收；重启正常；无孤儿监听 | 原生生命周期 |
-| SEC-02 | 无 token、错 token、伪 Host、跨站 Origin | 401/403；bootstrap 不缓存，cookie HttpOnly/SameSite；外站不可读代理 | 随包生产 API |
+| SEC-02 | Host 为 `127.0.0.1:<port>` / `localhost:<port>`、伪 Host（如 `example.com`）、无 cookie、跨站 Origin 的 read POST | 允许列表内的 Host 直接 200（健康检查、根路径、静态资源均无需 token 或 cookie）；伪 Host 返回 403，阻断 DNS rebinding；跨站 Origin 不再被拒，请求进入会话与参数校验（ADR-0003 D2：服务只绑定 loopback，对本机进程与浏览器开放，Host 允许列表不是鉴权） | 随包生产 API |
 | AUTH-02 | 干净应用数据目录/失效 Cookie | 明确错误，无兜底聊天；设置有效凭据后重试恢复 | 随包 API/真实上游 |
 | APP-READ | 已有未读>0的真实群/私信，原生窗口打开并渲染 | 自动 POST 对应会话，业务成功后 UI及重新查询 contacts均为0；失败保留未读 | 原生 UI+真实上游 |
 | APP-ISO | 原生窗口A/B/A快速切换，两群及DM各有独立内容 | 切换即清旧内容，响应归属一致，历史/poll迟到不能串台 | 原生 UI；补充 mock竞态 |

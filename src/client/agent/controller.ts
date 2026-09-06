@@ -1,0 +1,763 @@
+import * as transport from "@/client/agent/transport";
+import {
+  appendLocalPrompt,
+  dropEntry,
+  emptyTranscript,
+  reduceTranscript,
+  FATAL_SESSION_ERROR_CODES,
+  type TranscriptEntry,
+  type TranscriptState,
+} from "@/client/agent/transcript";
+import type {
+  AcpConfigOption,
+  AgentDescriptor,
+  AgentId,
+  AgentSessionEvent,
+  AgentSessionRecord,
+} from "@/types/agent";
+import type { ConversationKey } from "@/types/api";
+
+/**
+ * State and side effects of the agent sidebar (ADR-0003 D9), following the IM controller
+ * pattern from ADR-0001: the view only expresses intent, every request carries an
+ * `AbortSignal`, and a generation counter makes late answers from a previous selection
+ * unable to touch the current one.
+ */
+
+export type SessionPhase =
+  | "connecting"
+  | "replaying"
+  | "live"
+  | "reconnecting"
+  /** The adapter process was recycled after being idle; it respawns on the next prompt. */
+  | "recycled"
+  /** The stream is gone but the session can be reopened. */
+  | "disconnected"
+  /** The session cannot be loaded at all; the panel offers a new one instead. */
+  | "unavailable";
+
+export interface AgentSessionView {
+  sessionId: string;
+  record: AgentSessionRecord | null;
+  entries: TranscriptEntry[];
+  phase: SessionPhase;
+  /** Events applied since `replay_start`; drives the replay progress indicator. */
+  replayProgress: number;
+  replaying: boolean;
+  busy: boolean;
+  configOptions: AcpConfigOption[] | null;
+  /** Config id whose change is in flight, so the view can disable just that control. */
+  configPending: string | null;
+  configError: string | null;
+  error: string | null;
+  errorCode: string | null;
+  sending: boolean;
+  sendError: string | null;
+  draft: string;
+}
+
+export interface AgentDraftSession {
+  agentId: AgentId | null;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface AgentSnapshot {
+  agents: AgentDescriptor[];
+  agentsLoading: boolean;
+  agentsError: string | null;
+  sessions: AgentSessionRecord[];
+  sessionsLoading: boolean;
+  sessionsError: string | null;
+  selectedId: string | null;
+  /** True while the new-session form is showing instead of a transcript. */
+  composing: boolean;
+  creating: boolean;
+  createError: string | null;
+  draftSession: AgentDraftSession;
+  view: AgentSessionView | null;
+}
+
+export interface AgentControllerOptions {
+  /** IM conversation bound to the panel; sent with new sessions and with every prompt. */
+  conversationKey: ConversationKey | null;
+}
+
+type RequestKind = "detail" | "prompt" | "cancel" | "config" | "delete";
+
+const MAX_RECONNECT_DELAY_MS = 8000;
+const MAX_RECONNECT_ATTEMPTS = 5;
+/** Circuit breaker for a stream that keeps opening and dying, which would respawn the adapter. */
+const MAX_STREAM_OPENS = 12;
+const REPLAY_PROGRESS_STEP = 20;
+
+function emptyView(sessionId: string, record: AgentSessionRecord | null): AgentSessionView {
+  return {
+    sessionId,
+    record,
+    entries: [],
+    phase: "connecting",
+    replayProgress: 0,
+    replaying: false,
+    busy: false,
+    configOptions: null,
+    configPending: null,
+    configError: null,
+    error: null,
+    errorCode: null,
+    sending: false,
+    sendError: null,
+    draft: "",
+  };
+}
+
+function describe(error: unknown): string {
+  if (error instanceof transport.AgentTransportError) {
+    return error.message;
+  }
+  return error instanceof Error ? error.message : "请求失败，请重试";
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+export class AgentController {
+  private snapshot: AgentSnapshot = {
+    agents: [],
+    agentsLoading: false,
+    agentsError: null,
+    sessions: [],
+    sessionsLoading: false,
+    sessionsError: null,
+    selectedId: null,
+    composing: false,
+    creating: false,
+    createError: null,
+    draftSession: { agentId: null, model: null, effort: null },
+    view: null,
+  };
+  private listeners = new Set<() => void>();
+  private requests = new Map<RequestKind, AbortController>();
+  private agentsRequest: AbortController | null = null;
+  private sessionsRequest: AbortController | null = null;
+  private createRequest: AbortController | null = null;
+  private generation = 0;
+  private running = false;
+
+  private transcript: TranscriptState = emptyTranscript();
+  /** Buffer for the events between `replay_start` and `replay_end`; committed on `replay_end`. */
+  private replay: TranscriptState | null = null;
+  private replayCount = 0;
+  /** Counter for the pseudo turn ids of local prompt echoes, so two sends never merge. */
+  private localTurns = 0;
+
+  private stream: transport.AgentStream | null = null;
+  private streamToken: { active: boolean } | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private streamOpens = 0;
+
+  /**
+   * Config options seen for each agent, so the new-session form can offer the real model and
+   * effort choices. They only exist once a session of that agent has been created; before that
+   * the form falls back to the agent's own defaults.
+   */
+  private knownOptions = new Map<AgentId, AcpConfigOption[]>();
+
+  constructor(private options: AgentControllerOptions) {}
+
+  getSnapshot = () => this.snapshot;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  configure = (options: AgentControllerOptions) => {
+    this.options = options;
+  };
+
+  private publish(patch: Partial<AgentSnapshot>) {
+    this.snapshot = { ...this.snapshot, ...patch };
+    this.listeners.forEach((listener) => {
+      listener();
+    });
+  }
+
+  private patchView(sessionId: string, patch: Partial<AgentSessionView>) {
+    const view = this.snapshot.view;
+    if (!view || view.sessionId !== sessionId) {
+      return;
+    }
+    this.publish({ view: { ...view, ...patch } });
+  }
+
+  /** Invalidates the current selection: bumps the generation, aborts requests, closes the stream. */
+  private cancelSelection() {
+    this.generation += 1;
+    this.requests.forEach((request) => {
+      request.abort();
+    });
+    this.requests.clear();
+    this.closeStream();
+    this.replay = null;
+    this.replayCount = 0;
+    this.transcript = emptyTranscript();
+  }
+
+  private begin(kind: RequestKind) {
+    this.requests.get(kind)?.abort();
+    const request = new AbortController();
+    this.requests.set(kind, request);
+    const generation = this.generation;
+    return {
+      request,
+      current: () =>
+        this.running &&
+        !request.signal.aborted &&
+        generation === this.generation &&
+        this.requests.get(kind) === request,
+    };
+  }
+
+  start = () => {
+    if (this.running) {
+      return;
+    }
+    this.running = true;
+    void this.refreshAgents(false);
+    void this.refreshSessions();
+    // Reopening the panel resubscribes; the replay rebuilds whatever the transcript held.
+    const selected = this.snapshot.selectedId;
+    if (selected) {
+      this.reconnectAttempt = 0;
+      this.streamOpens = 0;
+      this.openStream(selected);
+      void this.refreshDetail(selected);
+    }
+  };
+
+  stop = () => {
+    this.running = false;
+    this.cancelSelection();
+    this.agentsRequest?.abort();
+    this.sessionsRequest?.abort();
+    this.createRequest?.abort();
+  };
+
+  // --- Agents and session index -----------------------------------------------------------
+
+  refreshAgents = async (force: boolean) => {
+    this.agentsRequest?.abort();
+    const request = new AbortController();
+    this.agentsRequest = request;
+    this.publish({ agentsLoading: true, agentsError: null });
+    try {
+      const agents = await transport.fetchAgents(force, { signal: request.signal });
+      if (!this.running || this.agentsRequest !== request) {
+        return;
+      }
+      const preferred = agents.find((agent) => agent.available) ?? agents[0] ?? null;
+      this.publish({
+        agents,
+        agentsLoading: false,
+        agentsError: null,
+        draftSession: this.snapshot.draftSession.agentId
+          ? this.snapshot.draftSession
+          : { agentId: preferred?.id ?? null, model: null, effort: null },
+      });
+    } catch (error: unknown) {
+      if (isAbort(error) || !this.running || this.agentsRequest !== request) {
+        return;
+      }
+      this.publish({ agentsLoading: false, agentsError: describe(error) });
+    }
+  };
+
+  refreshSessions = async () => {
+    this.sessionsRequest?.abort();
+    const request = new AbortController();
+    this.sessionsRequest = request;
+    this.publish({ sessionsLoading: true, sessionsError: null });
+    try {
+      const sessions = await transport.fetchSessions({ signal: request.signal });
+      if (!this.running || this.sessionsRequest !== request) {
+        return;
+      }
+      this.publish({ sessions, sessionsLoading: false, sessionsError: null });
+      // A session the server dropped (never prompted, or closed elsewhere) must not stay selected.
+      const selected = this.snapshot.selectedId;
+      if (selected && !sessions.some((session) => session.id === selected)) {
+        this.detach();
+      }
+    } catch (error: unknown) {
+      if (isAbort(error) || !this.running || this.sessionsRequest !== request) {
+        return;
+      }
+      this.publish({ sessionsLoading: false, sessionsError: describe(error) });
+    }
+  };
+
+  // --- Selection --------------------------------------------------------------------------
+
+  /** Drops the current selection without selecting another session. */
+  private detach() {
+    this.cancelSelection();
+    this.publish({ selectedId: null, view: null });
+  }
+
+  selectSession = (sessionId: string) => {
+    if (this.snapshot.selectedId === sessionId && this.snapshot.view) {
+      this.publish({ composing: false });
+      return;
+    }
+    this.cancelSelection();
+    this.reconnectAttempt = 0;
+    this.streamOpens = 0;
+    const record = this.snapshot.sessions.find((session) => session.id === sessionId) ?? null;
+    this.publish({ selectedId: sessionId, composing: false, view: emptyView(sessionId, record) });
+    void this.refreshDetail(sessionId);
+    this.openStream(sessionId);
+  };
+
+  openComposer = () => {
+    this.publish({ composing: true, createError: null });
+    if (this.snapshot.agents.length === 0 && !this.snapshot.agentsLoading) {
+      void this.refreshAgents(false);
+    }
+  };
+
+  closeComposer = () => {
+    this.publish({ composing: false, createError: null });
+  };
+
+  updateDraftSession = (patch: Partial<AgentDraftSession>) => {
+    const next = { ...this.snapshot.draftSession, ...patch };
+    // A different agent invalidates model and effort, which are per-agent value spaces.
+    if (patch.agentId !== undefined && patch.agentId !== this.snapshot.draftSession.agentId) {
+      next.model = null;
+      next.effort = null;
+    }
+    this.publish({ draftSession: next });
+  };
+
+  /** Model and effort options known for an agent, or null before its first session existed. */
+  optionsForAgent = (agentId: AgentId | null): AcpConfigOption[] | null =>
+    agentId ? (this.knownOptions.get(agentId) ?? null) : null;
+
+  createSession = async () => {
+    const draft = this.snapshot.draftSession;
+    if (this.snapshot.creating || !draft.agentId) {
+      return;
+    }
+    this.createRequest?.abort();
+    const request = new AbortController();
+    this.createRequest = request;
+    this.publish({ creating: true, createError: null });
+    try {
+      const created = await transport.createSession(
+        {
+          agentId: draft.agentId,
+          model: draft.model ?? undefined,
+          effort: draft.effort ?? undefined,
+          conversationKey: this.options.conversationKey ?? undefined,
+        },
+        { signal: request.signal }
+      );
+      if (!this.running || this.createRequest !== request) {
+        return;
+      }
+      this.rememberOptions(created.session.agentId, created.configOptions);
+      this.publish({
+        creating: false,
+        createError: null,
+        sessions: [created.session, ...this.snapshot.sessions.filter((s) => s.id !== created.session.id)],
+      });
+      this.selectSession(created.session.id);
+      this.patchView(created.session.id, { record: created.session, configOptions: created.configOptions });
+    } catch (error: unknown) {
+      if (isAbort(error) || !this.running || this.createRequest !== request) {
+        return;
+      }
+      this.publish({ creating: false, createError: describe(error) });
+    }
+  };
+
+  deleteSession = async (sessionId: string) => {
+    const { request } = this.begin("delete");
+    try {
+      await transport.deleteSession(sessionId, { signal: request.signal });
+    } catch (error: unknown) {
+      if (!isAbort(error)) {
+        this.publish({ sessionsError: describe(error) });
+      }
+    }
+    if (!this.running) {
+      return;
+    }
+    if (this.snapshot.selectedId === sessionId) {
+      this.detach();
+    }
+    this.publish({ sessions: this.snapshot.sessions.filter((session) => session.id !== sessionId) });
+    void this.refreshSessions();
+  };
+
+  private rememberOptions(agentId: AgentId, options: AcpConfigOption[] | null) {
+    if (options && options.length > 0) {
+      this.knownOptions.set(agentId, options);
+    }
+  }
+
+  private refreshDetail = async (sessionId: string) => {
+    const { request, current } = this.begin("detail");
+    try {
+      const detail = await transport.fetchSessionDetail(sessionId, { signal: request.signal });
+      if (!current() || this.snapshot.selectedId !== sessionId) {
+        return;
+      }
+      this.rememberOptions(detail.session.agentId, detail.configOptions);
+      this.patchView(sessionId, {
+        record: detail.session,
+        configOptions: detail.configOptions,
+      });
+      this.publish({
+        sessions: this.snapshot.sessions.map((session) =>
+          session.id === sessionId ? detail.session : session
+        ),
+      });
+    } catch (error: unknown) {
+      if (isAbort(error) || !current()) {
+        return;
+      }
+      const status = error instanceof transport.AgentTransportError ? error.status : 0;
+      if (status === 404) {
+        this.patchView(sessionId, {
+          phase: "unavailable",
+          error: "会话已不存在",
+          errorCode: "SESSION_NOT_FOUND",
+        });
+        void this.refreshSessions();
+      }
+    }
+  };
+
+  // --- Event stream -----------------------------------------------------------------------
+
+  private closeStream() {
+    if (this.streamToken) {
+      this.streamToken.active = false;
+      this.streamToken = null;
+    }
+    this.stream?.close();
+    this.stream = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private openStream(sessionId: string) {
+    this.closeStream();
+    if (!this.running) {
+      return;
+    }
+    if (this.streamOpens >= MAX_STREAM_OPENS) {
+      this.patchView(sessionId, {
+        phase: "disconnected",
+        error: "事件流反复断开，已停止自动重连",
+        errorCode: "STREAM_UNSTABLE",
+      });
+      return;
+    }
+    this.streamOpens += 1;
+    // A replay interrupted by the previous stream must not be committed by the next one.
+    this.replay = null;
+    this.replayCount = 0;
+    const generation = this.generation;
+    const token = { active: true };
+    this.streamToken = token;
+    const guard = () =>
+      this.running &&
+      token.active &&
+      generation === this.generation &&
+      this.streamToken === token &&
+      this.snapshot.selectedId === sessionId;
+
+    this.patchView(sessionId, { phase: this.replay ? "replaying" : "connecting" });
+    this.stream = transport.openSessionStream(sessionId, {
+      onOpen: () => {
+        if (!guard()) {
+          return;
+        }
+        this.reconnectAttempt = 0;
+      },
+      onEvent: (event) => {
+        // A late event from a stream the user already left must never reach the view.
+        if (!guard() || event.sessionId !== sessionId) {
+          return;
+        }
+        this.applyEvent(sessionId, event);
+      },
+      onError: (reconnecting) => {
+        if (!guard()) {
+          return;
+        }
+        if (reconnecting) {
+          this.patchView(sessionId, { phase: "reconnecting" });
+          return;
+        }
+        this.scheduleReconnect(sessionId);
+      },
+    });
+  }
+
+  private scheduleReconnect(sessionId: string) {
+    this.closeStream();
+    if (this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+      this.patchView(sessionId, {
+        phase: "disconnected",
+        error: "事件流已断开，点击重连恢复",
+        errorCode: "STREAM_CLOSED",
+      });
+      return;
+    }
+    const delay = Math.min(1000 * 2 ** this.reconnectAttempt, MAX_RECONNECT_DELAY_MS);
+    this.reconnectAttempt += 1;
+    this.patchView(sessionId, { phase: "reconnecting" });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.running && this.snapshot.selectedId === sessionId) {
+        this.openStream(sessionId);
+      }
+    }, delay);
+  }
+
+  /** Manual recovery from `recycled`, `disconnected` and the circuit breaker. */
+  reconnect = () => {
+    const sessionId = this.snapshot.selectedId;
+    if (!sessionId) {
+      return;
+    }
+    this.reconnectAttempt = 0;
+    this.streamOpens = 0;
+    this.patchView(sessionId, { error: null, errorCode: null });
+    this.openStream(sessionId);
+    void this.refreshDetail(sessionId);
+  };
+
+  private applyEvent(sessionId: string, event: AgentSessionEvent) {
+    switch (event.type) {
+      case "ping":
+        return;
+      case "replay_start":
+        this.replay = emptyTranscript();
+        this.replayCount = 0;
+        this.patchView(sessionId, { replaying: true, replayProgress: 0, phase: "replaying" });
+        return;
+      case "replay_end":
+        this.commitReplay(sessionId);
+        this.patchView(sessionId, { phase: "live" });
+        void this.refreshDetail(sessionId);
+        return;
+      case "session_error":
+        this.applyToTranscript(sessionId, event);
+        this.handleSessionError(sessionId, event.code, event.message);
+        return;
+      default:
+        this.applyToTranscript(sessionId, event);
+    }
+  }
+
+  private applyToTranscript(sessionId: string, event: AgentSessionEvent) {
+    if (this.replay) {
+      this.replay = reduceTranscript(this.replay, event);
+      this.replayCount += 1;
+      // Publishing every replayed event would re-render the panel once per token.
+      if (this.replayCount % REPLAY_PROGRESS_STEP === 0) {
+        this.patchView(sessionId, { replayProgress: this.replayCount });
+      }
+      return;
+    }
+    this.transcript = reduceTranscript(this.transcript, event);
+    this.patchView(sessionId, { entries: this.transcript.entries, busy: this.transcript.busy });
+    if (this.changesRecord(event)) {
+      void this.refreshDetail(sessionId);
+    }
+  }
+
+  /**
+   * Events after which the indexed record or the config options the server holds are newer
+   * than the copy the panel is showing: the title is derived on the first prompt and can be
+   * replaced by the agent, and config changes cascade (a new model can narrow the efforts).
+   */
+  private changesRecord(event: AgentSessionEvent): boolean {
+    if (event.type === "turn_end") {
+      return true;
+    }
+    if (event.type !== "update") {
+      return false;
+    }
+    return (
+      event.update.sessionUpdate === "config_option_update" ||
+      event.update.sessionUpdate === "current_mode_update" ||
+      event.update.sessionUpdate === "session_info_update"
+    );
+  }
+
+  private commitReplay(sessionId: string) {
+    if (!this.replay) {
+      return;
+    }
+    this.transcript = this.replay;
+    this.replay = null;
+    this.patchView(sessionId, {
+      entries: this.transcript.entries,
+      busy: this.transcript.busy,
+      replaying: false,
+      replayProgress: this.replayCount,
+    });
+  }
+
+  /**
+   * `PROCESS_IDLE` must close the stream by hand: the server recycled the adapter after ten
+   * idle minutes, and the browser's automatic reconnect would spawn it again at once.
+   */
+  private handleSessionError(sessionId: string, code: string, message: string) {
+    if (code === "PROCESS_IDLE") {
+      this.commitReplay(sessionId);
+      this.closeStream();
+      this.patchView(sessionId, { phase: "recycled", busy: false, error: null, errorCode: code });
+      void this.refreshSessions();
+      return;
+    }
+    if (code === "PROCESS_EXITED") {
+      this.commitReplay(sessionId);
+      this.closeStream();
+      this.patchView(sessionId, { phase: "disconnected", busy: false, error: message, errorCode: code });
+      return;
+    }
+    if (FATAL_SESSION_ERROR_CODES.has(code)) {
+      this.commitReplay(sessionId);
+      this.closeStream();
+      this.patchView(sessionId, { phase: "unavailable", busy: false, error: message, errorCode: code });
+      void this.refreshSessions();
+      return;
+    }
+    // `PROMPT_FAILED` and `PERMISSION_UNAVAILABLE` are turn-level; the session stays usable.
+    if (!this.replay) {
+      this.patchView(sessionId, { busy: this.transcript.busy });
+    }
+  }
+
+  // --- Composing --------------------------------------------------------------------------
+
+  updateDraft = (draft: string) => {
+    const sessionId = this.snapshot.selectedId;
+    if (sessionId) {
+      this.patchView(sessionId, { draft });
+    }
+  };
+
+  send = async () => {
+    const view = this.snapshot.view;
+    const sessionId = this.snapshot.selectedId;
+    if (!view || !sessionId || view.sending || view.busy || view.phase === "unavailable") {
+      return;
+    }
+    const text = view.draft.trim();
+    if (text.length === 0) {
+      return;
+    }
+    // A recycled or dropped process respawns on the prompt; resubscribe first so the whole
+    // turn is observed, replay included.
+    if (!this.stream || this.stream.closed) {
+      this.reconnectAttempt = 0;
+      this.streamOpens = 0;
+      this.openStream(sessionId);
+    }
+    const { request, current } = this.begin("prompt");
+    // Echo the prompt before the round trip so the panel shows it in the order it was sent.
+    this.localTurns += 1;
+    this.transcript = appendLocalPrompt(this.transcript, `local-${String(this.localTurns)}`, text);
+    const echoId = this.transcript.entries[this.transcript.entries.length - 1].id;
+    this.patchView(sessionId, {
+      sending: true,
+      sendError: null,
+      draft: "",
+      entries: this.transcript.entries,
+    });
+    try {
+      await transport.sendPrompt(
+        sessionId,
+        { text, conversationKey: this.options.conversationKey ?? undefined },
+        { signal: request.signal }
+      );
+      if (!current()) {
+        return;
+      }
+      this.patchView(sessionId, { sending: false });
+    } catch (error: unknown) {
+      if (isAbort(error) || !current()) {
+        return;
+      }
+      // A refused prompt never happened: drop the echo and give the text back.
+      this.transcript = dropEntry(this.transcript, echoId);
+      this.patchView(sessionId, {
+        sending: false,
+        sendError: describe(error),
+        draft: text,
+        entries: this.transcript.entries,
+      });
+    }
+  };
+
+  cancel = async () => {
+    const sessionId = this.snapshot.selectedId;
+    const view = this.snapshot.view;
+    if (!sessionId || !view || (!view.busy && !view.sending)) {
+      return;
+    }
+    const { request, current } = this.begin("cancel");
+    try {
+      await transport.cancelTurn(sessionId, { signal: request.signal });
+    } catch (error: unknown) {
+      if (isAbort(error) || !current()) {
+        return;
+      }
+      this.patchView(sessionId, { sendError: describe(error) });
+    }
+  };
+
+  setConfig = async (configId: string, value: string | boolean) => {
+    const sessionId = this.snapshot.selectedId;
+    if (!sessionId) {
+      return;
+    }
+    const { request, current } = this.begin("config");
+    this.patchView(sessionId, { configPending: configId, configError: null });
+    try {
+      const configOptions = await transport.setSessionConfig(
+        sessionId,
+        { configId, value },
+        { signal: request.signal }
+      );
+      if (!current()) {
+        return;
+      }
+      const record = this.snapshot.view?.record;
+      if (record) {
+        this.rememberOptions(record.agentId, configOptions);
+      }
+      this.patchView(sessionId, { configOptions, configPending: null });
+      void this.refreshDetail(sessionId);
+    } catch (error: unknown) {
+      if (isAbort(error) || !current()) {
+        return;
+      }
+      this.patchView(sessionId, { configPending: null, configError: describe(error) });
+    }
+  };
+}

@@ -9,6 +9,16 @@ import { MessagePane } from "@/components/im/MessagePane";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { FeasibilityModal } from "@/components/im/FeasibilityModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
+import { AgentPanel } from "@/components/agent/AgentPanel";
+import type { ConversationKey } from "@/types/api";
+
+/** The IM controller carries the key as a plain string; the agent API wants the union. */
+function toConversationKey(value: string | null): ConversationKey | null {
+  if (!value) {
+    return null;
+  }
+  return value.startsWith("group:") || value.startsWith("dm:") ? (value as ConversationKey) : null;
+}
 
 export default function Home() {
   const [filter, setFilter] = useState<IMFilterType>("all");
@@ -17,6 +27,7 @@ export default function Home() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [feasibilityOpen, setFeasibilityOpen] = useState<boolean>(false);
+  const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(false);
 
   const addToast = useCallback((toastData: Omit<ToastItem, "id">) => {
     const generatedId =
@@ -70,6 +81,7 @@ export default function Home() {
   }, [settings.doNotDisturb, addToast]);
 
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
+  const agentConversationKey = toConversationKey(selectedKey);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F5] text-stone-800 font-sans selection:bg-orange-200 selection:text-orange-900">
@@ -111,6 +123,13 @@ export default function Home() {
         onMarkRead={markCurrentConversationAsRead}
         onRetryMessages={retryActiveConversationMessages}
         isLive={Boolean(accountId) && !activeState.error && !contactsError}
+      />
+
+      <AgentPanel
+        open={agentPanelOpen}
+        onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
+        conversationKey={agentConversationKey}
+        conversationName={selectedContact?.user.name ?? null}
       />
 
       <SettingsModal

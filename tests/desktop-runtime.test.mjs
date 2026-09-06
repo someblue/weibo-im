@@ -1,8 +1,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import os from "node:os";
@@ -10,6 +10,7 @@ import { chromium, webkit, expect } from "@playwright/test";
 
 const port = 43184;
 const origin = `http://127.0.0.1:${port}`;
+const adapterPackages = ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"];
 let child;
 let directory;
 let manifest;
@@ -24,6 +25,27 @@ function launcherEnvironment(overrides = {}) {
     WEIBO_SESSION_FILE: path.join(directory, "missing-session.json"),
     ...overrides,
   };
+}
+
+// Runs the relocated payload's own Node from outside the payload with a bare PATH, so nothing
+// from the developer's toolchain or the repository can satisfy a lookup.
+function runBundledNode(args, environment = {}) {
+  return spawnSync(path.join(directory, "node"), args, {
+    cwd: os.tmpdir(),
+    encoding: "utf8",
+    env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin", ...environment },
+  });
+}
+
+function symlinksUnder(root) {
+  const links = [];
+  for (const entry of readdirSync(root)) {
+    const filename = path.join(root, entry);
+    const stats = lstatSync(filename);
+    if (stats.isSymbolicLink()) links.push(filename);
+    else if (stats.isDirectory()) links.push(...symlinksUnder(filename));
+  }
+  return links;
 }
 
 // Sends a request with an explicit Host header; fetch() refuses to override Host, so use node:http directly.
@@ -122,6 +144,72 @@ test("read reaches parameter validation regardless of Origin: no CSRF origin che
       assert.equal(body.error.code, "INVALID_PARAMS");
     }
   } finally { rmSync(session); }
+});
+
+test("payload ships the CLI bundle and its shim, runnable by the bundled Node (ADR-0003 D6, D10)", () => {
+  const cli = path.join(directory, "cli");
+  for (const name of ["cli.cjs", "weibo-im"]) {
+    assert.ok(manifest.files[`cli/${name}`], `${name} is listed in the manifest`);
+    assert.equal(statSync(path.join(cli, name)).mode & 0o111, 0o111, `${name} is executable`);
+  }
+  assert.equal(readFileSync(path.join(cli, "weibo-im"), "utf8"), '#!/bin/sh\nexec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"\n');
+  const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
+  assert.equal(bundle.status, 0, bundle.stderr);
+  assert.match(bundle.stdout, /^weibo-im - read-only access to the local Weibo IM desktop app/);
+  // The shim hard-codes ../node relative to itself; running it proves the lookup survives relocation.
+  const shim = spawnSync(path.join(cli, "weibo-im"), ["--help"], {
+    cwd: os.tmpdir(), encoding: "utf8", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
+  });
+  assert.equal(shim.status, 0, shim.stderr);
+  assert.equal(shim.stdout, bundle.stdout);
+});
+
+test("payload ships both ACP adapters as a plain node_modules tree the bundled Node resolves (ADR-0003 D7, D10)", () => {
+  const root = path.join(directory, "adapters");
+  for (const name of adapterPackages) {
+    const installed = JSON.parse(readFileSync(path.join(root, "node_modules", name, "package.json"), "utf8")).version;
+    assert.equal(manifest.adapters[name], installed, `${name} version recorded in the manifest`);
+    assert.ok(manifest.files[`adapters/node_modules/${name}/dist/index.js`], `${name} entry is listed in the manifest`);
+  }
+  for (const name of [`@openai/codex-${process.platform}-${process.arch}`, `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`]) {
+    assert.ok(existsSync(path.join(root, "node_modules", name, "package.json")), `${name} platform package shipped`);
+  }
+  // Resolution runs from outside the payload with only the adapter root as a hint, the way the ACP service will look them up.
+  const probe = runBundledNode(
+    ["-p", `JSON.stringify(${JSON.stringify(adapterPackages)}.map(name => require.resolve(name + "/dist/index.js", { paths: [process.env.WEIBO_IM_ADAPTER_ROOT] })))`],
+    { WEIBO_IM_ADAPTER_ROOT: root },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
+  const realRoot = realpathSync(root);
+  for (const resolved of JSON.parse(probe.stdout)) assert.ok(resolved.startsWith(`${realRoot}/node_modules/`), resolved);
+  // npm leaves only relative .bin links behind; every one of them must stay inside the relocated payload.
+  const payloadRoot = realpathSync(directory);
+  for (const link of symlinksUnder(root)) assert.ok(realpathSync(link).startsWith(`${payloadRoot}/`), `symlink escapes payload: ${link}`);
+});
+
+test("launcher points the server at the payload's CLI directory and adapter root, ignoring inherited values", () => {
+  // Intercept the server require so the launcher's environment can be read without starting a second server.
+  const probe = path.join(directory, "launcher-probe.cjs");
+  writeFileSync(probe, `const Module = require("node:module");
+const original = Module.prototype.require;
+Module.prototype.require = function (id) {
+  if (id.endsWith("server.js")) {
+    process.stdout.write(JSON.stringify({ cli: process.env.WEIBO_IM_CLI_DIR, adapters: process.env.WEIBO_IM_ADAPTER_ROOT }));
+    process.exit(0);
+  }
+  return original.apply(this, arguments);
+};
+`);
+  try {
+    const result = spawnSync(path.join(directory, "node"), ["--require", probe, path.join(directory, "launcher.cjs")], {
+      cwd: directory, encoding: "utf8",
+      env: launcherEnvironment({ WEIBO_IM_CLI_DIR: "/elsewhere/cli", WEIBO_IM_ADAPTER_ROOT: "/elsewhere/adapters" }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    // Node resolves the main module through realpath, so __dirname-derived values are canonical paths.
+    const payloadRoot = realpathSync(directory);
+    assert.deepEqual(JSON.parse(result.stdout), { cli: path.join(payloadRoot, "cli"), adapters: path.join(payloadRoot, "adapters") });
+  } finally { rmSync(probe); }
 });
 
 test("server exits when its owning process no longer exists", async () => {

@@ -12,6 +12,12 @@ process.env.HOSTNAME = "127.0.0.1";
 process.env.PORT = process.env.PORT || "43183";
 // The Rust runtime injects the application data directory; a bare launcher run treats its cwd as that directory.
 process.env.WEIBO_IM_DATA_DIR = process.env.WEIBO_IM_DATA_DIR || process.cwd();
+// Agent tooling travels inside the payload (ADR-0003 D7, D10): the ACP service resolves the
+// adapters below WEIBO_IM_ADAPTER_ROOT and puts WEIBO_IM_CLI_DIR first on agent PATHs. The
+// launcher owns the payload layout, so both always point into its own directory, whatever the
+// inherited environment says.
+process.env.WEIBO_IM_CLI_DIR = path.join(__dirname, "cli");
+process.env.WEIBO_IM_ADAPTER_ROOT = path.join(__dirname, "adapters");
 process.env.WEIBO_BUILD_ID = manifest.buildId;
 process.env.WEIBO_BUILD_REVISION = manifest.revision;
 setInterval(() => {

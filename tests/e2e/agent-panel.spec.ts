@@ -120,6 +120,8 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await openPanel(page);
     await createSession(page);
     await send(page, "[title:回放验收] 第一轮提问");
+    // The question is on screen as the user's own bubble from the moment it is sent.
+    await expect(page.getByTestId("agent-entry-user")).toContainText("第一轮提问");
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
     await expect(page.getByTestId("agent-session-list")).toContainText("回放验收", { timeout: 15000 });
 
@@ -135,7 +137,10 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
       timeout: AGENT_TIMEOUT,
     });
-    await expect(transcript(page)).toContainText("第一轮提问");
+    // The adapter is still alive, so the replay is its in-memory event log, which holds the
+    // answer but no `user_message_chunk`: assert the agent's own bubble rather than the text
+    // anywhere in the panel, which the reply would satisfy on its own.
+    await expect(page.getByTestId("agent-entry-text").first()).toContainText("第一轮提问");
 
     await testInfo.attach("agent-panel-replayed-session", {
       body: await page.screenshot(),
@@ -169,25 +174,50 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
       timeout: AGENT_TIMEOUT,
     });
-    await expect(page.getByTestId("agent-entry-user")).toContainText("第一轮已落盘");
+    // The replay rebuilt the transcript instead of appending to it: the first prompt comes
+    // back through `session/load` exactly once, not twice next to the local echo.
+    await expect(page.getByTestId("agent-entry-user").filter({ hasText: "第一轮已落盘" })).toHaveCount(1);
     await expect(transcript(page)).toContainText("echo:");
-    // The replay rebuilt the transcript instead of appending to it.
-    await expect(page.getByTestId("agent-entry-user")).toHaveCount(1);
+    // The prompt that killed the adapter is still on screen: it died before writing that turn
+    // to its own history, so the panel is the only place that message still exists.
+    await expect(page.getByTestId("agent-entry-user").filter({ hasText: "[crash]" })).toHaveCount(1);
   });
 
-  test("AGT-06: switching sessions never leaks the previous transcript", async ({ page }) => {
+  test("AGT-06: switching sessions never leaks a transcript and never loses one", async ({
+    page,
+  }, testInfo: TestInfo) => {
     await openPanel(page);
     await createSession(page);
     await send(page, "会话甲的提问");
-    await expect(transcript(page)).toContainText("会话甲的提问", { timeout: 15000 });
+    await expect(page.getByTestId("agent-entry-user")).toContainText("会话甲的提问");
+    await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
 
     await page.getByTestId("agent-new-session").click();
     await createSession(page);
     // The second session starts empty even though the first one is still alive.
     await expect(transcript(page)).not.toContainText("会话甲的提问");
     await send(page, "会话乙的提问");
-    await expect(transcript(page)).toContainText("会话乙的提问", { timeout: 15000 });
+    await expect(page.getByTestId("agent-entry-user")).toContainText("会话乙的提问");
+    await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
     await expect(transcript(page)).not.toContainText("会话甲的提问");
+
+    // Back to the first session: its adapter is still alive, so the replay is the event log,
+    // which carries the answer but not the question. The panel has to bring its own copy of
+    // what the user asked, or the agent is left answering something nobody can see.
+    const first = page.getByTestId("agent-session-list").getByText("会话甲的提问");
+    await expect(first).toBeVisible({ timeout: 15000 });
+    await first.click();
+    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+      timeout: AGENT_TIMEOUT,
+    });
+    await expect(page.getByTestId("agent-entry-user")).toHaveCount(1);
+    await expect(page.getByTestId("agent-entry-user")).toContainText("会话甲的提问");
+    await expect(transcript(page)).not.toContainText("会话乙的提问");
+
+    await testInfo.attach("agent-panel-reselected-session", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
   });
 
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {

@@ -111,7 +111,10 @@ function SessionHeader({
     "effort",
     "reasoning_effort",
   ]);
-  const recoverable = view.phase === "disconnected" || view.phase === "recycled";
+  // `reconnecting` is included on purpose: a stream that keeps failing to come back would
+  // otherwise leave reselecting the session as the only way out of the panel.
+  const recoverable =
+    view.phase === "disconnected" || view.phase === "recycled" || view.phase === "reconnecting";
 
   return (
     <div className="flex-shrink-0 border-b border-[#E5DFD5] bg-white px-3 py-1.5">

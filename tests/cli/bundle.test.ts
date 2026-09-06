@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -61,10 +62,41 @@ describe("packaged CLI bundle", () => {
 
   it("bundles into a single file with a 0755 shim next to it", () => {
     expect(fs.existsSync(bundlePath)).toBe(true);
-    expect(fs.readFileSync(shimPath, "utf8")).toBe(
-      '#!/bin/sh\nexec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"\n'
-    );
+    expect(fs.readFileSync(shimPath, "utf8").startsWith("#!/bin/sh\n")).toBe(true);
     expect(fs.statSync(shimPath).mode & 0o777).toBe(0o755);
+  });
+
+  /**
+   * The shim has to serve two layouts: the desktop payload, where Node sits one level
+   * above it, and a developer checkout, where it must fall back to the caller's PATH.
+   * Both branches are exercised here rather than pinned as source text.
+   */
+  it("prefers a sibling Node but falls back to the one on PATH", async () => {
+    const layout = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-cli-shim-"));
+    try {
+      const binDirectory = path.join(layout, "cli");
+      fs.mkdirSync(binDirectory);
+      fs.copyFileSync(bundlePath, path.join(binDirectory, "cli.cjs"));
+      fs.copyFileSync(shimPath, path.join(binDirectory, "weibo-im"));
+      fs.chmodSync(path.join(binDirectory, "weibo-im"), 0o755);
+      const shim = path.join(binDirectory, "weibo-im");
+
+      const withoutSibling = await execFileAsync(shim, ["--help"], {
+        env: { ...process.env, PATH: path.dirname(process.execPath) + ":/usr/bin:/bin" },
+      });
+      expect(withoutSibling.stdout).toContain("weibo-im");
+
+      // A sibling that fails loudly proves the shim picked it over the PATH one.
+      const sibling = path.join(layout, "node");
+      fs.writeFileSync(sibling, "#!/bin/sh\necho bundled-node-was-used\n");
+      fs.chmodSync(sibling, 0o755);
+      const withSibling = await execFileAsync(shim, ["--help"], {
+        env: { ...process.env, PATH: path.dirname(process.execPath) + ":/usr/bin:/bin" },
+      });
+      expect(withSibling.stdout.trim()).toBe("bundled-node-was-used");
+    } finally {
+      fs.rmSync(layout, { recursive: true, force: true });
+    }
   });
 
   it("requires nothing outside the Node built-ins", () => {

@@ -1,0 +1,87 @@
+import { InvalidParamsError } from "@/server/weibo/errors";
+import { parseConversationKeyParam } from "@/server/weibo/validation";
+import type {
+  CreateAgentSessionRequest,
+  PromptRequest,
+  SetSessionConfigRequest,
+} from "@/types/agent";
+import { isAgentId } from "./adapters";
+
+const MAX_PROMPT_LENGTH = 200_000;
+const MAX_OPTION_VALUE_LENGTH = 200;
+const SESSION_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+
+export async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    throw new InvalidParamsError("Request body must be JSON");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new InvalidParamsError("Request body must be a JSON object");
+  }
+  return body as Record<string, unknown>;
+}
+
+export function parseSessionId(value: string): string {
+  if (!SESSION_ID_PATTERN.test(value)) {
+    throw new InvalidParamsError("Session id is malformed");
+  }
+  return value;
+}
+
+function optionalShortString(value: unknown, fieldName: string): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new InvalidParamsError(`${fieldName} must be a string`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_OPTION_VALUE_LENGTH) {
+    throw new InvalidParamsError(
+      `${fieldName} must be between 1 and ${MAX_OPTION_VALUE_LENGTH} characters`
+    );
+  }
+  return trimmed;
+}
+
+export function parseCreateSessionBody(body: Record<string, unknown>): CreateAgentSessionRequest {
+  if (!isAgentId(body.agentId)) {
+    throw new InvalidParamsError("agentId must be one of: claude, codex");
+  }
+  const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
+  return {
+    agentId: body.agentId,
+    model: optionalShortString(body.model, "model"),
+    effort: optionalShortString(body.effort, "effort"),
+    conversationKey: conversationKey ?? undefined,
+  };
+}
+
+export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
+  if (typeof body.text !== "string" || body.text.trim().length === 0) {
+    throw new InvalidParamsError("text is required");
+  }
+  if (body.text.length > MAX_PROMPT_LENGTH) {
+    throw new InvalidParamsError(`text must be at most ${MAX_PROMPT_LENGTH} characters`);
+  }
+  const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
+  return { text: body.text, conversationKey: conversationKey ?? undefined };
+}
+
+export function parseSetConfigBody(body: Record<string, unknown>): SetSessionConfigRequest {
+  const configId = optionalShortString(body.configId, "configId");
+  if (configId === undefined) {
+    throw new InvalidParamsError("configId is required");
+  }
+  if (typeof body.value === "boolean") {
+    return { configId, value: body.value };
+  }
+  const value = optionalShortString(body.value, "value");
+  if (value === undefined) {
+    throw new InvalidParamsError("value must be a string or a boolean");
+  }
+  return { configId, value };
+}

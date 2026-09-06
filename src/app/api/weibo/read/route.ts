@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/server/weibo/session";
-import { desktopOrigin } from "@/server/desktop/origin";
 import { markConversationRead } from "@/server/weibo/service";
 import {
   parseStringId,
@@ -19,10 +18,6 @@ export async function POST(request: NextRequest) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
-  }
-  const origin = request.headers.get("origin");
-  if (origin && origin !== (desktopOrigin() ?? request.nextUrl.origin)) {
-    return NextResponse.json({ ok: false, error: { code: "FORBIDDEN_ORIGIN", message: "Cross-origin read requests are not permitted" } }, { status: 403 });
   }
   const contentType = request.headers.get("content-type");
   if (contentType && !contentType.toLowerCase().startsWith("application/json")) {

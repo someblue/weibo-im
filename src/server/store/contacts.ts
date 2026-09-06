@@ -7,6 +7,8 @@ export interface ContactSnapshotRow {
   unreadCount: number;
   lastMessageId: string | null;
   lastMessageOrd: bigint | null;
+  /** Index this row had in the upstream snapshot; the mirror replays that order verbatim. */
+  position: number;
 }
 
 export interface StoredContactRow {
@@ -17,7 +19,7 @@ export interface StoredContactRow {
 
 /**
  * Mirrors the latest successful snapshot: rows missing from it are deleted, so a conversation the
- * account no longer has cannot linger in the list (ADR-0003 "存储").
+ * account no longer has cannot linger in the list (ADR-0003 §storage).
  */
 export function replaceContactsSnapshot(
   accountId: string,
@@ -41,14 +43,15 @@ export function replaceContactsSnapshot(
     const upsert = database.prepare(
       `insert into contacts (
          account_id, conversation_key, raw_json, unread_count,
-         last_message_id, last_message_ord, updated_at
-       ) values (?, ?, ?, ?, ?, ?, ?)
+         last_message_id, last_message_ord, updated_at, position
+       ) values (?, ?, ?, ?, ?, ?, ?, ?)
        on conflict (account_id, conversation_key) do update set
          raw_json = excluded.raw_json,
          unread_count = excluded.unread_count,
          last_message_id = excluded.last_message_id,
          last_message_ord = excluded.last_message_ord,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at,
+         position = excluded.position`
     );
     for (const row of rows) {
       upsert.run(
@@ -58,21 +61,19 @@ export function replaceContactsSnapshot(
         row.unreadCount,
         row.lastMessageId,
         row.lastMessageOrd,
-        nowSeconds
+        nowSeconds,
+        row.position
       );
     }
   });
 }
 
-/**
- * The frozen schema has no column for the upstream ordering, so the mirror is replayed newest
- * conversation first by `last_message_ord`; rows without one sort last.
- */
+/** Replays the mirror in upstream snapshot order, so pinned conversations keep their place. */
 export function listStoredContacts(accountId: string): StoredContactRow[] {
   const statement = getDatabase().prepare(
     `select conversation_key, raw_json, unread_count from contacts
      where account_id = ?
-     order by last_message_ord desc, conversation_key asc`
+     order by position asc, conversation_key asc`
   );
   const records = statement.all(accountId) as unknown as {
     conversation_key: string;

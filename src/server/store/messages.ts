@@ -173,6 +173,21 @@ export function countMessagesInWindow(
   return asNumber(row.total);
 }
 
+/** Whether the store has ever seen this identity; gates using a caller cursor as a range bound. */
+export function hasMessage(
+  accountId: string,
+  conversationKey: string,
+  messageId: string
+): boolean {
+  const row = getDatabase()
+    .prepare(
+      `select 1 as present from messages
+       where account_id = ? and conversation_key = ? and message_id = ? limit 1`
+    )
+    .get(accountId, conversationKey, messageId) as { present: number } | undefined;
+  return row !== undefined;
+}
+
 export function countMessages(accountId: string, conversationKey: string): number {
   const statement = getDatabase().prepare(
     "select count(*) as total from messages where account_id = ? and conversation_key = ?"
@@ -187,7 +202,7 @@ function escapeLikePattern(query: string): string {
 
 /**
  * Local substring search over `preserved_text` only, so a recalled message still matches on the
- * body captured before the recall (ADR-0003 "撤回合并").
+ * body captured before the recall (ADR-0003 §recall-merge).
  */
 export function searchPreservedText(
   accountId: string,

@@ -6,7 +6,7 @@ import { storeGlobals } from "./globals";
 const MEMORY_DATABASE = ":memory:";
 
 /**
- * Ordered schema migrations (ADR-0003 "存储"). Append only: the index of a statement is its
+ * Ordered schema migrations (ADR-0003 §storage). Append only: the index of a statement is its
  * version, and `schema_version` records how many of them have been applied.
  */
 const MIGRATIONS: string[] = [
@@ -60,6 +60,11 @@ const MIGRATIONS: string[] = [
     created_at        integer not null,
     updated_at        integer not null
   );
+  `,
+  // Contacts have no natural sort key, and reordering them is a visible regression against the
+  // S-33 list. Keep the index each row had in the upstream snapshot so the mirror replays it.
+  `
+  alter table contacts add column position integer not null default 0;
   `,
 ];
 
@@ -137,16 +142,22 @@ export function getDatabase(): DatabaseSync {
 
 export function runInTransaction<Result>(work: () => Result): Result {
   const database = getDatabase();
-  // SQLite rejects nested BEGIN, so an inner helper joins the transaction its caller opened.
-  if (database.isTransaction) {
+  const globals = storeGlobals();
+  // SQLite rejects a nested BEGIN, so an inner helper joins the transaction its caller opened.
+  // The depth is tracked here rather than through `DatabaseSync.isTransaction`, which only exists
+  // from Node 22.20 while `engines.node` allows 22.5.
+  if (globals.transactionDepth > 0) {
     return work();
   }
   database.exec("begin");
+  globals.transactionDepth += 1;
   try {
     const result = work();
+    globals.transactionDepth -= 1;
     database.exec("commit");
     return result;
   } catch (transactionError: unknown) {
+    globals.transactionDepth -= 1;
     database.exec("rollback");
     throw transactionError;
   }
@@ -155,7 +166,8 @@ export function runInTransaction<Result>(work: () => Result): Result {
 /**
  * Drops the connection and every piece of process state derived from it. Tests run with
  * `WEIBO_IM_DB=:memory:`, so this rebuilds an empty schema and clears the TTL, single-flight
- * and backfill bookkeeping that would otherwise leak between cases in the same worker.
+ * and backfill bookkeeping that would otherwise leak between cases in the same worker. On a file
+ * database it closes and reopens the same file, which leaves the stored rows in place.
  */
 export function resetStoreForTests(): void {
   const globals = storeGlobals();
@@ -164,9 +176,11 @@ export function resetStoreForTests(): void {
   }
   globals.db = null;
   globals.dbPath = null;
+  globals.transactionDepth = 0;
   globals.lastFetchMs.clear();
   globals.inflight.clear();
   globals.backfills.clear();
+  globals.backfillQueue = Promise.resolve();
   getDatabase();
 }
 

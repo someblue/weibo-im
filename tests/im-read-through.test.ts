@@ -5,6 +5,7 @@ import {
   searchMessages,
   settleBackfillsForTests,
 } from "@/server/im/read-through";
+import type { ReadMessagesResult } from "@/server/im/read-through";
 import { resolveAccountId } from "@/server/im/account";
 import {
   countMessages,
@@ -34,9 +35,9 @@ interface RawUpstreamMessage {
   recall_status?: number;
 }
 
-function makeHistory(total: number): RawUpstreamMessage[] {
+function makeHistory(total: number, firstOrdinal = 1): RawUpstreamMessage[] {
   return Array.from({ length: total }, (unusedValue, index) => {
-    const ordinal = index + 1;
+    const ordinal = firstOrdinal + index;
     return {
       id: String(1000 + ordinal),
       mid: String(1000 + ordinal),
@@ -47,9 +48,23 @@ function makeHistory(total: number): RawUpstreamMessage[] {
   });
 }
 
+/**
+ * Freezes `Date.now` without faking `setTimeout`: the backfill waits between pages, so a fully
+ * faked timer set would deadlock `settleBackfillsForTests`.
+ */
+function useFrozenClock(): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+}
+
+function advanceClock(milliseconds: number): void {
+  vi.setSystemTime(Date.now() + milliseconds);
+}
+
 interface UpstreamHarness {
   calls: URL[];
   messageCalls: () => URL[];
+  /** Calls for the head of the conversation, as opposed to an older page or a backfill page. */
+  latestPageCalls: () => URL[];
 }
 
 function installUpstream(
@@ -77,9 +92,14 @@ function installUpstream(
       return Response.json({ messages: page });
     })
   );
+  const messageCalls = () => calls.filter((url) => !url.pathname.includes("contacts.json"));
   return {
     calls,
-    messageCalls: () => calls.filter((url) => !url.pathname.includes("contacts.json")),
+    messageCalls,
+    latestPageCalls: () =>
+      messageCalls().filter(
+        (url) => (url.searchParams.get("max_mid") ?? url.searchParams.get("max_id") ?? "0") === "0"
+      ),
   };
 }
 
@@ -148,18 +168,45 @@ describe("latest page read-through", () => {
     expect(upstream.messageCalls()).toHaveLength(1);
   });
 
-  it("shares one upstream call between concurrent readers of the same page", async () => {
-    const upstream = installUpstream(makeHistory(3));
+  it("shares one upstream call and one backfill between concurrent readers of the same page", async () => {
+    // The page must be full so the readers reach the backfill path at all: a short page sets
+    // reachedStart and hides the duplicate scheduling this guards against.
+    const upstream = installUpstream(makeHistory(60));
 
     const [first, second, third] = await Promise.all([
-      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 }),
-      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 }),
-      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 }),
+      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 }),
+      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 }),
+      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 }),
     ]);
 
-    expect(upstream.messageCalls()).toHaveLength(1);
     expect(ids(first.messages)).toEqual(ids(second.messages));
     expect(ids(second.messages)).toEqual(ids(third.messages));
+
+    await settleBackfillsForTests();
+
+    const latestPageCalls = upstream
+      .messageCalls()
+      .filter((url) => (url.searchParams.get("max_mid") ?? "0") === "0");
+    expect(latestPageCalls).toHaveLength(1);
+    // One shared latest page plus a single five page walk, not one walk per reader.
+    expect(upstream.messageCalls()).toHaveLength(6);
+  });
+
+  it("does not let an older page refresh the latest page TTL", async () => {
+    const upstream = installUpstream(makeHistory(20));
+
+    const older = await readMessages(SESSION, { id: "101", isGroup: true, before: "1010", count: 5 });
+    await settleBackfillsForTests();
+    // The upstream page repeats the cursor record, so a page of five yields four rows below it.
+    expect(ids(older.messages)).toEqual(["1006", "1007", "1008", "1009"]);
+    // `fetchedAt` means "last successful latest page fetch"; an older page says nothing about the head.
+    expect(older.upstream.fetchedAt).toBeNull();
+    expect(upstream.latestPageCalls()).toHaveLength(0);
+
+    const latest = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
+    expect(upstream.latestPageCalls()).toHaveLength(1);
+    expect(ids(latest.messages)).toEqual(["1016", "1017", "1018", "1019", "1020"]);
+    expect(typeof latest.upstream.fetchedAt).toBe("number");
   });
 
   it("filters system notices at read time but still pages from the raw window", async () => {
@@ -218,6 +265,120 @@ describe("older page coverage", () => {
     expect(ids(result.messages)).toEqual(["1001"]);
     expect(result.hasMore).toBe(false);
     expect(upstream.messageCalls()).toHaveLength(0);
+  });
+
+  it("never lets an unknown cursor become a covered upper bound", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(10);
+      const upstream = installUpstream(history);
+
+      await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
+      await settleBackfillsForTests();
+      expect(listRanges(SESSION.accountId, KEY)).toEqual([
+        { minOrd: BigInt(1001), maxOrd: BigInt(1010), reachedStart: true },
+      ]);
+
+      // A cursor the store has never seen must not pin the interval to it.
+      await readMessages(SESSION, {
+        id: "101",
+        isGroup: true,
+        before: "9000000000000000000",
+        count: 5,
+      });
+      const ranges = listRanges(SESSION.accountId, KEY);
+      expect(ranges.every((range) => range.maxOrd <= BigInt(1010))).toBe(true);
+
+      // Upstream then moves 50 messages ahead, leaving a real hole at 1011..1050.
+      history.push(...makeHistory(50, 11));
+      advanceClock(5000);
+      const latest = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
+      expect(ids(latest.messages)).toEqual(["1056", "1057", "1058", "1059", "1060"]);
+      await settleBackfillsForTests();
+
+      // Two disjoint intervals: the hole the capped walk left behind is recorded as a hole.
+      const afterBackfill = listRanges(SESSION.accountId, KEY);
+      expect(afterBackfill).toHaveLength(2);
+      expect(afterBackfill[0]).toEqual({
+        minOrd: BigInt(1001),
+        maxOrd: BigInt(1010),
+        reachedStart: true,
+      });
+      expect(afterBackfill[1]).toEqual({
+        minOrd: BigInt(1036),
+        maxOrd: BigInt(1060),
+        reachedStart: false,
+      });
+
+      // Paging to the bottom of the upper interval reaches upstream instead of jumping the hole.
+      const callsBeforeGap = upstream.messageCalls().length;
+      const gap = await readMessages(SESSION, { id: "101", isGroup: true, before: "1036", count: 5 });
+      expect(upstream.messageCalls().length).toBeGreaterThan(callsBeforeGap);
+      // Clamped at the interval boundary: 1010 sits below the remaining hole and must not be
+      // served next to 1032 as if the two were adjacent.
+      expect(ids(gap.messages)).toEqual(["1032", "1033", "1034", "1035"]);
+      expect(gap.nextCursor).toBe("1032");
+      expect(gap.hasMore).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pages across a hole without skipping messages", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(10);
+      const upstream = installUpstream(history);
+
+      // Build two disjoint intervals with a real hole at 1011..1035 between them.
+      await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
+      await settleBackfillsForTests();
+      history.push(...makeHistory(50, 11));
+      advanceClock(5000);
+      await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
+      await settleBackfillsForTests();
+      expect(listRanges(SESSION.accountId, KEY)).toHaveLength(2);
+
+      // The `weibo-im messages --all` loop: follow nextCursor until hasMore goes false.
+      const callsAtLoopStart = upstream.messageCalls().length;
+      const collected: string[] = [];
+      let cursor: string | null = null;
+      let hasMore = true;
+      let pages = 0;
+      while (hasMore && pages < 40) {
+        const page: ReadMessagesResult = await readMessages(SESSION, {
+          id: "101",
+          isGroup: true,
+          before: cursor,
+          count: 5,
+        });
+        await settleBackfillsForTests();
+        collected.unshift(...ids(page.messages));
+        hasMore = page.hasMore;
+        cursor = page.nextCursor;
+        pages += 1;
+        if (cursor === null) {
+          break;
+        }
+      }
+
+      expect(hasMore).toBe(false);
+      // Every message, in order, with nothing skipped across the former hole.
+      expect(collected).toEqual(makeHistory(60).map((message) => message.id));
+      expect(new Set(collected).size).toBe(collected.length);
+
+      // The loop really went upstream for the missing segment rather than paging over it.
+      const holeRequests = upstream
+        .messageCalls()
+        .slice(callsAtLoopStart)
+        .filter((url) => {
+          const maxMid = url.searchParams.get("max_mid");
+          return maxMid !== null && BigInt(maxMid) > BigInt(1010) && BigInt(maxMid) <= BigInt(1036);
+        });
+      expect(holeRequests.length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects a cursor beyond the 64-bit ordering range", async () => {
@@ -305,7 +466,7 @@ describe("upstream failure branches", () => {
 
 describe("recall handling across reads", () => {
   it("restores the captured body under the recall tombstone", async () => {
-    vi.useFakeTimers();
+    useFrozenClock();
     try {
       const original = makeHistory(1);
       const upstream = installUpstream(original);
@@ -313,7 +474,7 @@ describe("recall handling across reads", () => {
       expect(upstream.messageCalls()).toHaveLength(1);
 
       // Past the 2 second TTL the same identity comes back as a recall.
-      vi.advanceTimersByTime(5000);
+      advanceClock(5000);
       installUpstream([{ ...original[0], content: "对方撤回了一条消息", recall_status: 1 }]);
 
       const result = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
@@ -336,14 +497,15 @@ describe("contacts read-through", () => {
   });
 
   it("mirrors the latest snapshot and drops conversations it no longer contains", async () => {
-    vi.useFakeTimers();
+    useFrozenClock();
     try {
       const upstream = installUpstream([], {
         contacts: [contactRecord("101", 2, 3), contactRecord("303", 1, 1)],
       });
 
       const first = await readContacts(SESSION);
-      expect(first.contacts.map((contact) => String(contact.user.id))).toEqual(["303", "101"]);
+      // Snapshot order, not message recency: 101 came first upstream even though 303 is newer.
+      expect(first.contacts.map((contact) => String(contact.user.id))).toEqual(["101", "303"]);
       expect(first.upstream.status).toBe("ok");
       expect(upstream.calls).toHaveLength(1);
 
@@ -351,7 +513,7 @@ describe("contacts read-through", () => {
       await readContacts(SESSION);
       expect(upstream.calls).toHaveLength(1);
 
-      vi.advanceTimersByTime(4000);
+      advanceClock(4000);
       installUpstream([], { contacts: [contactRecord("101", 2, 9)] });
 
       const second = await readContacts(SESSION);
@@ -363,12 +525,12 @@ describe("contacts read-through", () => {
   });
 
   it("keeps serving the mirror and flags the upstream when the refresh fails", async () => {
-    vi.useFakeTimers();
+    useFrozenClock();
     try {
       installUpstream([], { contacts: [contactRecord("101", 2, 3)] });
       await readContacts(SESSION);
 
-      vi.advanceTimersByTime(4000);
+      advanceClock(4000);
       installUpstream([], { status: 503 });
 
       const result = await readContacts(SESSION);

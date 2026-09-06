@@ -4,7 +4,7 @@ import { asBigInt, asNumber, maxOrd, minOrd } from "./ord";
 /**
  * A closed interval of `message_ord` the store is known to hold completely. Coverage is decided
  * per interval instead of per message so a gap in history can never be served as continuous
- * (ADR-0003 "替代方案与代价").
+ * (ADR-0003 D4 and its rejected alternatives).
  */
 export interface MessageRange {
   minOrd: bigint;

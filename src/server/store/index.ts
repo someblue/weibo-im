@@ -20,6 +20,7 @@ export {
   countMessages,
   countMessagesBelow,
   countMessagesInWindow,
+  hasMessage,
   searchPreservedText,
   selectMessageWindow,
   upsertMessages,

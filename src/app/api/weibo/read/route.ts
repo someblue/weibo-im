@@ -7,11 +7,8 @@ import {
   parseBooleanParam,
   buildConversationKey,
 } from "@/server/weibo/validation";
-import {
-  SessionMissingError,
-  InvalidParamsError,
-  toErrorResponse,
-} from "@/server/weibo/errors";
+import { SessionMissingError, InvalidParamsError } from "@/server/weibo/errors";
+import { toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 

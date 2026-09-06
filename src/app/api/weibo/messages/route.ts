@@ -1,14 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
+import type { MessagesResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
-import { getMessages } from "@/server/weibo/service";
+import { readMessages } from "@/server/im/read-through";
 import {
   parseStringId,
   parseBooleanParam,
   parseMaxMid,
   parsePaginationCount,
-  buildConversationKey,
 } from "@/server/weibo/validation";
-import { SessionMissingError, toErrorResponse } from "@/server/weibo/errors";
+import { SessionMissingError } from "@/server/weibo/errors";
+import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
@@ -26,27 +27,23 @@ export async function GET(request: NextRequest) {
     const maxMid = parseMaxMid(searchParams.get("maxMid"));
     const count = parsePaginationCount(searchParams.get("count"), 20, 100);
 
-    const result = await getMessages(
-      session.cookie,
-      {
-        id: targetId,
-        isGroup,
-        maxMid,
-        count,
-      },
-      session.ownUserId
-    );
+    const result = await readMessages(session, {
+      id: targetId,
+      isGroup,
+      before: maxMid === "0" ? null : maxMid,
+      count,
+    });
 
-    const conversationKey = buildConversationKey(targetId, isGroup);
-
-    return NextResponse.json({
-      source: "live",
+    const body: MessagesResponse = {
+      ok: true,
       accountId: session.accountId,
-      conversationKey,
+      conversationKey: result.conversationKey,
       messages: result.messages,
       hasMore: result.hasMore,
       nextCursor: result.nextCursor,
-    }, { headers: { "Cache-Control": "private, no-store" } });
+      upstream: result.upstream,
+    };
+    return jsonResponse(body);
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

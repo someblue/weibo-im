@@ -6,6 +6,10 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts"],
     exclude: ["tests/e2e/**", "node_modules/**"],
+    // Every test worker gets its own throwaway SQLite database (ADR-0003 D3).
+    env: {
+      WEIBO_IM_DB: ":memory:",
+    },
   },
   resolve: {
     alias: [

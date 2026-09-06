@@ -206,6 +206,74 @@ describe("weibo-im messages", () => {
     ]);
   });
 
+  it("escalates to the worst upstream status across --all pages, whatever the page order", async () => {
+    const timedOut = {
+      status: "unreachable" as const,
+      fetchedAt: 1_757_000_000,
+      error: { code: "UPSTREAM_TIMEOUT", message: "slow" },
+    };
+    const sessionGone = {
+      status: "unreachable" as const,
+      fetchedAt: null,
+      error: { code: "SESSION_EXPIRED", message: "expired" },
+    };
+
+    for (const upstreamByPage of [
+      [timedOut, sessionGone],
+      [sessionGone, timedOut],
+    ]) {
+      const currentServer = await startMockServer({
+        "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+          json: makeMessagesResponse([makeMessage({ id: String(30 - callIndex * 10) })], {
+            hasMore: callIndex === 0,
+            nextCursor: callIndex === 0 ? "30" : null,
+            upstream: upstreamByPage[callIndex],
+          }),
+        }),
+      });
+      const captured = createTestContext();
+
+      const exitCode = await runCli(
+        ["messages", "group:123", "--server", currentServer.url, "--all"],
+        captured.context
+      );
+
+      // A first page that only timed out must not mask a later page losing the session.
+      expect(exitCode).toBe(EXIT_SESSION_EXPIRED);
+      expect(JSON.parse(captured.stdout()).upstream.error.code).toBe("SESSION_EXPIRED");
+      expect(captured.stderr()).toContain("session has expired");
+      await currentServer.close();
+    }
+  });
+
+  it("keeps a non session failure when no page lost the session", async () => {
+    server = await startMockServer({
+      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+        json: makeMessagesResponse([makeMessage({ id: String(30 - callIndex * 10) })], {
+          hasMore: callIndex === 0,
+          nextCursor: callIndex === 0 ? "30" : null,
+          upstream:
+            callIndex === 0
+              ? { status: "ok", fetchedAt: 1_757_000_000 }
+              : {
+                  status: "unreachable",
+                  fetchedAt: null,
+                  error: { code: "UPSTREAM_TIMEOUT", message: "slow" },
+                },
+        }),
+      }),
+    });
+    const captured = createTestContext();
+
+    const exitCode = await runCli(
+      ["messages", "group:123", "--server", server.url, "--all"],
+      captured.context
+    );
+
+    expect(exitCode).toBe(EXIT_SUCCESS);
+    expect(JSON.parse(captured.stdout()).upstream.error.code).toBe("UPSTREAM_TIMEOUT");
+  });
+
   it("rejects a malformed conversation key with exit code 2", async () => {
     const captured = createTestContext();
     const exitCode = await runCli(["messages", "channel:1"], captured.context);

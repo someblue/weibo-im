@@ -134,11 +134,13 @@ function toApiError(status: number, payload: unknown): RequestFailedError | Sess
 
   if (status === 401) {
     return new SessionExpiredError(
-      "The Weibo session is not usable (" + code + "): " + message + ". Ask the user to refresh it."
+      "The Weibo session is not usable (" + code + "): " + message + ". Ask the user to refresh it.",
+      code
     );
   }
   return new RequestFailedError(
-    "Request failed with HTTP " + String(status) + " (" + code + "): " + message
+    "Request failed with HTTP " + String(status) + " (" + code + "): " + message,
+    code
   );
 }
 

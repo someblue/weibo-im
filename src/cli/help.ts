@@ -85,7 +85,8 @@ ${EXIT_STATUS}
 
 export const CONTACTS_USAGE = "Usage: weibo-im contacts [--filter all|unread|group|dm] [--search <text>]";
 
-export const CONTACTS_HELP = `List conversations, most recently active first, as the app orders them.
+export const CONTACTS_HELP = `List conversations in the order the app serves them, which follows Weibo. The CLI
+filters and searches but never re-sorts, so do not rely on a particular ordering.
 
 ${CONTACTS_USAGE}
 
@@ -165,9 +166,9 @@ The proxy is the only path that can authenticate against Weibo media.
 ${IMAGE_USAGE}
 
 Arguments:
-  <fid|https-url>         either the fid of an attachment, as reported in the "fids" of a
-                          message, or the full imageUrl printed by messages, search
-                          and watch
+  <fid|https-url>         either the "imageUrl" that messages, search and watch print for
+                          a message that carries a picture, or the bare attachment fid
+                          embedded in such a URL
 
 Options:
   --out <file>            destination path; required

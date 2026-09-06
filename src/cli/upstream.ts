@@ -36,6 +36,29 @@ export function isSessionExpired(upstream: UpstreamStatus): boolean {
 }
 
 /**
+ * Ranks an upstream block by how much it should influence the exit code. An expired
+ * session outranks every other failure because it is the only one with its own exit code.
+ */
+export function upstreamSeverity(upstream: UpstreamStatus): number {
+  if (upstream.status !== "unreachable") {
+    return 0;
+  }
+  return isSessionExpired(upstream) ? 2 : 1;
+}
+
+/**
+ * Picks the worse of two upstream blocks. A multi-page read must report the most severe
+ * status any page saw, not the first one: otherwise page 1 timing out would mask page 2
+ * reporting SESSION_EXPIRED and the command would exit 0 instead of 4.
+ */
+export function mergeWorstUpstream(
+  current: UpstreamStatus,
+  candidate: UpstreamStatus
+): UpstreamStatus {
+  return upstreamSeverity(candidate) > upstreamSeverity(current) ? candidate : current;
+}
+
+/**
  * ADR-0003: an unreachable upstream still serves locally stored history. That is a warning
  * and exit code 0, unless the reason is an expired session, which is exit code 4.
  */

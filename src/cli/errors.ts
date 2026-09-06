@@ -12,12 +12,20 @@ export class CliError extends Error {
   readonly exitCode: number;
   /** Usage block printed after the message; only argument errors carry one. */
   readonly usage: string | null;
+  /** Error code from the service response, so a command can report it structurally. */
+  readonly code: string | null;
 
-  constructor(message: string, exitCode: number, usage: string | null = null) {
+  constructor(
+    message: string,
+    exitCode: number,
+    usage: string | null = null,
+    code: string | null = null
+  ) {
     super(message);
     this.name = "CliError";
     this.exitCode = exitCode;
     this.usage = usage;
+    this.code = code;
   }
 }
 
@@ -39,16 +47,16 @@ export class ServiceUnavailableError extends CliError {
 
 /** HTTP 401, or an upstream error code of SESSION_EXPIRED. */
 export class SessionExpiredError extends CliError {
-  constructor(message: string) {
-    super(message, EXIT_SESSION_EXPIRED);
+  constructor(message: string, code: string = "SESSION_EXPIRED") {
+    super(message, EXIT_SESSION_EXPIRED, null, code);
     this.name = "SessionExpiredError";
   }
 }
 
 /** The service answered, but not with the data that was asked for. */
 export class RequestFailedError extends CliError {
-  constructor(message: string) {
-    super(message, EXIT_REQUEST_FAILED);
+  constructor(message: string, code: string | null = null) {
+    super(message, EXIT_REQUEST_FAILED, null, code);
     this.name = "RequestFailedError";
   }
 }

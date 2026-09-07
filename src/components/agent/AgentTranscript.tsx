@@ -14,6 +14,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { stripInjectedContext, type TranscriptEntry } from "@/client/agent/transcript";
+import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { Message, MessageAvatar, MessageContent } from "@/components/ui/message";
@@ -109,9 +110,9 @@ function ThinkingEntry({ entry }: { entry: TranscriptEntry }) {
             </span>
           </button>
           {expanded && (
-            <p className="px-3 pb-2 text-[11px] leading-relaxed break-words whitespace-pre-wrap text-stone-600">
-              {entry.text}
-            </p>
+            <div className="px-3 pb-2 break-words text-stone-600">
+              <AgentMarkdown content={entry.text} variant="thinking" />
+            </div>
           )}
         </BubbleContent>
       </Bubble>
@@ -139,12 +140,16 @@ function EntryBody({ entry }: { entry: TranscriptEntry }) {
     case "agent":
       return (
         <AgentRow avatar>
-          <Bubble variant="outline" className="max-w-full">
+          <Bubble variant="outline" className="w-full max-w-full">
             <BubbleContent
               data-testid="agent-entry-text"
-              className="rounded-bl-sm border-[#E5DFD5] px-2.5 py-1.5 text-[12px] leading-relaxed break-words whitespace-pre-wrap text-stone-800"
+              // `w-full` rather than the default `w-fit`: a bubble sized to its content would be
+              // pushed to `max-w-full` by the first long code line anyway, and then snap back
+              // narrow on the next chunk. A fixed track keeps the stream from jittering, and it
+              // is what lets the code block scroll horizontally instead of widening the panel.
+              className="w-full rounded-bl-sm border-[#E5DFD5] px-2.5 py-1.5 text-[12px] leading-relaxed break-words text-stone-800"
             >
-              {entry.text}
+              <AgentMarkdown content={entry.text} />
             </BubbleContent>
           </Bubble>
         </AgentRow>

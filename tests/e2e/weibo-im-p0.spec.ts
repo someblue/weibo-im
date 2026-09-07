@@ -775,6 +775,38 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("AUTH-01: a missing or expired session offers a login, not a retry", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page);
+    // Registered after the defaults so it wins: Playwright matches the most recent route first.
+    let code = "SESSION_MISSING";
+    await page.route("**/api/weibo/contacts*", async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: false, error: { code, message: "Weibo session cookie is not configured" } }),
+      });
+    });
+
+    await page.goto("/");
+
+    const prompt = page.getByTestId("session-prompt");
+    await expect(prompt).toBeVisible();
+    await expect(prompt).toContainText("尚未登录微博");
+    // The upstream's English sentence is not what a reader should be asked to act on.
+    await expect(prompt).not.toContainText("cookie");
+    await expect(page.getByTestId("session-login")).toContainText("登录微博");
+
+    // An expired session is the same exit but a different sentence.
+    code = "SESSION_EXPIRED";
+    await page.getByTestId("session-login").click();
+    await expect(prompt).toContainText("登录已过期", { timeout: 15000 });
+    await expect(page.getByTestId("session-login")).toBeVisible();
+
+    const screenshotPath = testInfo.outputPath("auth-01-login-prompt.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
   test("SEARCH-01: a hit is counted, highlighted in the stream and jumped to on click", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page, {
       messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },

@@ -27,6 +27,12 @@ export interface ImSnapshot {
   contacts: WeiboContact[];
   contactsLoading: boolean;
   contactsError: string | null;
+  /**
+   * The failure code behind `contactsError`, so the UI can tell "never logged in"
+   * (`SESSION_MISSING`) from "the session stopped working" (`SESSION_EXPIRED`). Those need
+   * different words and, on the desktop, the same button.
+   */
+  contactsErrorCode: string | null;
   selectedKey: string | null;
   conversations: Record<string, ConversationViewState>;
   /** Whether the server could reach Weibo for the most recent read; null before the first one. */
@@ -57,7 +63,7 @@ const EXTEND_PAGE_BUDGET_FACTOR = 3;
 
 export class ImController {
   private snapshot: ImSnapshot = {
-    accountId: "", contacts: [], contactsLoading: true, contactsError: null,
+    accountId: "", contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
     selectedKey: null, conversations: {}, upstream: null,
   };
   private listeners = new Set<() => void>();
@@ -129,21 +135,21 @@ export class ImController {
     this.contactsTimer = null;
   };
 
-  private resetAccount(message: string) {
+  private resetAccount(message: string, code: string | null = null) {
     this.cancelSelection();
     this.contactVersions.clear();
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
     this.notified.clear();
     this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
-      contactsLoading: false, contactsError: message, upstream: null });
+      contactsLoading: false, contactsError: message, contactsErrorCode: code, upstream: null });
   }
 
   private handleFailure(error: unknown): string {
     const message = error instanceof Error ? error.message : "请求失败，请重试";
     if (error instanceof transport.ImTransportError &&
         (error.status === 401 || error.code === "ACCOUNT_MISMATCH")) {
-      this.resetAccount(message);
+      this.resetAccount(message, error.code);
     }
     return message;
   }
@@ -155,7 +161,7 @@ export class ImController {
     this.contactsRequest = request;
     const capturedVersions = new Map(this.contactVersions);
     const wasEmpty = !this.snapshot.accountId;
-    if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null });
+    if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null, contactsErrorCode: null });
     try {
       const result = await transport.fetchContacts({ signal: request.signal });
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
@@ -177,7 +183,7 @@ export class ImController {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
       this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
-        contactsError: null, upstream: result.upstream });
+        contactsError: null, contactsErrorCode: null, upstream: result.upstream });
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
         else { this.cancelSelection(); this.publish({ selectedKey: null }); }
@@ -192,7 +198,8 @@ export class ImController {
     } catch (error) {
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
       const message = this.handleFailure(error);
-      this.publish({ contactsLoading: false, contactsError: message });
+      const code = error instanceof transport.ImTransportError ? error.code : null;
+      this.publish({ contactsLoading: false, contactsError: message, contactsErrorCode: code });
     } finally {
       if (this.running && this.contactsRequest === request) {
         this.contactsTimer = setTimeout(() => { void this.refreshContacts(); }, 12000);

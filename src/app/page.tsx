@@ -4,6 +4,7 @@ import React, { useState, useCallback } from "react";
 import { IMFilterType, IMSettings } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
+import { startWeiboLogin } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { SettingsModal } from "@/components/im/SettingsModal";
@@ -71,6 +72,7 @@ export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [feasibilityOpen, setFeasibilityOpen] = useState<boolean>(false);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(false);
+  const [loginPending, setLoginPending] = useState<boolean>(false);
   // Restored on expand only. The panel mounts fresh every time it opens, so this is the width it
   // starts at; keeping it out of the resize callback is what stops a `defaultSize` that changes
   // mid-drag from fighting the pointer.
@@ -106,6 +108,7 @@ export default function Home() {
     contacts,
     contactsLoading,
     contactsError,
+    contactsErrorCode,
     selectedKey,
     selectedContact,
     activeState,
@@ -135,6 +138,29 @@ export default function Home() {
       doNotDisturb: nextDndState,
     }));
   }, [settings.doNotDisturb, addToast]);
+
+  const handleLogin = useCallback(() => {
+    setLoginPending(true);
+    void startWeiboLogin()
+      .then((outcome) => {
+        if (outcome.status === "ok") {
+          // The server re-reads the session file per request, so refreshing the list is the whole
+          // of "apply the new login" — there is nothing to restart and nothing to hand over.
+          retryContacts();
+          return;
+        }
+        if (outcome.status === "unsupported") {
+          addToast({ title: "登录微博", body: "请在桌面版应用中登录，浏览器无法读取微博登录态。" });
+          return;
+        }
+        if (outcome.status === "failed") {
+          addToast({ title: "登录未完成", body: outcome.message });
+        }
+      })
+      .finally(() => {
+        setLoginPending(false);
+      });
+  }, [addToast, retryContacts]);
 
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
@@ -168,6 +194,9 @@ export default function Home() {
         accountId={accountId}
         contactsLoading={contactsLoading}
         contactsError={contactsError}
+        contactsErrorCode={contactsErrorCode}
+        onLogin={handleLogin}
+        loginPending={loginPending}
         upstreamOffline={upstream?.status === "unreachable"}
         onRetryContacts={retryContacts}
       />

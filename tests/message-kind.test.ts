@@ -113,6 +113,44 @@ describe("buildMessageBody", () => {
     expect(segments[1]).toMatchObject({ url: expect.stringContaining("fid_stream_4444") });
   });
 
+  it("renders a non-image attachment as a file, not as a broken image", () => {
+    // The exact shape of the message the user reported as "分享图片没能成功展示": upstream serves
+    // its fid as `application/x-rar-compressed`, so an <img> could never have worked (S-45).
+    const segments = buildMessageBody({
+      content: "文件消息",
+      media_type: 5,
+      fids: [5340224943031920],
+    });
+    expect(segments).toHaveLength(2);
+    expect(segments[0]).toEqual({ kind: "text", text: "文件消息" });
+    expect(segments[1].kind).toBe("file");
+    expect(segments[1]).toMatchObject({ label: "文件消息" });
+    expect(segments.some((segment) => segment.kind === "image")).toBe(false);
+  });
+
+  it("still renders a real picture attachment as an image", () => {
+    const segments = buildMessageBody({
+      content: "分享图片",
+      media_type: 1,
+      fids: ["fid_picture_1"],
+    });
+    expect(segments).toHaveLength(1);
+    expect(segments[0].kind).toBe("image");
+  });
+
+  it("treats any explicitly non-image attachment kind as a file", () => {
+    // Not just 5: whatever upstream adds next must not come back as a broken <img> either.
+    for (const mediaType of [2, 5, 9]) {
+      const segments = buildMessageBody({ content: "", media_type: mediaType, fids: ["fid_x"] });
+      expect(segments.map((segment) => segment.kind)).toEqual(["file"]);
+    }
+  });
+
+  it("keeps a fid with no declared kind as an image, which is what stored history holds", () => {
+    const segments = buildMessageBody({ content: "", fids: ["fid_legacy"] });
+    expect(segments.map((segment) => segment.kind)).toEqual(["image"]);
+  });
+
   it("prefers an explicit imageUrl over the fid expansion", () => {
     const segments = buildMessageBody({
       content: "",

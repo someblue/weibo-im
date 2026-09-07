@@ -7,6 +7,7 @@ import {
   Bell,
   BellOff,
   CloudOff,
+  LogIn,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -53,6 +54,10 @@ interface ConversationListProps {
   accountName?: string;
   contactsLoading?: boolean;
   contactsError?: string | null;
+  /** `SESSION_MISSING` / `SESSION_EXPIRED` turn the error banner into a login prompt. */
+  contactsErrorCode?: string | null;
+  onLogin?: () => void;
+  loginPending?: boolean;
   /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
   upstreamOffline?: boolean;
   onRetryContacts?: () => void;
@@ -122,6 +127,11 @@ const listBannerVariants = cva("m-3 flex items-center gap-1.5 rounded-lg border 
     tone: "warning",
   },
 });
+
+/** Session states the reader resolves by logging in, not by retrying. */
+function isSessionFailure(code: string | null): boolean {
+  return code === "SESSION_MISSING" || code === "SESSION_EXPIRED";
+}
 
 function ListBanner({
   className,
@@ -237,6 +247,9 @@ export function ConversationList({
   accountName = "",
   contactsLoading = false,
   contactsError = null,
+  contactsErrorCode = null,
+  onLogin,
+  loginPending = false,
   upstreamOffline = false,
   onRetryContacts,
 }: ConversationListProps) {
@@ -374,25 +387,51 @@ export function ConversationList({
         </ListBanner>
       )}
 
-      {contactsError && (
-        <ListBanner role="alert" tone="error">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <AlertCircle className="size-4 shrink-0" />
-            <span className="truncate">{contactsError}</span>
-          </span>
-          {onRetryContacts && (
+      {contactsError &&
+        (isSessionFailure(contactsErrorCode) ? (
+          /*
+           * A missing or expired session is not an error the reader can retry their way out of —
+           * it is a state with exactly one exit. So the banner becomes that exit, and says which
+           * of the two states it is, rather than surfacing the upstream's English sentence.
+           */
+          <ListBanner role="alert" tone="warning" data-testid="session-prompt">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <LogIn className="size-4 shrink-0" />
+              <span className="truncate">
+                {contactsErrorCode === "SESSION_EXPIRED" ? "登录已过期" : "尚未登录微博"}
+              </span>
+            </span>
             <Button
               type="button"
               size="xs"
-              onClick={onRetryContacts}
-              className="shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/80"
+              disabled={loginPending}
+              onClick={onLogin}
+              data-testid="session-login"
+              className="shrink-0"
             >
-              <RefreshCw />
-              重试
+              {loginPending ? <Spinner /> : <LogIn />}
+              {loginPending ? "登录中" : "登录微博"}
             </Button>
-          )}
-        </ListBanner>
-      )}
+          </ListBanner>
+        ) : (
+          <ListBanner role="alert" tone="error">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <AlertCircle className="size-4 shrink-0" />
+              <span className="truncate">{contactsError}</span>
+            </span>
+            {onRetryContacts && (
+              <Button
+                type="button"
+                size="xs"
+                onClick={onRetryContacts}
+                className="shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/80"
+              >
+                <RefreshCw />
+                重试
+              </Button>
+            )}
+          </ListBanner>
+        ))}
 
       <div className="flex-1 divide-y divide-border overflow-y-auto">
         {contactsLoading && contacts.length === 0 ? (

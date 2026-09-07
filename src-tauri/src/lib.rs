@@ -1,3 +1,4 @@
+mod login;
 mod login_env;
 mod runtime;
 
@@ -7,6 +8,10 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            login::start_weibo_login,
+            login::weibo_logout
+        ])
         .setup(|app| {
             let (url, owner) = if cfg!(debug_assertions) {
                 ("http://localhost:3000".parse()?, None)

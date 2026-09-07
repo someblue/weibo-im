@@ -2,7 +2,9 @@
 
 源码通过 Git main 交付，不再使用覆盖源码 zip。旧源码包清单已移除，以免被误认为当前产物。
 
-- 开发与桌面构建：`README.md`。
+交付形态只有 macOS 桌面 App：用户装 `.app`、在 App 内点「登录微博」完成登录，没有浏览器入口，也不需要手工放置会话文件。
+
+- 安装、登录与桌面构建：`README.md`。
 - 当前桌面运行时：`docs/adr/0002-desktop-runtime.md`。
 - 桌面验收合同：`docs/testing/desktop-acceptance.md`；执行结果：`docs/testing/desktop-report.md`。
 - 历史 `docs/testing/acceptance-report.md` 只覆盖前一轮 Web 重构，不能当作桌面验收。

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ExternalLink, Image as ImageIcon } from "lucide-react";
+import { ExternalLink, FileArchive, Image as ImageIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { MessageSegment } from "@/domain/im/message-body";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
@@ -111,6 +111,26 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
                 <span>点击放大预览</span>
               </span>
             </Button>
+          );
+        }
+
+        if (segment.kind === "file") {
+          return (
+            <span
+              key={segmentIndex}
+              data-slot="message-file"
+              className="mt-1.5 flex w-full max-w-sm items-center gap-2 rounded-lg border border-border bg-secondary px-2.5 py-2"
+            >
+              <FileArchive className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-medium text-foreground">
+                  {segment.label}
+                </span>
+                <span className="block text-2xs text-muted-foreground">
+                  文件附件 · 暂不支持在客户端下载
+                </span>
+              </span>
+            </span>
           );
         }
 

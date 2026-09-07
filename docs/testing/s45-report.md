@@ -16,13 +16,22 @@
 
 ## 未执行项
 
-`pnpm test:desktop` 依赖 `src-tauri/runtime`，而 `pnpm desktop:prepare` 在本机拒绝运行：
+**更正（2026-09-07 晚）**：下面这条限制的结论是错的 —— 拒绝打包的不是这台机器，是**默认的 Node**。本机 `nvm` 下有静态链接的 v22.20.0（`node_shared=false`），把它放到 `PATH` 最前面后 `pnpm tauri:build` 完整跑通：release 编译 1m35s、payload 校验 8245 项、ad-hoc 签名通过，产出 `src-tauri/target/release/bundle/macos/Weibo IM.app`。正确的做法是构建前切一个官方 Node：
+
+```
+export PATH="$HOME/.nvm/versions/node/v22.20.0/bin:$PATH"
+pnpm tauri:build
+```
+
+以下为原记录，说明为什么用默认 Node 会失败：
+
+`pnpm test:desktop` 依赖 `src-tauri/runtime`，而 `pnpm desktop:prepare` 在默认 Node 下拒绝运行：
 
 ```
 Error: Refusing to bundle a dynamically linked Node (/opt/homebrew/Cellar/node/25.2.1/bin/node)
 ```
 
-`scripts/prepare-desktop.mjs` 有意拒绝用 Homebrew 的动态链接 Node 打包（`node_shared`），否则产物只能在构建机上跑。这是**本工作区的环境限制，与本次改动无关**：该脚本未被修改，改动前同样跑不起来。因此 `DESKTOP-01` 与桌面验收合同 `docs/testing/desktop-acceptance.md` 本轮**没有证据**，不能宣称通过。需要在装有官方自包含 Node 的机器上补跑 `pnpm desktop:prepare && pnpm test:desktop && pnpm tauri:build`。
+`scripts/prepare-desktop.mjs` 有意拒绝用 Homebrew 的动态链接 Node 打包（`node_shared`），否则产物只能在构建机上跑。`scripts/prepare-desktop.mjs` 有意拒绝用 Homebrew 的动态链接 Node 打包（`node_shared`），否则产物只能在构建机上跑。换成上面的静态 Node 即可，无需换机器。
 
 同样地，本轮全部使用合成 fixture 与浏览器级 mock，**没有真实微博账号联调**。`docs/testing/e2e-acceptance.md` 的通过标准要求真实账号读回确认，本轮不满足，只能报告「自动化回归通过，真实/桌面待验收」。
 

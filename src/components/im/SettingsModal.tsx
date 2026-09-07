@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Bell, BellOff, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { Bell, BellOff, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
   playMessageSound,
@@ -29,6 +30,11 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: IMSettings;
   onUpdateSettings: (newSettings: IMSettings) => void;
+  /** Null before the first successful contacts read; the account namespace once signed in. */
+  accountId?: string | null;
+  onLogin?: () => void;
+  onLogout?: () => void;
+  loginPending?: boolean;
 }
 
 /** Every block in this dialog is the same inset card; only its contents differ. */
@@ -95,6 +101,10 @@ export function SettingsModal({
   onClose,
   settings,
   onUpdateSettings,
+  accountId = null,
+  onLogin,
+  onLogout,
+  loginPending = false,
 }: SettingsModalProps) {
   const [permission, setPermission] = useState<NotificationPermission>(readNotificationPermission);
   const permissionBadge = PERMISSION_BADGES[permission];
@@ -206,6 +216,49 @@ export function SettingsModal({
             )}
           </div>
         </div>
+
+        {(onLogin ?? onLogout) && (
+          /*
+           * The error banner offers a login when there is no session; this is the same action for
+           * the other half of the lifecycle — signing out, and signing back in as someone else.
+           * Without it `weibo_logout` would be a command nothing can reach.
+           */
+          <div className={SETTING_CARD_CLASSES} data-testid="settings-account">
+            <p className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <LogIn className="size-3.5 text-primary" />
+              微博账号
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              {accountId
+                ? "登录状态保存在应用数据目录，权限 600；退出只删除凭证，本地历史保留，重新登录同一账号后仍可读取。"
+                : "尚未登录。点击后会打开微博官方登录页，密码、扫码、短信都可以；本应用不经手你的密码。"}
+            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={loginPending}
+                onClick={onLogin}
+                data-testid="settings-login"
+              >
+                {loginPending ? <Spinner /> : <LogIn className="size-3" />}
+                {accountId ? "重新登录 / 切换账号" : "登录微博"}
+              </Button>
+              {accountId && onLogout && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onLogout}
+                  data-testid="settings-logout"
+                >
+                  <LogOut className="size-3" />
+                  退出登录
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         <DialogFooter className="border-t border-border bg-background p-3.5">
           <DialogClose render={<Button type="button" size="sm" />}>完成</DialogClose>

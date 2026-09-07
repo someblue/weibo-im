@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Streamdown, type Components } from "streamdown";
+import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 
 /**
@@ -72,12 +73,15 @@ function remarkLiteralHtml() {
 const markdownComponents: Components = {
   // Streamdown paints `**bold**` as `<span class="font-semibold">`, which reads as plain text to
   // assistive tech. The element is restored; every other renderer is left as the package ships.
-  strong: function AgentMarkdownStrong({ node: _node, className, ...props }) {
+  strong: function AgentMarkdownStrong({ node, className, ...props }) {
+    void node;
     return <strong className={cn("font-semibold", className)} {...props} />;
   },
 };
 
-const remarkPlugins = [remarkLiteralHtml];
+// Supplying `remarkPlugins` replaces Streamdown's own list rather than extending it, so GFM has
+// to be named again here or tables, strikethrough and autolinks quietly stop parsing.
+const remarkPlugins = [remarkGfm, remarkLiteralHtml];
 
 export function AgentMarkdown({ content, variant = "message", className }: AgentMarkdownProps) {
   return (

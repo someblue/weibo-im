@@ -10,6 +10,7 @@ import { SettingsModal } from "@/components/im/SettingsModal";
 import { FeasibilityModal } from "@/components/im/FeasibilityModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import { AgentPanel } from "@/components/agent/AgentPanel";
+import { AgentSplit } from "@/components/agent/AgentSplit";
 import type { ConversationKey } from "@/types/api";
 
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
@@ -105,32 +106,73 @@ export default function Home() {
         onRetryContacts={retryContacts}
       />
 
-      <MessagePane
-        key={paneKey}
-        contact={selectedContact}
-        conversationKey={selectedKey}
-        messages={activeState.messages}
-        loading={activeState.loading}
-        loadingHistory={activeState.loadingHistory}
-        hasMoreHistory={activeState.hasMoreHistory}
-        error={activeState.error}
-        readState={activeState.readState}
-        readError={activeState.readError}
-        initialUnreadCount={activeState.initialUnreadCount}
-        unreadBoundaryId={activeState.unreadBoundaryId}
-        onLoadHistory={loadHistory}
-        onToggleMute={toggleMute}
-        onMarkRead={markCurrentConversationAsRead}
-        onRetryMessages={retryActiveConversationMessages}
-        isLive={Boolean(accountId) && !activeState.error && !contactsError}
-      />
-
-      <AgentPanel
-        open={agentPanelOpen}
-        onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
-        conversationKey={agentConversationKey}
-        conversationName={selectedContact?.user.name ?? null}
-      />
+      {/* The divider is only meaningful while the panel is open; collapsed, the rail is a fixed
+          strip and a panel group would just add a drag target with nowhere to go. */}
+      {agentPanelOpen ? (
+        <AgentSplit
+          main={
+            <>
+              <MessagePane
+              key={paneKey}
+              contact={selectedContact}
+              conversationKey={selectedKey}
+              messages={activeState.messages}
+              loading={activeState.loading}
+              loadingHistory={activeState.loadingHistory}
+              hasMoreHistory={activeState.hasMoreHistory}
+              error={activeState.error}
+              readState={activeState.readState}
+              readError={activeState.readError}
+              initialUnreadCount={activeState.initialUnreadCount}
+              unreadBoundaryId={activeState.unreadBoundaryId}
+              onLoadHistory={loadHistory}
+              onToggleMute={toggleMute}
+              onMarkRead={markCurrentConversationAsRead}
+              onRetryMessages={retryActiveConversationMessages}
+              isLive={Boolean(accountId) && !activeState.error && !contactsError}
+              />
+            </>
+          }
+          panel={
+            <>
+              <AgentPanel
+              open={agentPanelOpen}
+              onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
+              conversationKey={agentConversationKey}
+              conversationName={selectedContact?.user.name ?? null}
+              />
+            </>
+          }
+        />
+      ) : (
+        <>
+        <MessagePane
+          key={paneKey}
+          contact={selectedContact}
+          conversationKey={selectedKey}
+          messages={activeState.messages}
+          loading={activeState.loading}
+          loadingHistory={activeState.loadingHistory}
+          hasMoreHistory={activeState.hasMoreHistory}
+          error={activeState.error}
+          readState={activeState.readState}
+          readError={activeState.readError}
+          initialUnreadCount={activeState.initialUnreadCount}
+          unreadBoundaryId={activeState.unreadBoundaryId}
+          onLoadHistory={loadHistory}
+          onToggleMute={toggleMute}
+          onMarkRead={markCurrentConversationAsRead}
+          onRetryMessages={retryActiveConversationMessages}
+          isLive={Boolean(accountId) && !activeState.error && !contactsError}
+        />
+        <AgentPanel
+          open={agentPanelOpen}
+          onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
+          conversationKey={agentConversationKey}
+          conversationName={selectedContact?.user.name ?? null}
+        />
+        </>
+      )}
 
       <SettingsModal
         isOpen={settingsOpen}

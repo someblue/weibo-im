@@ -43,21 +43,21 @@ export function AgentComposer({
   };
 
   return (
-    <div className="flex-shrink-0 border-t border-[#E5DFD5] bg-[#F5F2EC] px-3 py-2">
+    <div className="flex-shrink-0 border-t border-border bg-secondary px-3 py-2">
       {sendError && (
         <p
           data-testid="agent-send-error"
-          className="mb-1.5 flex items-start gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] text-rose-700"
+          className="mb-1.5 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-2xs text-destructive"
         >
           <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
           <span className="break-words">{sendError}</span>
         </p>
       )}
 
-      <InputGroup className="bg-white">
+      <InputGroup className="bg-card">
         <InputGroupAddon align="block-start" className="pt-1.5 pb-0">
-          <InputGroupText className="min-w-0 gap-1 text-[10px] text-stone-500">
-            <Link2 className="h-3 w-3 flex-shrink-0 text-stone-400" />
+          <InputGroupText className="min-w-0 gap-1 text-2xs text-muted-foreground">
+            <Link2 className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
             <span className="truncate">
               {conversationLabel ? `上下文：${conversationLabel}` : "未绑定私信会话"}
             </span>
@@ -74,7 +74,7 @@ export function AgentComposer({
             onDraftChange(event.target.value);
           }}
           onKeyDown={handleKeyDown}
-          className="max-h-32 min-h-[40px] py-1 text-[12px] leading-relaxed text-stone-800 placeholder:text-stone-400"
+          className="max-h-32 min-h-[40px] py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground"
         />
 
         <InputGroupAddon align="block-end" className="justify-end pt-0 pb-1.5">

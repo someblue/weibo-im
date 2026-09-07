@@ -44,6 +44,25 @@ function transcript(page: Page) {
   return page.getByTestId("agent-transcript");
 }
 
+/**
+ * Opens the "执行与思考过程" fold of the given turn. A finished turn shows its prompt and its
+ * answer; the thinking and the tool calls that produced the answer live behind this row (S-45).
+ */
+async function openProcess(page: Page, index = 0): Promise<void> {
+  const block = page.getByTestId("agent-process").nth(index);
+  await expect(block).toBeVisible({ timeout: AGENT_TIMEOUT });
+  if ((await block.getAttribute("data-expanded")) !== "true") {
+    await block.getByTestId("agent-process-toggle").click();
+  }
+  await expect(block).toHaveAttribute("data-expanded", "true");
+}
+
+/** Picks a value from a shadcn select by its trigger test id. */
+async function chooseOption(page: Page, testId: string, label: string): Promise<void> {
+  await page.getByTestId(testId).click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
+
 test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   test("AGT-01: create a session, stream a turn and see the reply", async ({ page }, testInfo: TestInfo) => {
     await openPanel(page);
@@ -106,11 +125,13 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     });
 
     await send(page, "[permission] 读取会话");
-    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许", {
-      timeout: 15000,
-    });
-    // Full access answers `allow_always` without asking, which the agent reports back.
+    // Full access answers `allow_always` without asking, which the agent reports back — that
+    // sentence is the agent's own reply, so it is on screen without opening anything.
     await expect(transcript(page)).toContainText("permission:selected:always", { timeout: 15000 });
+
+    // The grant itself is a record of how the turn ran, so it folds away with the rest of it.
+    await openProcess(page);
+    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许");
     expect(dialogs).toBe(0);
   });
 
@@ -229,12 +250,28 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     // `[rich]` makes the fake agent emit a thought chunk and a tool call that completes.
     await send(page, "[rich] 帮我整理一下");
 
+    // While the turn runs the trace is open, because it is the only sign of progress.
+    await expect(page.getByTestId("agent-entry-tool")).toContainText("weibo-im messages", {
+      timeout: 15000,
+    });
+
+    // Once it has answered, the working folds away behind one row and the answer stands alone.
+    // Everything below is asserted against the settled turn: the fold closes the moment the turn
+    // ends, so polling the live tool row races that transition.
+    const process = page.getByTestId("agent-process");
+    // `[rich]` answers on both sides of its tool call, so the turn ends with two agent bubbles.
+    await expect(page.getByTestId("agent-entry-text").last()).toBeVisible({ timeout: 15000 });
+    await expect(process).toHaveAttribute("data-expanded", "false", { timeout: 15000 });
+    await expect(process).toContainText("执行与思考过程");
+    await expect(page.getByTestId("agent-entry-tool")).toHaveCount(0);
+
+    await openProcess(page);
     const tool = page.getByTestId("agent-entry-tool");
-    await expect(tool).toContainText("weibo-im messages", { timeout: 15000 });
-    await expect(tool).toHaveAttribute("data-status", "completed", { timeout: 15000 });
+    await expect(tool).toContainText("weibo-im messages");
+    await expect(tool).toHaveAttribute("data-status", "completed");
     await expect(tool).toContainText("已完成");
 
-    // The thought is summarised but not spelled out until the row is opened.
+    // The thought is summarised but not spelled out until its own row is opened.
     const thinking = page.getByTestId("agent-entry-thinking");
     await expect(thinking).toBeVisible();
     await expect(thinking).toContainText("思考过程");
@@ -382,14 +419,13 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
     const model = page.getByTestId("agent-model-select");
     await expect(model).toBeVisible({ timeout: 15000 });
-    await model.selectOption("smart-1");
-    await expect(model).toHaveValue("smart-1", { timeout: 15000 });
+    await chooseOption(page, "agent-model-select", "Smart · Smart 1");
+    await expect(model).toContainText("Smart 1", { timeout: 15000 });
+
     // The fake agent cascades the effort choices from the model, proving the round trip landed.
-    await expect(page.getByTestId("agent-effort-select").locator("option")).toHaveText([
-      "medium",
-      "high",
-      "max",
-    ]);
+    await page.getByTestId("agent-effort-select").click();
+    await expect(page.getByRole("option")).toHaveText(["medium", "high", "max"]);
+    await page.keyboard.press("Escape");
 
     await page.getByTestId("agent-panel-toggle").click();
     await expect(page.getByTestId("agent-panel")).toHaveCount(0);

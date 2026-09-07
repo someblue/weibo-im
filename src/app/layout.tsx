@@ -31,7 +31,7 @@ export default function RootLayout({
       <head>
         <meta name="referrer" content="no-referrer" />
       </head>
-      <body className="min-h-full flex flex-col bg-[#FAF8F5] text-stone-800 selection:bg-orange-200 selection:text-orange-900">
+      <body className="flex min-h-full flex-col bg-background text-foreground selection:bg-highlight selection:text-highlight-foreground">
         {children}
       </body>
     </html>

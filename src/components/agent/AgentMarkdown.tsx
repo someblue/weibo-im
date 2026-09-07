@@ -101,7 +101,11 @@ export function AgentMarkdown({ content, variant = "message", className }: Agent
         // `target="_blank" rel="noopener noreferrer"`, and unsafe URL schemes never reach it.
         linkSafety={{ enabled: false }}
         codeBlockMaxHeight={220}
-        tableMaxHeight={220}
+        // A table renders in full and the reader scrolls the transcript instead (S-45). Streamdown
+        // caps it at 300px by default and writes the cap as an inline `max-height`, so this is the
+        // only way to lift it; `globals.css` neutralises the inline value as well, because
+        // Streamdown still emits one for any value it does not recognise as "no cap".
+        tableMaxHeight="none"
       >
         {content}
       </Streamdown>

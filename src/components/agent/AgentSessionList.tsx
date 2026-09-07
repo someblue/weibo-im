@@ -42,12 +42,12 @@ export function AgentSessionList({
 
   if (error) {
     return (
-      <div className="px-3 py-3 text-[11px] text-rose-700" data-testid="agent-sessions-error">
+      <div className="px-3 py-3 text-xs text-destructive" data-testid="agent-sessions-error">
         <p className="flex items-center gap-1.5">
           <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
           <span className="truncate">{error}</span>
         </p>
-        <Button size="xs" variant="outline" onClick={onRetry} className="mt-1.5 text-[10px]">
+        <Button size="xs" variant="outline" onClick={onRetry} className="mt-1.5 text-2xs">
           <RefreshCw className="h-3 w-3" />
           重试
         </Button>
@@ -57,7 +57,7 @@ export function AgentSessionList({
 
   if (loading && sessions.length === 0) {
     return (
-      <p className="flex items-center gap-1.5 px-3 py-3 text-[11px] text-stone-500">
+      <p className="flex items-center gap-1.5 px-3 py-3 text-xs text-muted-foreground">
         <Spinner className="size-3.5" />
         正在读取会话索引…
       </p>
@@ -68,10 +68,10 @@ export function AgentSessionList({
     return (
       <Empty className="gap-1 py-5">
         <EmptyHeader>
-          <EmptyMedia variant="icon" className="bg-[#F0EBE2] text-stone-500">
+          <EmptyMedia variant="icon" className="bg-muted text-muted-foreground">
             <MessageSquare />
           </EmptyMedia>
-          <EmptyDescription className="text-[11px] leading-relaxed text-stone-400">
+          <EmptyDescription className="text-xs leading-relaxed text-muted-foreground">
             还没有会话。点击「新建会话」选择本机 Agent 开始。
           </EmptyDescription>
         </EmptyHeader>
@@ -94,20 +94,20 @@ export function AgentSessionList({
             }}
             className={`cursor-pointer rounded-none border-l-2 px-3 ${
               active
-                ? "border-l-orange-500 bg-orange-50"
-                : "border-l-transparent hover:bg-[#EFEAE1]"
+                ? "border-l-primary bg-accent"
+                : "border-l-transparent hover:bg-surface-hover"
             }`}
           >
             <ItemMedia variant="icon">
               <MessageSquare
-                className={`h-3.5 w-3.5 ${active ? "text-orange-600" : "text-stone-400"}`}
+                className={`h-3.5 w-3.5 ${active ? "text-primary" : "text-muted-foreground"}`}
               />
             </ItemMedia>
             <ItemContent className="min-w-0">
-              <ItemTitle className="max-w-full text-[12px] text-stone-800">
+              <ItemTitle className="max-w-full text-sm text-foreground">
                 {session.title ?? "未命名会话"}
               </ItemTitle>
-              <ItemDescription className="line-clamp-1 text-[10px] text-stone-500">
+              <ItemDescription className="line-clamp-1 text-2xs text-muted-foreground">
                 {agentName(session.agentId)}
                 {session.model ? ` · ${session.model}` : ""}
                 {session.effort ? ` · ${session.effort}` : ""}
@@ -126,7 +126,7 @@ export function AgentSessionList({
                   event.stopPropagation();
                   onDelete(session.id);
                 }}
-                className="size-5 text-stone-400 opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-rose-50 hover:text-rose-600"
+                className="size-5 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-destructive/10 hover:text-destructive"
               >
                 <Trash2 className="h-3 w-3" />
               </Button>

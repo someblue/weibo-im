@@ -1,16 +1,28 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { IMSettings } from "@/types/im";
+import React, { useState } from "react";
+import { Bell, BellOff, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
-  Bell,
-  BellOff,
-  Volume2,
-  VolumeX,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
-import { requestNotificationPermission, sendDesktopNotification, playMessageSound } from "@/client/im/notifications";
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  playMessageSound,
+  requestNotificationPermission,
+  sendDesktopNotification,
+} from "@/client/im/notifications";
+import { cn } from "@/lib/utils";
+import { IMSettings } from "@/types/im";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -19,39 +31,77 @@ interface SettingsModalProps {
   onUpdateSettings: (newSettings: IMSettings) => void;
 }
 
+/** Every block in this dialog is the same inset card; only its contents differ. */
+const SETTING_CARD_CLASSES = "rounded-xl border border-border bg-background p-3.5";
+
+const PERMISSION_BADGES: Record<NotificationPermission, { label: string; className: string }> = {
+  granted: {
+    label: "已授权 (Granted)",
+    className: "border-success/40 bg-success/10 text-success",
+  },
+  denied: {
+    label: "已拒绝 (Denied)",
+    className: "border-destructive/40 bg-destructive/10 text-destructive",
+  },
+  default: {
+    label: "待授权 (Default)",
+    className: "border-warning-border bg-warning-surface text-warning",
+  },
+};
+
+function readNotificationPermission(): NotificationPermission {
+  if (typeof window !== "undefined" && "Notification" in window) {
+    return Notification.permission;
+  }
+  return "default";
+}
+
+function SettingRow({
+  id,
+  icon,
+  title,
+  description,
+  checked,
+  onCheckedChange,
+}: {
+  id: string;
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  checked: boolean;
+  onCheckedChange: (nextChecked: boolean) => void;
+}) {
+  return (
+    <div className={cn(SETTING_CARD_CLASSES, "flex items-center justify-between gap-4")}>
+      <div className="space-y-0.5">
+        <Label htmlFor={id} className="gap-1.5">
+          {icon}
+          {title}
+        </Label>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+      <Switch
+        id={id}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        className="shrink-0"
+      />
+    </div>
+  );
+}
+
 export function SettingsModal({
   isOpen,
   onClose,
   settings,
   onUpdateSettings,
 }: SettingsModalProps) {
-  const [perm, setPerm] = useState<NotificationPermission>(() => {
-    if (typeof window !== "undefined" && "Notification" in window) {
-      return Notification.permission;
-    }
-    return "default";
-  });
+  const [permission, setPermission] = useState<NotificationPermission>(readNotificationPermission);
+  const permissionBadge = PERMISSION_BADGES[permission];
 
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
-
-  const handleRequestPerm = async () => {
+  const handleRequestPermission = async () => {
     const result = await requestNotificationPermission();
-    setPerm(result);
+    setPermission(result);
     if (result === "granted") {
       sendDesktopNotification("微博私信桌面端", {
         body: "系统桌面通知已成功开启！新消息将实时推送提醒。",
@@ -69,130 +119,98 @@ export function SettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 select-none animate-fade-in">
-      <div className="w-full max-w-md bg-white border border-[#E5DFD5] rounded-2xl shadow-xl overflow-hidden flex flex-col">
-        <div className="p-4 border-b border-[#E5DFD5] bg-[#FAF8F5] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-4 w-4 text-orange-600" />
-            <h3 className="text-sm font-semibold text-stone-900">通知与消息偏好设置</h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="text-stone-400 hover:text-stone-700 p-1 rounded-md hover:bg-[#EFEAE1] transition-colors cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent className="gap-0 overflow-hidden p-0 select-none sm:max-w-md">
+        <DialogHeader className="border-b border-border bg-background p-4">
+          <DialogTitle className="flex items-center gap-2">
+            <SlidersHorizontal className="size-4 text-primary" />
+            通知与消息偏好设置
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            设置全局免打扰、新消息提示音与系统原生桌面通知。
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="p-5 space-y-3.5 text-xs text-stone-700 bg-white">
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8]">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-1.5 font-medium text-stone-900">
-                <BellOff className="h-3.5 w-3.5 text-rose-600" />
-                <span>全局消息免打扰 (Do Not Disturb)</span>
-              </div>
-              <p className="text-[11px] text-stone-500">
-                开启后，所有会话不再推送桌面横幅通知与提示音（@我 消息仍保留视觉标记）。
-              </p>
-            </div>
-            <button
-              onClick={() =>
-                onUpdateSettings({ ...settings, doNotDisturb: !settings.doNotDisturb })
+        <div className="space-y-3.5 bg-card p-5 text-sm text-secondary-foreground">
+          <SettingRow
+            id="setting-do-not-disturb"
+            icon={<BellOff className="size-3.5 text-destructive" />}
+            title="全局消息免打扰 (Do Not Disturb)"
+            description="开启后，所有会话不再推送桌面横幅通知与提示音（@我 消息仍保留视觉标记）。"
+            checked={settings.doNotDisturb}
+            onCheckedChange={(nextChecked) => {
+              onUpdateSettings({ ...settings, doNotDisturb: nextChecked });
+            }}
+          />
+
+          <SettingRow
+            id="setting-sound-enabled"
+            icon={
+              settings.soundEnabled ? (
+                <Volume2 className="size-3.5 text-success" />
+              ) : (
+                <VolumeX className="size-3.5 text-muted-foreground" />
+              )
+            }
+            title="新消息提示音"
+            description="收到未静音的新消息时播放轻柔声响提示。"
+            checked={settings.soundEnabled}
+            onCheckedChange={(nextChecked) => {
+              // Play it on enable so the reader hears what they just turned on.
+              if (nextChecked) {
+                playMessageSound();
               }
-              className={`w-11 h-6 flex items-center rounded-full p-1 cursor-pointer transition-colors ${
-                settings.doNotDisturb ? "bg-rose-500 justify-end" : "bg-stone-300 justify-start"
-              }`}
-            >
-              <span className="bg-white w-4 h-4 rounded-full shadow-xs" />
-            </button>
-          </div>
+              onUpdateSettings({ ...settings, soundEnabled: nextChecked });
+            }}
+          />
 
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8]">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-1.5 font-medium text-stone-900">
-                {settings.soundEnabled ? (
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <VolumeX className="h-3.5 w-3.5 text-stone-400" />
-                )}
-                <span>新消息提示音</span>
-              </div>
-              <p className="text-[11px] text-stone-500">
-                收到未静音的新消息时播放轻柔声响提示。
-              </p>
-            </div>
-            <button
-              onClick={() => {
-                const next = !settings.soundEnabled;
-                if (next) {
-                  playMessageSound();
-                }
-                onUpdateSettings({ ...settings, soundEnabled: next });
-              }}
-              className={`w-11 h-6 flex items-center rounded-full p-1 cursor-pointer transition-colors ${
-                settings.soundEnabled ? "bg-emerald-500 justify-end" : "bg-stone-300 justify-start"
-              }`}
-            >
-              <span className="bg-white w-4 h-4 rounded-full shadow-xs" />
-            </button>
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E7E1D8] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-medium text-stone-900">
-                <Bell className="h-3.5 w-3.5 text-blue-600" />
-                <span>系统原生桌面通知</span>
-              </div>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded font-mono ${
-                  perm === "granted"
-                    ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                    : perm === "denied"
-                    ? "bg-rose-100 text-rose-800 border border-rose-300"
-                    : "bg-amber-100 text-amber-800 border border-amber-300"
-                }`}
-              >
-                {perm === "granted"
-                  ? "已授权 (Granted)"
-                  : perm === "denied"
-                  ? "已拒绝 (Denied)"
-                  : "待授权 (Default)"}
+          <div className={cn(SETTING_CARD_CLASSES, "space-y-2.5")}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 font-medium text-foreground">
+                <Bell className="size-3.5 text-primary" />
+                系统原生桌面通知
               </span>
+              <Badge
+                variant="outline"
+                className={cn("shrink-0 rounded-sm font-mono text-2xs", permissionBadge.className)}
+              >
+                {permissionBadge.label}
+              </Badge>
             </div>
-            <p className="text-[11px] text-stone-500">
+            <p className="text-xs text-muted-foreground">
               在后台或窗口失焦时，通过操作系统通知中心弹出新消息横幅。
             </p>
 
-            <div className="flex items-center gap-2 pt-1">
-              {perm !== "granted" ? (
-                <button
-                  onClick={handleRequestPerm}
-                  className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer shadow-2xs"
-                >
-                  授予系统通知权限
-                </button>
-              ) : (
-                <button
-                  onClick={handleTestNotification}
-                  className="px-3 py-1.5 rounded-md bg-white hover:bg-stone-50 text-stone-800 text-xs font-medium border border-[#E2DBD0] cursor-pointer flex items-center gap-1.5 shadow-2xs"
-                >
-                  <Bell className="h-3 w-3 text-orange-600" />
-                  发送测试通知
-                </button>
-              )}
-            </div>
+            {permission === "granted" ? (
+              <Button type="button" size="sm" variant="outline" onClick={handleTestNotification}>
+                <Bell className="size-3 text-primary" />
+                发送测试通知
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  void handleRequestPermission();
+                }}
+              >
+                授予系统通知权限
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="p-3.5 bg-[#FAF8F5] border-t border-[#E5DFD5] flex justify-end">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold cursor-pointer shadow-xs"
-          >
-            完成
-          </button>
-        </div>
-      </div>
-    </div>
+        <DialogFooter className="border-t border-border bg-background p-3.5">
+          <DialogClose render={<Button type="button" size="sm" />}>完成</DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

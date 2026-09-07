@@ -4,9 +4,10 @@ import {
   RawWeiboContact,
   RawWeiboMsg,
   filterAndNormalizeContacts,
-  isSystemNotice,
   normalizeMessage,
 } from "@/server/weibo/normalize";
+import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { classifyMessage } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
 import {
   SessionMissingError,
@@ -130,13 +131,15 @@ function messageIdOf(raw: RawWeiboMsg): string {
 function toUpsert(raw: RawWeiboMsg): MessageUpsert {
   const normalized = normalizeMessage(raw);
   const messageId = messageIdOf(raw);
-  const bodyText = normalized.content || normalized.text || "";
+  // The preserved body is the readable text of the segments, so an image whose body is only a
+  // placeholder caption does not enter the search index as if it were content.
+  const bodyText = messageBodyPlainText(buildMessageBody(raw));
   return {
     messageId,
     ord: messageOrdFromId(messageId),
     time: normalized.time ?? 0,
     rawJson: JSON.stringify(raw),
-    isRecalled: Boolean(normalized.isRecalled),
+    isRecalled: classifyMessage(raw) === "recalled",
     bodyText: bodyText.length > 0 ? bodyText : null,
     imageUrl: normalized.imageUrl ?? null,
   };
@@ -148,7 +151,11 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
  */
 function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage {
   const message = normalizeMessage(JSON.parse(row.rawJson) as RawWeiboMsg, ownUserId);
-  if (row.isRecalled) {
+  // "This identity was once seen recalled" is a fact the store holds and the raw record may no
+  // longer carry. It is extra recall evidence, but it never outranks a higher-priority kind:
+  // promoting a system notice to a recall is exactly the defect ADR-0004 §I removes.
+  if (row.isRecalled && message.kind === "chat") {
+    message.kind = "recalled";
     message.isRecalled = true;
   }
   if (row.preservedText) {
@@ -162,7 +169,7 @@ function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
 }
 
 function isNoticeRow(row: StoredMessageRow): boolean {
-  return isSystemNotice(JSON.parse(row.rawJson) as RawWeiboMsg);
+  return classifyMessage(JSON.parse(row.rawJson) as RawWeiboMsg) === "system-notice";
 }
 
 interface PageOutcome {

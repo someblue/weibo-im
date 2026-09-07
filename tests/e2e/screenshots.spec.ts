@@ -89,22 +89,29 @@ test.describe("sidebar screenshots", () => {
     await shot(page, "04-full-window");
 
     await send(page, "[rich] 帮我整理一下");
-    await expect(page.getByTestId("agent-entry-tool")).toHaveAttribute("data-status", "completed", {
-      timeout: 15000,
-    });
-    await expect(page.getByTestId("agent-entry-thinking")).toBeVisible();
-    // 5. Thinking collapsed (default) next to a completed tool call.
-    await panelShot(page, "05-tool-and-thinking-collapsed");
+    // Wait for the turn to settle rather than for the live tool row: the fold closes as the turn
+    // ends, so the row the poll is watching is removed out from under it.
+    const process = page.getByTestId("agent-process");
+    await expect(process).toHaveAttribute("data-expanded", "false", { timeout: 15000 });
+    // 5. A settled turn: the working folded into one row, the answer standing on its own.
+    await panelShot(page, "05-process-folded");
 
+    await process.getByTestId("agent-process-toggle").click();
+    await expect(page.getByTestId("agent-entry-tool")).toHaveAttribute("data-status", "completed");
+    await expect(page.getByTestId("agent-entry-thinking")).toBeVisible();
     await page.getByTestId("agent-entry-thinking").getByRole("button").click();
     await expect(page.getByTestId("agent-entry-thinking")).toContainText("群成员较多");
-    // 6. The same thinking block expanded.
-    await panelShot(page, "06-thinking-expanded");
+    // 6. The same turn opened, down to the thinking text.
+    await panelShot(page, "06-process-expanded");
 
     await send(page, "[permission] 读取会话");
-    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许", {
-      timeout: 15000,
-    });
+    // The grant is part of the working, so it settles behind that turn's own fold.
+    const permissionProcess = page.getByTestId("agent-process").last();
+    // It is open while the turn runs; wait for the fold to settle shut before opening it, or the
+    // click lands on an already-expanded block and closes it.
+    await expect(permissionProcess).toHaveAttribute("data-expanded", "false", { timeout: 15000 });
+    await permissionProcess.getByTestId("agent-process-toggle").click();
+    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许");
     // 7. The permission line: one transcript row, never a dialog.
     await panelShot(page, "07-permission-line");
 

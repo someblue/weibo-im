@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   contentText,
   emptyTranscript,
+  groupTranscript,
   mergePendingPrompts,
   reconcilePendingPrompts,
   reduceTranscript,
   stripInjectedContext,
+  summarizeProcess,
   type TranscriptState,
 } from "@/client/agent/transcript";
 import type { AgentSessionEvent } from "@/types/agent";
@@ -213,5 +215,99 @@ describe("agent transcript reduction", () => {
       "总结一下这个群";
     expect(stripInjectedContext(injected)).toBe("总结一下这个群");
     expect(stripInjectedContext("普通提示")).toBe("普通提示");
+  });
+});
+
+describe("agent transcript turn grouping", () => {
+  it("splits the stream into one turn per prompt, with process kinds folded aside", () => {
+    const state = apply([
+      chunk("user_message_chunk", "第一个问题"),
+      { type: "turn_start", sessionId: SESSION, turnId: "turn-1" },
+      chunk("agent_thought_chunk", "先看看群里说了什么"),
+      {
+        type: "update",
+        sessionId: SESSION,
+        turnId: "turn-1",
+        update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "weibo-im messages", status: "completed" },
+      },
+      chunk("agent_message_chunk", "结论在这里"),
+      { type: "turn_end", sessionId: SESSION, turnId: "turn-1", stopReason: "end_turn", usage: null },
+      chunk("user_message_chunk", "第二个问题", "turn-2"),
+      chunk("agent_message_chunk", "第二个回答", "turn-2"),
+    ]);
+
+    const turns = groupTranscript(state.entries);
+    expect(turns).toHaveLength(2);
+
+    expect(turns[0].prompt?.text).toBe("第一个问题");
+    expect(turns[0].process.map((entry) => entry.kind)).toEqual(["thinking", "tool"]);
+    expect(turns[0].messages.map((entry) => entry.text)).toEqual(["结论在这里"]);
+    expect(turns[0].outcomes).toEqual([]);
+
+    expect(turns[1].prompt?.text).toBe("第二个问题");
+    expect(turns[1].process).toEqual([]);
+    expect(turns[1].messages.map((entry) => entry.text)).toEqual(["第二个回答"]);
+  });
+
+  it("collects every process entry of a turn into one block, even across replies", () => {
+    const state = apply([
+      chunk("user_message_chunk", "问题"),
+      chunk("agent_thought_chunk", "想法一"),
+      chunk("agent_message_chunk", "中间结论"),
+      chunk("agent_thought_chunk", "想法二"),
+      chunk("agent_message_chunk", "最终结论"),
+    ]);
+
+    const [turn] = groupTranscript(state.entries);
+    // One fold per turn, not one per contiguous run: the reader opens "the working" once.
+    expect(turn.process.map((entry) => entry.text)).toEqual(["想法一", "想法二"]);
+    expect(turn.messages.map((entry) => entry.text)).toEqual(["中间结论", "最终结论"]);
+  });
+
+  it("keeps errors and stop notices outside the fold", () => {
+    const state = apply([
+      chunk("user_message_chunk", "问题"),
+      { type: "turn_start", sessionId: SESSION, turnId: "turn-1" },
+      { type: "turn_end", sessionId: SESSION, turnId: "turn-1", stopReason: "cancelled", usage: null },
+      { type: "session_error", sessionId: SESSION, code: "STREAM_FAILED", message: "连接中断" },
+    ]);
+    const [turn] = groupTranscript(state.entries);
+    // Why the answer is missing is not "working"; folding it away would hide the outcome.
+    expect(turn.process).toEqual([]);
+    expect(turn.outcomes.map((entry) => entry.text)).toEqual(["已停止本回合", "连接中断"]);
+  });
+
+  it("opens a promptless turn for replayed history that starts mid-exchange", () => {
+    const state = apply([
+      chunk("agent_message_chunk", "回放中的回答"),
+      chunk("user_message_chunk", "之后的提问", "turn-2"),
+    ]);
+    const turns = groupTranscript(state.entries);
+    expect(turns.map((turn) => turn.prompt?.text ?? null)).toEqual([null, "之后的提问"]);
+  });
+
+  it("summarises a folded block by what it cost, and flags failures", () => {
+    const state = apply([
+      chunk("user_message_chunk", "问题"),
+      chunk("agent_thought_chunk", "12345"),
+      {
+        type: "update",
+        sessionId: SESSION,
+        turnId: "turn-1",
+        update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "ok", status: "completed" },
+      },
+      {
+        type: "update",
+        sessionId: SESSION,
+        turnId: "turn-1",
+        update: { sessionUpdate: "tool_call", toolCallId: "t2", title: "boom", status: "failed" },
+      },
+    ]);
+    const [turn] = groupTranscript(state.entries);
+    expect(summarizeProcess(turn.process)).toEqual({
+      toolCount: 2,
+      failedCount: 1,
+      thinkingChars: 5,
+    });
   });
 });

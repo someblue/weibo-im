@@ -74,7 +74,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(2);
+    expect(latestSchemaVersion()).toBe(3);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -253,6 +253,128 @@ describe("recall preservation", () => {
     const [row] = selectMessageWindow(ACCOUNT, KEY, null, 10);
     expect(row.preservedText).toBeNull();
     expect(row.preservedImage).toBeNull();
+  });
+});
+
+describe("recall reclassification migration", () => {
+  const SYSTEM_TIP = "涉及资金问题请务必提高警惕，谨防诈骗。查看案例";
+
+  function seedRecalledRow(
+    messageId: string,
+    rawMessage: Record<string, unknown>,
+    preservedText: string | null,
+    preservedImage: string | null
+  ): void {
+    getDatabase()
+      .prepare(
+        `insert into messages (
+           account_id, conversation_key, message_id, message_ord, time, raw_json,
+           preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at
+         ) values (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1)`
+      )
+      .run(
+        ACCOUNT,
+        KEY,
+        messageId,
+        messageOrdFromId(messageId),
+        Number(messageId),
+        JSON.stringify(rawMessage),
+        preservedText,
+        preservedImage
+      );
+  }
+
+  function readRow(messageId: string) {
+    return getDatabase()
+      .prepare(
+        `select is_recalled, preserved_text, preserved_image from messages
+         where account_id = ? and conversation_key = ? and message_id = ?`
+      )
+      .get(ACCOUNT, KEY, messageId) as {
+      is_recalled: number | bigint;
+      preserved_text: string | null;
+      preserved_image: string | null;
+    };
+  }
+
+  /** Rewinds the recorded version so reopening the connection replays the repair migration. */
+  function replayRepairMigration(): void {
+    getDatabase().prepare("update schema_version set version = ?").run(latestSchemaVersion() - 1);
+    resetStoreForTests();
+  }
+
+  let temporaryRoot: string | null = null;
+  let previousDb: string | undefined;
+  let previousDataDir: string | undefined;
+
+  beforeEach(() => {
+    // The repair only observes rows that survive a reopen, which an in-memory database cannot do.
+    previousDb = process.env.WEIBO_IM_DB;
+    previousDataDir = process.env.WEIBO_IM_DATA_DIR;
+    temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-im-migration-"));
+    delete process.env.WEIBO_IM_DB;
+    process.env.WEIBO_IM_DATA_DIR = path.join(temporaryRoot, "data");
+    resetStoreForTests();
+  });
+
+  afterEach(() => {
+    if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
+    else process.env.WEIBO_IM_DB = previousDb;
+    if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
+    else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
+    resetStoreForTests();
+    if (temporaryRoot) {
+      fs.rmSync(temporaryRoot, { recursive: true, force: true });
+      temporaryRoot = null;
+    }
+  });
+
+  it("clears a misjudged recall and repopulates the body the old rule suppressed", () => {
+    seedRecalledRow(
+      "2001",
+      { id: "2001", sub_type: 101, content: SYSTEM_TIP, fids: ["fid_tip_1"], from_uid: 9001 },
+      null,
+      null
+    );
+
+    replayRepairMigration();
+
+    const repaired = readRow("2001");
+    expect(Number(repaired.is_recalled)).toBe(0);
+    expect(repaired.preserved_text).toBe(SYSTEM_TIP);
+    expect(repaired.preserved_image).toContain("fid_tip_1");
+  });
+
+  it("leaves a genuine recall and its captured body untouched", () => {
+    seedRecalledRow(
+      "2002",
+      { id: "2002", content: "对方撤回了一条消息", recall_status: 1, from_uid: 9001 },
+      "撤回前的正文",
+      "https://img/keep.png"
+    );
+
+    replayRepairMigration();
+
+    const untouched = readRow("2002");
+    expect(Number(untouched.is_recalled)).toBe(1);
+    expect(untouched.preserved_text).toBe("撤回前的正文");
+    expect(untouched.preserved_image).toBe("https://img/keep.png");
+  });
+
+  it("does not overwrite a body the store already captured", () => {
+    seedRecalledRow(
+      "2003",
+      { id: "2003", sub_type: 101, content: SYSTEM_TIP, from_uid: 9001 },
+      "更早抓到的正文",
+      null
+    );
+
+    replayRepairMigration();
+
+    const repaired = readRow("2003");
+    expect(Number(repaired.is_recalled)).toBe(0);
+    expect(repaired.preserved_text).toBe("更早抓到的正文");
+    expect(repaired.preserved_image).toBeNull();
   });
 });
 

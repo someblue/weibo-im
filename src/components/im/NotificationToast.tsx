@@ -3,6 +3,10 @@
 import React from "react";
 import { Bell, X } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
 export interface ToastItem {
   id: string;
   title: string;
@@ -15,51 +19,63 @@ interface NotificationToastProps {
   onDismiss: (id: string) => void;
 }
 
-export function NotificationToastContainer({
-  toasts,
-  onDismiss,
-}: NotificationToastProps) {
-  if (toasts.length === 0) return null;
+export function NotificationToastContainer({ toasts, onDismiss }: NotificationToastProps) {
+  if (toasts.length === 0) {
+    return null;
+  }
 
   return (
-    <div className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none select-none">
-      {toasts.map((t) => (
+    <div
+      // The stack is a pass-through overlay; only the cards themselves take pointer events, so a
+      // toast never blocks a click on the conversation it is announcing.
+      className="pointer-events-none fixed top-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 select-none"
+    >
+      {toasts.map((toast) => (
         <div
-          key={t.id}
-          className={`pointer-events-auto p-3.5 rounded-xl shadow-lg border backdrop-blur-md flex items-start gap-3 transition-all duration-300 animate-in fade-in slide-in-from-top-3 ${
-            t.isMention
-              ? "bg-[#FFFBEB]/95 border-orange-400 text-stone-900 ring-2 ring-orange-200/60"
-              : "bg-white/95 border-[#E2DBD0] text-stone-900"
-          }`}
+          key={toast.id}
+          role="status"
+          className={cn(
+            "pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-foreground shadow-lg backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-3",
+            toast.isMention
+              ? "border-primary/50 bg-warning-surface/95 ring-2 ring-primary/25"
+              : "border-border bg-card/95"
+          )}
         >
           <div
-            className={`p-2 rounded-lg ${
-              t.isMention
-                ? "bg-orange-100 text-orange-600"
-                : "bg-blue-50 text-blue-600"
-            }`}
+            className={cn(
+              "rounded-lg p-2",
+              toast.isMention ? "bg-accent text-primary" : "bg-secondary text-secondary-foreground"
+            )}
           >
-            <Bell className="h-4 w-4" />
+            <Bell className="size-4" />
           </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-1.5 mb-0.5">
-              <span className="text-xs font-semibold truncate text-stone-900">{t.title}</span>
-              {t.isMention && (
-                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-orange-500 text-white">
+
+          <div className="min-w-0 flex-1">
+            <div className="mb-0.5 flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold">{toast.title}</span>
+              {toast.isMention && (
+                <Badge className="h-4 shrink-0 rounded-sm px-1.5 text-3xs font-bold">
                   @有人@我
-                </span>
+                </Badge>
               )}
             </div>
-            <p className="text-[11px] text-stone-600 line-clamp-2 leading-relaxed">
-              {t.body}
+            <p className="line-clamp-2 text-xs leading-relaxed text-secondary-foreground">
+              {toast.body}
             </p>
           </div>
-          <button
-            onClick={() => onDismiss(t.id)}
-            className="text-stone-400 hover:text-stone-700 p-1 cursor-pointer"
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="关闭通知"
+            onClick={() => {
+              onDismiss(toast.id);
+            }}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            <X className="size-3.5" />
+          </Button>
         </div>
       ))}
     </div>

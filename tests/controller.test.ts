@@ -153,3 +153,112 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().contacts[0].unread_count).toBe(0);
   });
 });
+
+describe("Search-scoped history extension", () => {
+  const olderPage = (label: string, size: number, cursor: string | null, hasMore = true): transport.MessagesResponse => ({
+    ...page("101", Array.from({ length: size }, (_, offset) => message(`${label}-${offset}`, 1000 - offset))),
+    hasMore, nextCursor: cursor,
+  });
+
+  it("pages until the requested message count is appended, then stops", async () => {
+    let requested = 0;
+    vi.mocked(transport.fetchMessages).mockImplementation(async () => {
+      requested += 1;
+      return olderPage(`p${requested}`, 100, `cursor-${requested}`);
+    });
+
+    await controller.extendHistory();
+
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(requested).toBe(5);
+    expect(view.messages).toHaveLength(501);
+    expect(view.hasMoreHistory).toBe(true);
+    expect(view.nextCursor).toBe("cursor-5");
+    expect(view.searchExtending).toBe(false);
+    expect(view.searchExtendError).toBeNull();
+    const extendCalls = vi.mocked(transport.fetchMessages).mock.calls.slice(1);
+    expect(extendCalls).toHaveLength(5);
+    expect(extendCalls.every(call => call[0].count === 100)).toBe(true);
+    expect(extendCalls.map(call => call[0].maxMid)).toEqual(["99", "cursor-1", "cursor-2", "cursor-3", "cursor-4"]);
+  });
+
+  it("stops early when the server reports no more history", async () => {
+    let requested = 0;
+    vi.mocked(transport.fetchMessages).mockImplementation(async () => {
+      requested += 1;
+      return olderPage(`p${requested}`, 30, requested === 2 ? null : `cursor-${requested}`, requested < 2);
+    });
+
+    await controller.extendHistory();
+
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(requested).toBe(2);
+    expect(view.messages).toHaveLength(61);
+    expect(view.hasMoreHistory).toBe(false);
+    expect(view.nextCursor).toBeNull();
+    expect(view.searchExtending).toBe(false);
+  });
+
+  it("drops late pages when the conversation changed mid-run", async () => {
+    const pending = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);
+    const extending = controller.extendHistory();
+    controller.selectConversation("group:202");
+    await vi.advanceTimersByTimeAsync(0);
+    pending.resolve(olderPage("late", 100, "cursor-late"));
+    await extending;
+
+    const snapshot = controller.getSnapshot();
+    expect(snapshot.selectedKey).toBe("group:202");
+    expect(snapshot.conversations["group:202"].messages.map(entry => entry.id)).toEqual(["2023"]);
+    expect(snapshot.conversations["group:202"].searchExtending).toBe(false);
+    expect(snapshot.conversations["group:101"].messages.map(entry => entry.id)).toEqual(["1013"]);
+  });
+
+  it("keeps the pages already fetched when one page fails", async () => {
+    let requested = 0;
+    vi.mocked(transport.fetchMessages).mockImplementation(async () => {
+      requested += 1;
+      if (requested === 2) throw new Error("history page failed");
+      return olderPage(`p${requested}`, 100, `cursor-${requested}`);
+    });
+
+    await controller.extendHistory();
+
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(view.messages).toHaveLength(101);
+    expect(view.searchExtending).toBe(false);
+    expect(view.searchExtendError).toBe("history page failed");
+    expect(view.error).toBeNull();
+    expect(view.hasMoreHistory).toBe(true);
+  });
+
+  it("terminates instead of looping when the cursor does not move", async () => {
+    let requested = 0;
+    vi.mocked(transport.fetchMessages).mockImplementation(async request => {
+      requested += 1;
+      return olderPage(`p${requested}`, 10, String(request.maxMid));
+    });
+
+    await controller.extendHistory();
+
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(requested).toBe(1);
+    expect(view.hasMoreHistory).toBe(false);
+    expect(view.searchExtending).toBe(false);
+    expect(view.searchExtendError).toBeNull();
+  });
+
+  it("ignores a second extension while one is already running", async () => {
+    const pending = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);
+    const extending = controller.extendHistory();
+    expect(controller.getSnapshot().conversations["group:101"].searchExtending).toBe(true);
+    await controller.extendHistory();
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenCalledTimes(2);
+    pending.resolve(olderPage("first", 10, null, false));
+    await extending;
+    expect(controller.getSnapshot().conversations["group:101"].messages).toHaveLength(11);
+  });
+});

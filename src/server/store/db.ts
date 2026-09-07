@@ -2,14 +2,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { storeGlobals } from "./globals";
+import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
 
 const MEMORY_DATABASE = ":memory:";
 
 /**
- * Ordered schema migrations (ADR-0003 §storage). Append only: the index of a statement is its
+ * A migration step: DDL that SQL can express, or a function for a repair that it cannot
+ * (ADR-0004 §III). Both run inside the same per-version transaction.
+ */
+type Migration = string | ((database: DatabaseSync) => void);
+
+/**
+ * Ordered schema migrations (ADR-0003 §storage). Append only: the index of a step is its
  * version, and `schema_version` records how many of them have been applied.
  */
-const MIGRATIONS: string[] = [
+const MIGRATIONS: Migration[] = [
   `
   create table contacts (
     account_id        text not null,
@@ -66,6 +73,9 @@ const MIGRATIONS: string[] = [
   `
   alter table contacts add column position integer not null default 0;
   `,
+  // Repairs rows the old recall rule misjudged. A misjudgement was sticky and permanently
+  // suppressed the stored body and image, so refetching could not fix it (ADR-0004 §III).
+  reclassifyStoredRecalls,
 ];
 
 export function resolveDatabasePath(): string {
@@ -100,9 +110,14 @@ function migrate(database: DatabaseSync): void {
   }
 
   for (let version = appliedVersion; version < MIGRATIONS.length; version += 1) {
+    const migration = MIGRATIONS[version];
     database.exec("begin");
     try {
-      database.exec(MIGRATIONS[version]);
+      if (typeof migration === "string") {
+        database.exec(migration);
+      } else {
+        migration(database);
+      }
       database.prepare("update schema_version set version = ?").run(version + 1);
       database.exec("commit");
     } catch (migrationError: unknown) {

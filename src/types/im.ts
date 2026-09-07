@@ -1,3 +1,5 @@
+import type { MessageKind } from "@/domain/im/message-kind";
+
 export interface WeiboUser {
   id: number | string;
   name: string;
@@ -49,7 +51,14 @@ export interface WeiboMessage {
   type?: number;
   sub_type?: number;
   recall_status?: number;
+  /**
+   * The one kind this message has (ADR-0004 §I). Populated by `normalizeMessage`; consumers read
+   * it instead of re-deriving anything from `type` / `sub_type` / body text.
+   */
+  kind?: MessageKind;
+  /** @deprecated Read `kind === "recalled"`. Kept so existing callers keep compiling. */
   isRecalled?: boolean;
+  /** @deprecated Read `kind === "join-notice"`. Kept so existing callers keep compiling. */
   isJoinNotice?: boolean;
   group_chat_xinfo?: {
     at?: number;

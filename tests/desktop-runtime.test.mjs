@@ -263,7 +263,7 @@ for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]
       await expect(page.getByTestId("message-1011")).toHaveCount(0);
       await expect.poll(() => reads.includes("202")).toBe(true);
       await expect(page.getByTestId("message-2022")).toBeVisible({ timeout: 10000 });
-      await expect(page.getByTestId("conversation-group-202").locator("span.bg-rose-500")).toHaveCount(0);
+      await expect(page.getByTestId("conversation-group-202").getByTestId("conversation-unread-badge")).toHaveCount(0);
       await page.screenshot({ path: `artifacts/desktop-${engine.toLowerCase()}.png` });
     } finally { await browser.close(); }
   });

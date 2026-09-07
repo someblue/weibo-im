@@ -96,6 +96,44 @@ describe("Astro protocol acceptance", () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 302, headers: { location: "http://127.0.0.1/private" } }));
     expect((await imageRoute(new NextRequest("http://localhost/api/avatar?url=" + encodeURIComponent("https://upload.api.weibo.com/2/mss/msget?fid=123")))).status).toBe(502);
   });
+
+  it("follows a shared image to the CDN it redirects to, and drops the cookie on the way", async () => {
+    // `msget` answers with a 302 to the public copy rather than with bytes; refusing every
+    // redirect meant no shared image ever loaded (S-45).
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, {
+        status: 302, headers: { location: "https://wx2.sinaimg.cn/large/shared-unique-test.jpg" },
+      }))
+      .mockResolvedValueOnce(new Response("image", { headers: { "content-type": "image/jpeg" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("WEIBO_COOKIE", "SUB=redirect-contract-cookie");
+
+    const response = await imageRoute(new NextRequest(
+      "http://localhost/api/avatar?url=" + encodeURIComponent("https://upload.api.weibo.com/2/mss/msget?fid=abc")
+    ));
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The authenticated hop carries the session; the public CDN hop must not.
+    expect(fetchMock.mock.calls[0][0]).toContain("upload.api.weibo.com");
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBe("SUB=redirect-contract-cookie");
+    expect(fetchMock.mock.calls[1][0]).toContain("wx2.sinaimg.cn");
+    expect(fetchMock.mock.calls[1][1].headers.Cookie).toBeUndefined();
+  });
+
+  it("stops rather than chasing a redirect loop", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, {
+      status: 302, headers: { location: "https://upload.api.weibo.com/2/mss/msget?fid=loop" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("WEIBO_COOKIE", "SUB=loop-contract-cookie");
+
+    const response = await imageRoute(new NextRequest(
+      "http://localhost/api/avatar?url=" + encodeURIComponent("https://upload.api.weibo.com/2/mss/msget?fid=loop")
+    ));
+    expect(response.status).toBe(502);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(4);
+  });
 });
 
 describe("Astro client envelope acceptance", () => {

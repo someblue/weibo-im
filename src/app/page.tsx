@@ -112,6 +112,7 @@ export default function Home() {
     upstream,
     selectConversation,
     loadHistory,
+    extendHistory,
     markCurrentConversationAsRead,
     retryActiveConversationMessages,
     retryContacts,
@@ -150,7 +151,7 @@ export default function Home() {
   );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F5] text-stone-800 font-sans selection:bg-orange-200 selection:text-orange-900">
+    <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <ConversationList
         contacts={contacts}
         selectedKey={selectedKey}
@@ -197,7 +198,14 @@ export default function Home() {
             readError={activeState.readError}
             initialUnreadCount={activeState.initialUnreadCount}
             unreadBoundaryId={activeState.unreadBoundaryId}
+            searchExtending={activeState.searchExtending}
+            searchExtendError={activeState.searchExtendError}
             onLoadHistory={loadHistory}
+            // `extendHistory` takes an optional target count, so the click event must not be
+            // forwarded into it as one.
+            onExtendHistory={() => {
+              void extendHistory();
+            }}
             onToggleMute={toggleMute}
             onMarkRead={markCurrentConversationAsRead}
             onRetryMessages={retryActiveConversationMessages}
@@ -212,7 +220,7 @@ export default function Home() {
               // The library mirrors `id` onto `data-testid`, so this is also the Playwright hook.
               id="agent-panel-resize-handle"
               aria-label="调整 Agent 面板宽度"
-              className="w-1 bg-[#E5DFD5] transition-colors hover:bg-orange-300 focus-visible:ring-orange-400"
+              className="w-1 bg-border transition-colors hover:bg-primary/40 focus-visible:ring-ring"
             />
             <ResizablePanel
               id="agent-side-panel"

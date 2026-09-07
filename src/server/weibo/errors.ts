@@ -1,5 +1,7 @@
-import { NextResponse } from "next/server";
-
+/**
+ * Error taxonomy only. The `NextResponse` mapping lives in `./http` so that non-route consumers
+ * (store, read-through service, CLI) can classify failures without pulling in `next/server`.
+ */
 export class WeiboApiError extends Error {
   public readonly statusCode: number;
   public readonly errorCode: string;
@@ -61,61 +63,10 @@ export class UpstreamNetworkError extends WeiboApiError {
   }
 }
 
-function sanitizeErrorMessage(rawMessage: string): string {
+/** Upstream text can echo session cookies and local paths; never forward either verbatim. */
+export function sanitizeErrorMessage(rawMessage: string): string {
   let sanitized = rawMessage.replace(/SUB=[^;]+/gi, "SUB=[REDACTED]");
   sanitized = sanitized.replace(/Cookie:[^\r\n]+/gi, "Cookie: [REDACTED]");
   sanitized = sanitized.replace(/([A-Za-z]:)?[/\\][\w.\-_/\\]+/g, "[PATH]");
   return sanitized;
-}
-
-export function toErrorResponse(error: unknown): NextResponse {
-  if (error instanceof WeiboApiError) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: {
-          code: error.errorCode,
-          message: sanitizeErrorMessage(error.message),
-        },
-      },
-      { status: error.statusCode, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
-
-  if (error instanceof DOMException && error.name === "TimeoutError") {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: {
-          code: "UPSTREAM_TIMEOUT",
-          message: "Upstream request timed out",
-        },
-      },
-      { status: 504, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
-
-  if (error instanceof Error) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: {
-          code: "INTERNAL_ERROR",
-          message: "An unexpected internal error occurred",
-        },
-      },
-      { status: 500, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
-
-  return NextResponse.json(
-    {
-      ok: false,
-      error: {
-        code: "INTERNAL_ERROR",
-        message: "An unexpected internal error occurred",
-      },
-    },
-    { status: 500, headers: { "Cache-Control": "private, no-store" } }
-  );
 }

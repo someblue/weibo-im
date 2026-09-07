@@ -29,7 +29,7 @@ open "src-tauri/target/release/bundle/macos/Weibo IM.app"
 
 首次使用：将自己的会话 JSON 安全放到 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`（目录700、文件600）；不复制到 App 内。当前没有图形化登录/钥匙串集成；过期时更新此私有文件再重试。开发版的 `.local` 与桌面数据目录相互独立。
 
-App 仅监听 `127.0.0.1:43183` 并采用每次启动认证，不能直接用浏览器裸访问该地址（ADR-0003 决定移除该认证，S-38 阶段 1 落地前仍然有效）。`desktop.log` 与 `runtime.json` 位于同一应用数据目录，后者不含 token。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。
+App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机进程与浏览器都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。
 
 本版本为本机 arm64 内部构建，未做 Developer ID 公证与自动升级。不同机器需配置其自己的会话；不能宣称完整跨平台发布。
 
@@ -64,6 +64,8 @@ pnpm test:desktop
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
 - `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权移除的决策与冻结契约；持久离线历史需要配置 `WEIBO_ACCOUNT_ID`。
+
+侧边栏可以直接唤起本机的 Claude Code 或 Codex，通过 ACP 协议交互，Agent 用随包的只读 `weibo-im` CLI 自行查阅会话与消息。Agent 以 full access 运行且不弹权限确认，工作目录是应用数据目录下的 `agent/`。
 - `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。
 - `docs/testing/task-breakdown.md`：Astro/Gemini 分工、接口合同。
 - `docs/testing/gemini-*-report.md`：前一轮历史实现记录，不是当前桌面验收依据。

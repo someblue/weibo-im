@@ -40,6 +40,18 @@ export interface SyntheticContact {
 
 export const SYNTHETIC_ACCOUNT_ID = "test-account";
 
+/** Read-through envelope for a successful upstream refresh (ADR-0003 `UpstreamStatus`). */
+export const SYNTHETIC_UPSTREAM_OK = {
+  status: "ok" as const,
+  fetchedAt: 1700000000,
+};
+
+export const SYNTHETIC_UPSTREAM_UNREACHABLE = {
+  status: "unreachable" as const,
+  fetchedAt: 1700000000,
+  error: { code: "UPSTREAM_TIMEOUT", message: "Upstream request timed out" },
+};
+
 export const SYNTHETIC_CONTACT_GROUP_101: SyntheticContact = {
   user: {
     id: "101",
@@ -117,17 +129,18 @@ export const SYNTHETIC_CONTACT_DM_303: SyntheticContact = {
 };
 
 export const SYNTHETIC_CONTACTS_RESPONSE = {
-  source: "live",
+  ok: true,
   accountId: SYNTHETIC_ACCOUNT_ID,
   contacts: [
     SYNTHETIC_CONTACT_GROUP_101,
     SYNTHETIC_CONTACT_GROUP_202,
     SYNTHETIC_CONTACT_DM_303,
   ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
 };
 
 export const SYNTHETIC_MESSAGES_GROUP_101 = {
-  source: "live",
+  ok: true,
   accountId: SYNTHETIC_ACCOUNT_ID,
   conversationKey: "group:101",
   messages: [
@@ -165,12 +178,13 @@ export const SYNTHETIC_MESSAGES_GROUP_101 = {
       isSelf: false,
     },
   ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
   hasMore: true,
   nextCursor: "1001",
 };
 
 export const SYNTHETIC_MESSAGES_GROUP_202 = {
-  source: "live",
+  ok: true,
   accountId: SYNTHETIC_ACCOUNT_ID,
   conversationKey: "group:202",
   messages: [
@@ -186,12 +200,13 @@ export const SYNTHETIC_MESSAGES_GROUP_202 = {
       isSelf: false,
     },
   ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
   hasMore: false,
   nextCursor: null,
 };
 
 export const SYNTHETIC_MESSAGES_DM_303 = {
-  source: "live",
+  ok: true,
   accountId: SYNTHETIC_ACCOUNT_ID,
   conversationKey: "dm:303",
   messages: [
@@ -207,6 +222,7 @@ export const SYNTHETIC_MESSAGES_DM_303 = {
       isSelf: false,
     },
   ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
   hasMore: false,
   nextCursor: null,
 };

@@ -1,13 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
+import type { PollResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
-import { pollMessages } from "@/server/weibo/service";
+import { readLatestMessages } from "@/server/im/read-through";
 import {
   parseStringId,
   parseBooleanParam,
   parseSinceTime,
-  buildConversationKey,
 } from "@/server/weibo/validation";
-import { SessionMissingError, toErrorResponse } from "@/server/weibo/errors";
+import { SessionMissingError } from "@/server/weibo/errors";
+import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
@@ -22,26 +23,20 @@ export async function GET(request: NextRequest) {
   try {
     const activeId = parseStringId(searchParams.get("activeId"), "activeId");
     const isGroup = parseBooleanParam(searchParams.get("isGroup"), "isGroup");
-    const sinceTime = parseSinceTime(searchParams.get("sinceTime"));
+    // Validated for contract stability only: a wall-clock second is not a reliable cursor
+    // (ADR-0001), so the poll serves the same latest page the store read-through produces.
+    parseSinceTime(searchParams.get("sinceTime"));
 
-    const newMessages = await pollMessages(
-      session.cookie,
-      {
-        activeId,
-        isGroup,
-        sinceTime,
-      },
-      session.ownUserId
-    );
+    const result = await readLatestMessages(session, { id: activeId, isGroup });
 
-    const conversationKey = buildConversationKey(activeId, isGroup);
-
-    return NextResponse.json({
+    const body: PollResponse = {
       ok: true,
       accountId: session.accountId,
-      conversationKey,
-      newMessages,
-    }, { headers: { "Cache-Control": "private, no-store" } });
+      conversationKey: result.conversationKey,
+      newMessages: result.newMessages,
+      upstream: result.upstream,
+    };
+    return jsonResponse(body);
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

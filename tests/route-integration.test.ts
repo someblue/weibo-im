@@ -4,18 +4,25 @@ import { GET as getContacts } from "@/app/api/weibo/contacts/route";
 import { GET as getMessages } from "@/app/api/weibo/messages/route";
 import { GET as getPoll } from "@/app/api/weibo/poll/route";
 import { POST as postRead } from "@/app/api/weibo/read/route";
+import { GET as getSearch } from "@/app/api/weibo/search/route";
 import { GET as getAvatar } from "@/app/api/avatar/route";
+import { resetStoreForTests } from "@/server/store";
+import { settleBackfillsForTests } from "@/server/im/read-through";
 
 describe("Route Integration Contracts", () => {
   const originalFetch = global.fetch;
   const originalCookie = process.env.WEIBO_COOKIE;
 
   beforeEach(() => {
+    // Routes now read through SQLite: without a rebuild, a TTL-fresh scope from the previous
+    // case would answer the next one from the store instead of the mocked upstream.
+    resetStoreForTests();
     delete process.env.WEIBO_COOKIE;
     process.env.WEIBO_SESSION_FILE = "nonexistent-session-file-for-tests.json";
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await settleBackfillsForTests();
     global.fetch = originalFetch;
     if (originalCookie !== undefined) {
       process.env.WEIBO_COOKIE = originalCookie;
@@ -152,8 +159,95 @@ describe("Route Integration Contracts", () => {
       const responseItem = await getMessages(requestItem);
       expect(responseItem.status).toBeGreaterThanOrEqual(400);
       const payload = await responseItem.json();
-      expect(payload.source).not.toBe("fallback");
+      expect(payload.messages).toBeUndefined();
       expect(payload.ok).toBe(false);
+    });
+  });
+
+  describe("Read-Through Envelope", () => {
+    beforeEach(() => {
+      process.env.WEIBO_COOKIE = "fake-test-only";
+    });
+
+    it("labels a successful read as reachable and drops the provenance field", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: "4001", text: "读穿消息", time: 1700000400 }] }),
+      });
+
+      const requestItem = new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true");
+      const responseItem = await getMessages(requestItem);
+      const payload = await responseItem.json();
+
+      expect(responseItem.status).toBe(200);
+      expect(payload.ok).toBe(true);
+      expect(payload).not.toHaveProperty("source");
+      expect(payload.upstream.status).toBe("ok");
+      expect(typeof payload.upstream.fetchedAt).toBe("number");
+      expect(payload.conversationKey).toBe("group:101");
+      expect(payload.nextCursor).toBe("4001");
+    });
+
+    it("serves local history with an unreachable upstream once rows exist", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: "4101", text: "落库消息", time: 1700000410 }] }),
+      });
+      await getMessages(new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true"));
+      await settleBackfillsForTests();
+
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        statusText: "Server Error",
+        json: async () => ({}),
+      });
+      // A cursor below every covered interval, so neither the TTL nor coverage can mask the failure.
+      const responseItem = await getMessages(
+        new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true&maxMid=4000")
+      );
+      const payload = await responseItem.json();
+
+      expect(responseItem.status).toBe(200);
+      expect(payload.ok).toBe(true);
+      expect(payload.upstream.status).toBe("unreachable");
+      expect(payload.upstream.error.code).toBe("UPSTREAM_ERROR");
+    });
+
+    it("returns local search hits without touching upstream", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          messages: [{ id: "4201", text: "可搜索的关键词内容", time: 1700000420 }],
+        }),
+      });
+      await getMessages(new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true"));
+      await settleBackfillsForTests();
+
+      const upstreamCallsBeforeSearch = vi.mocked(global.fetch).mock.calls.length;
+      const responseItem = getSearch(
+        new NextRequest("http://localhost:3107/api/weibo/search?q=" + encodeURIComponent("关键词"))
+      );
+      const payload = await responseItem.json();
+
+      expect(responseItem.status).toBe(200);
+      expect(payload.ok).toBe(true);
+      expect(payload.query).toBe("关键词");
+      expect(payload.hits).toHaveLength(1);
+      expect(payload.hits[0].conversationKey).toBe("group:101");
+      expect(payload.hits[0].message.id).toBe("4201");
+      expect(vi.mocked(global.fetch).mock.calls.length).toBe(upstreamCallsBeforeSearch);
+    });
+
+    it("rejects a search without a query", async () => {
+      const responseItem = getSearch(new NextRequest("http://localhost:3107/api/weibo/search"));
+      expect(responseItem.status).toBe(400);
+      const payload = await responseItem.json();
+      expect(payload.ok).toBe(false);
+      expect(payload.error.code).toBe("INVALID_PARAMS");
     });
   });
 

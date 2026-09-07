@@ -1,22 +1,62 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import os from "node:os";
 import { chromium, webkit, expect } from "@playwright/test";
 
-const token = randomBytes(32).toString("hex");
 const port = 43184;
 const origin = `http://127.0.0.1:${port}`;
-const cookie = `weibo-desktop=${token}`;
+const adapterPackages = ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"];
 let child;
 let directory;
 let manifest;
 let output = "";
+
+function launcherEnvironment(overrides = {}) {
+  return {
+    HOME: process.env.HOME,
+    PATH: "/usr/bin:/bin",
+    WEIBO_DESKTOP_PARENT_PID: String(process.pid),
+    PORT: String(port),
+    WEIBO_SESSION_FILE: path.join(directory, "missing-session.json"),
+    ...overrides,
+  };
+}
+
+// Runs the relocated payload's own Node from outside the payload with a bare PATH, so nothing
+// from the developer's toolchain or the repository can satisfy a lookup.
+function runBundledNode(args, environment = {}) {
+  return spawnSync(path.join(directory, "node"), args, {
+    cwd: os.tmpdir(),
+    encoding: "utf8",
+    env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin", ...environment },
+  });
+}
+
+function symlinksUnder(root) {
+  const links = [];
+  for (const entry of readdirSync(root)) {
+    const filename = path.join(root, entry);
+    const stats = lstatSync(filename);
+    if (stats.isSymbolicLink()) links.push(filename);
+    else if (stats.isDirectory()) links.push(...symlinksUnder(filename));
+  }
+  return links;
+}
+
+// Sends a request with an explicit Host header; fetch() refuses to override Host, so use node:http directly.
+function statusWithHost(host, pathname = "/api/desktop/health") {
+  return new Promise((resolve, reject) => {
+    http.get(`${origin}${pathname}`, { headers: { host } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on("error", reject);
+  });
+}
 
 before(async () => {
   mkdirSync("artifacts", { recursive: true });
@@ -25,9 +65,7 @@ before(async () => {
   manifest = JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8"));
   child = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
     cwd: directory,
-    env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin", WEIBO_DESKTOP_TOKEN: token,
-      WEIBO_DESKTOP_PARENT_PID: String(process.pid), WEIBO_DESKTOP_PORT: String(port),
-      WEIBO_SESSION_FILE: path.join(directory, "missing-session.json") },
+    env: launcherEnvironment(),
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", bytes => { output += bytes; });
@@ -35,7 +73,7 @@ before(async () => {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null) throw new Error(`Server exited: ${output}`);
     try {
-      const response = await fetch(`${origin}/api/desktop/health`, { headers: { "x-weibo-desktop-token": token } });
+      const response = await fetch(`${origin}/api/desktop/health`);
       if (response.ok) return;
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -51,70 +89,134 @@ after(async () => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-test("relocated bundled Node serves exact build without system Node, pnpm, or port 3000", async () => {
-  const response = await fetch(`${origin}/api/desktop/health`, { headers: { "x-weibo-desktop-token": token } });
+test("relocated bundled Node serves exact build without system Node, pnpm, port 3000, tokens, or cookies", async () => {
+  const response = await fetch(`${origin}/api/desktop/health`);
+  assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { service: "weibo-im-desktop", buildId: manifest.buildId, revision: manifest.revision });
-  const html = await (await fetch(origin, { headers: { cookie } })).text();
+  const page = await fetch(origin);
+  assert.equal(page.status, 200);
+  const html = await page.text();
   const asset = html.match(/src="([^"]+\.js[^\"]*)"/)[1];
-  assert.equal((await fetch(new URL(asset, origin), { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(new URL(asset, origin))).status, 200);
 });
 
-test("unauthenticated, wrong-token, and foreign-origin requests cannot access desktop APIs", async () => {
-  assert.equal((await fetch(`${origin}/api/weibo/contacts`)).status, 401);
-  assert.equal((await fetch(`${origin}/desktop-start?token=wrong`)).status, 401);
-  assert.equal((await fetch(`${origin}/api/weibo/read`, { method: "POST", headers: { cookie, origin: "https://example.com" } })).status, 403);
-  const foreignHostStatus = await new Promise(resolve => {
-    http.get(`${origin}/api/weibo/contacts`, { headers: { cookie, host: "example.com" } }, response => {
-      response.resume();
-      resolve(response.statusCode);
-    });
-  });
-  assert.equal(foreignHostStatus, 403);
+test("Host allow list admits loopback names and refuses everything else (ADR-0003 D2)", async () => {
+  assert.equal(await statusWithHost(`127.0.0.1:${port}`), 200);
+  assert.equal(await statusWithHost(`localhost:${port}`), 200);
+  assert.equal(await statusWithHost("example.com"), 403);
+  assert.equal(await statusWithHost(`127.0.0.1:${port + 1}`), 403);
+  assert.equal(await statusWithHost("example.com", "/"), 403);
+  assert.equal(await statusWithHost("example.com", "/api/weibo/contacts"), 403);
 });
 
-test("bootstrap is private and missing Weibo credentials yield an error, never sample history", async () => {
-  const response = await fetch(`${origin}/desktop-start?token=${token}`, { redirect: "manual" });
-  assert.equal(response.status, 307);
-  assert.match(response.headers.get("set-cookie"), /HttpOnly/);
-  assert.match(response.headers.get("set-cookie"), /SameSite=strict/i);
-  assert.equal(new URL(response.headers.get("location"), origin).href, `${origin}/`);
+test("missing Weibo credentials yield a session error, never sample history", async () => {
   for (const endpoint of ["contacts", "messages?id=101&isGroup=true"]) {
-    const result = await fetch(`${origin}/api/weibo/${endpoint}`, { headers: { cookie } });
+    const result = await fetch(`${origin}/api/weibo/${endpoint}`);
     assert.equal(result.status, 401);
-    assert.equal((await result.json()).ok, false);
+    const body = await result.json();
+    assert.equal(body.ok, false);
+    assert.equal(body.error.code, "SESSION_MISSING");
   }
 });
 
 test("occupied port fails instead of reusing a different service", async () => {
   const duplicate = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
-    cwd: directory, stdio: "ignore", env: { WEIBO_DESKTOP_TOKEN: "another-token",
-      WEIBO_DESKTOP_PARENT_PID: String(process.pid), WEIBO_DESKTOP_PORT: String(port),
-      WEIBO_SESSION_FILE: path.join(directory, "missing-session.json") },
+    cwd: directory, stdio: "ignore", env: launcherEnvironment(),
   });
   const timeout = setTimeout(() => duplicate.kill(), 5000);
   try {
     const [code] = await once(duplicate, "exit");
     assert.equal(code, 1);
-    assert.equal((await fetch(`${origin}/api/desktop/health`, { headers: { cookie } })).status, 200);
+    assert.equal((await fetch(`${origin}/api/desktop/health`)).status, 200);
   } finally { clearTimeout(timeout); }
 });
 
-test("same-origin production read reaches validation, not a false internal-host CSRF rejection", async () => {
+test("read reaches parameter validation regardless of Origin: no CSRF origin check remains", async () => {
   const session = path.join(directory, "missing-session.json");
   writeFileSync(session, JSON.stringify({ cookie: "synthetic-not-a-real-weibo-session" }), { mode: 0o600 });
   try {
-    const response = await fetch(`${origin}/api/weibo/read`, { method: "POST",
-      headers: { cookie, Origin: origin, "Content-Type": "application/json" }, body: "{}" });
-    assert.equal(response.status, 400);
-    assert.equal((await response.json()).ok, false);
+    for (const requestOrigin of [origin, "https://example.com"]) {
+      const response = await fetch(`${origin}/api/weibo/read`, { method: "POST",
+        headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: "{}" });
+      assert.equal(response.status, 400, `Origin ${requestOrigin}`);
+      const body = await response.json();
+      assert.equal(body.ok, false);
+      assert.equal(body.error.code, "INVALID_PARAMS");
+    }
   } finally { rmSync(session); }
+});
+
+test("payload ships the CLI bundle and its shim, runnable by the bundled Node (ADR-0003 D6, D10)", () => {
+  const cli = path.join(directory, "cli");
+  for (const name of ["cli.cjs", "weibo-im"]) {
+    assert.ok(manifest.files[`cli/${name}`], `${name} is listed in the manifest`);
+    assert.equal(statSync(path.join(cli, name)).mode & 0o111, 0o111, `${name} is executable`);
+  }
+  assert.ok(readFileSync(path.join(cli, "weibo-im"), "utf8").startsWith("#!/bin/sh\n"));
+  const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
+  assert.equal(bundle.status, 0, bundle.stderr);
+  assert.match(bundle.stdout, /^weibo-im - read-only access to the local Weibo IM desktop app/);
+  // PATH holds no node, so succeeding here proves the shim found the bundled one beside it
+  // rather than falling back, and that the lookup survives relocation.
+  const shim = spawnSync(path.join(cli, "weibo-im"), ["--help"], {
+    cwd: os.tmpdir(), encoding: "utf8", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
+  });
+  assert.equal(shim.status, 0, shim.stderr);
+  assert.equal(shim.stdout, bundle.stdout);
+});
+
+test("payload ships both ACP adapters as a plain node_modules tree the bundled Node resolves (ADR-0003 D7, D10)", () => {
+  const root = path.join(directory, "adapters");
+  for (const name of adapterPackages) {
+    const installed = JSON.parse(readFileSync(path.join(root, "node_modules", name, "package.json"), "utf8")).version;
+    assert.equal(manifest.adapters[name], installed, `${name} version recorded in the manifest`);
+    assert.ok(manifest.files[`adapters/node_modules/${name}/dist/index.js`], `${name} entry is listed in the manifest`);
+  }
+  for (const name of [`@openai/codex-${process.platform}-${process.arch}`, `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`]) {
+    assert.ok(existsSync(path.join(root, "node_modules", name, "package.json")), `${name} platform package shipped`);
+  }
+  // Resolution runs from outside the payload with only the adapter root as a hint, the way the ACP service will look them up.
+  const probe = runBundledNode(
+    ["-p", `JSON.stringify(${JSON.stringify(adapterPackages)}.map(name => require.resolve(name + "/dist/index.js", { paths: [process.env.WEIBO_IM_ADAPTER_ROOT] })))`],
+    { WEIBO_IM_ADAPTER_ROOT: root },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
+  const realRoot = realpathSync(root);
+  for (const resolved of JSON.parse(probe.stdout)) assert.ok(resolved.startsWith(`${realRoot}/node_modules/`), resolved);
+  // npm leaves only relative .bin links behind; every one of them must stay inside the relocated payload.
+  const payloadRoot = realpathSync(directory);
+  for (const link of symlinksUnder(root)) assert.ok(realpathSync(link).startsWith(`${payloadRoot}/`), `symlink escapes payload: ${link}`);
+});
+
+test("launcher points the server at the payload's CLI directory and adapter root, ignoring inherited values", () => {
+  // Intercept the server require so the launcher's environment can be read without starting a second server.
+  const probe = path.join(directory, "launcher-probe.cjs");
+  writeFileSync(probe, `const Module = require("node:module");
+const original = Module.prototype.require;
+Module.prototype.require = function (id) {
+  if (id.endsWith("server.js")) {
+    process.stdout.write(JSON.stringify({ cli: process.env.WEIBO_IM_CLI_DIR, adapters: process.env.WEIBO_IM_ADAPTER_ROOT }));
+    process.exit(0);
+  }
+  return original.apply(this, arguments);
+};
+`);
+  try {
+    const result = spawnSync(path.join(directory, "node"), ["--require", probe, path.join(directory, "launcher.cjs")], {
+      cwd: directory, encoding: "utf8",
+      env: launcherEnvironment({ WEIBO_IM_CLI_DIR: "/elsewhere/cli", WEIBO_IM_ADAPTER_ROOT: "/elsewhere/adapters" }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    // Node resolves the main module through realpath, so __dirname-derived values are canonical paths.
+    const payloadRoot = realpathSync(directory);
+    assert.deepEqual(JSON.parse(result.stdout), { cli: path.join(payloadRoot, "cli"), adapters: path.join(payloadRoot, "adapters") });
+  } finally { rmSync(probe); }
 });
 
 test("server exits when its owning process no longer exists", async () => {
   const orphan = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
-    cwd: directory, stdio: "ignore", env: { WEIBO_DESKTOP_TOKEN: "orphan-test-token",
-      WEIBO_DESKTOP_PARENT_PID: "99999999", WEIBO_DESKTOP_PORT: "43185",
-      WEIBO_SESSION_FILE: path.join(directory, "missing-session.json") },
+    cwd: directory, stdio: "ignore",
+    env: launcherEnvironment({ WEIBO_DESKTOP_PARENT_PID: "99999999", PORT: "43185" }),
   });
   const timeout = setTimeout(() => orphan.kill(), 5000);
   try {
@@ -131,14 +233,16 @@ for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       const accountId = "desktop-synthetic-account";
+      const upstream = { status: "ok", fetchedAt: 1700000000 };
       const reads = [];
       const message = (id, text) => ({ id, content: text, text, time: 1700000000, sender_id: "9001", sender_screen_name: "测试成员" });
-      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { source: "live", accountId,
+      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { ok: true, accountId, upstream,
         contacts: ["101", "202"].map(id => ({ user: { id, type: 2, name: `测试群${id}`, screen_name: `测试群${id}` },
           message: message(`${id}1`, `会话${id}最新内容`), unread_count: reads.includes(id) ? 0 : 2 })) } }));
       await page.route("**/api/weibo/messages*", route => {
         const id = new URL(route.request().url()).searchParams.get("id");
-        return route.fulfill({ json: { source: "live", accountId, conversationKey: `group:${id}`, messages: [message(`${id}1`, `会话${id}最新内容`)], hasMore: false, nextCursor: null } });
+        return route.fulfill({ json: { ok: true, accountId, upstream, conversationKey: `group:${id}`,
+          messages: [message(`${id}1`, `会话${id}最新内容`)], hasMore: false, nextCursor: null } });
       });
       await page.route("**/api/weibo/read", route => {
         const id = route.request().postDataJSON().id;
@@ -147,10 +251,10 @@ for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]
       });
       await page.route("**/api/weibo/poll*", route => {
         const id = new URL(route.request().url()).searchParams.get("activeId");
-        return route.fulfill({ json: { ok: true, accountId, conversationKey: `group:${id}`,
+        return route.fulfill({ json: { ok: true, accountId, upstream, conversationKey: `group:${id}`,
           newMessages: [{ ...message(`${id}2`, `会话${id}轮询新增`), time: 1700000010 }] } });
       });
-      await page.goto(`${origin}/desktop-start?token=${token}`);
+      await page.goto(`${origin}/`);
       try { await expect(page.getByTestId("message-1011")).toBeVisible(); }
       catch { throw new Error(JSON.stringify({ errors, body: await page.locator("body").innerText() })); }
       await expect.poll(() => reads.includes("101")).toBe(true);

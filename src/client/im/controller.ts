@@ -1,8 +1,8 @@
 import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
+import type { UpstreamStatus } from "@/types/api";
 import { getContactConversationKey, parseConversationKey } from "@/domain/im/conversation";
 import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import * as transport from "@/client/im/transport";
-import { applyArchiveToMessageList, loadArchivedMap, persistArchivedMessages } from "@/client/im/archive";
 import { playMessageSound, sendDesktopNotification } from "@/client/im/notifications";
 
 export interface ConversationViewState {
@@ -25,6 +25,8 @@ export interface ImSnapshot {
   contactsError: string | null;
   selectedKey: string | null;
   conversations: Record<string, ConversationViewState>;
+  /** Whether the server could reach Weibo for the most recent read; null before the first one. */
+  upstream: UpstreamStatus | null;
 }
 
 export interface ControllerOptions {
@@ -43,7 +45,7 @@ type RequestKind = "load" | "history" | "poll" | "read";
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", contacts: [], contactsLoading: true, contactsError: null,
-    selectedKey: null, conversations: {},
+    selectedKey: null, conversations: {}, upstream: null,
   };
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
@@ -121,7 +123,7 @@ export class ImController {
     this.acknowledgedLatest.clear();
     this.notified.clear();
     this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
-      contactsLoading: false, contactsError: message });
+      contactsLoading: false, contactsError: message, upstream: null });
   }
 
   private handleFailure(error: unknown): string {
@@ -161,7 +163,8 @@ export class ImController {
       if (wasEmpty || !existing.size) {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
-      this.publish({ accountId: result.accountId, contacts, contactsLoading: false, contactsError: null });
+      this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
+        contactsError: null, upstream: result.upstream });
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
         else { this.cancelSelection(); this.publish({ selectedKey: null }); }
@@ -191,13 +194,6 @@ export class ImController {
     void this.loadConversation();
   };
 
-  private archive(key: string, messages: WeiboMessage[]) {
-    const accountId = this.snapshot.accountId;
-    const resolved = applyArchiveToMessageList(messages, loadArchivedMap(accountId, key));
-    persistArchivedMessages(accountId, key, messages);
-    return resolved;
-  }
-
   loadConversation = async () => {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.accountId) return;
@@ -210,7 +206,8 @@ export class ImController {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
-      const messages = this.archive(key, mergeMessages([], result.messages));
+      const messages = mergeMessages([], result.messages);
+      this.publish({ upstream: result.upstream });
       this.patchView(key, { messages, loading: false, hasMoreHistory: result.hasMore,
         nextCursor: result.nextCursor, unreadBoundaryId: openingUnread > 0 && messages.length
           ? getMessageId(messages[Math.max(0, messages.length - openingUnread)]) : null });
@@ -233,7 +230,8 @@ export class ImController {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
-      this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, this.archive(key, result.messages)),
+      this.publish({ upstream: result.upstream });
+      this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
         loadingHistory: false, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
         nextCursor: result.nextCursor });
     } catch (error) {
@@ -259,8 +257,9 @@ export class ImController {
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
       const knownIds = new Set(before.map(getMessageId));
-      const incoming = mergeMessages([], this.archive(key, result.newMessages));
+      const incoming = mergeMessages([], result.newMessages);
       const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
+      this.publish({ upstream: result.upstream });
       this.patchView(key, { messages: mergeMessages(before, incoming), error: null });
       const received = fresh.filter(message => !message.isSelf);
       if (received.length) {

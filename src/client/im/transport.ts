@@ -1,5 +1,14 @@
-import { WeiboContact, WeiboMessage } from "@/types/im";
+import { WeiboContact } from "@/types/im";
+import type {
+  ContactsResponse,
+  MessagesResponse,
+  PollResponse,
+  ReadResponse,
+  UpstreamStatus,
+} from "@/types/api";
 import { makeConversationKey } from "@/domain/im/conversation";
+
+export type { ContactsResponse, MessagesResponse, PollResponse, ReadResponse, UpstreamStatus };
 
 export class ImTransportError extends Error {
   status: number;
@@ -30,6 +39,36 @@ function assertMessageList(messages: unknown) {
       !["string", "number"].includes(typeof message.id) || !String(message.id))) {
     throw new ImTransportError("Invalid message list response", 502, "PROTOCOL_ERROR");
   }
+}
+
+/**
+ * Read-through responses no longer say where the rows came from; they say whether Weibo was
+ * reachable for this read (ADR-0003). Both fields are part of the contract, so a payload without
+ * them is a protocol error rather than a silently degraded success.
+ */
+function assertEnvelope(payload: Record<string, unknown>): UpstreamStatus {
+  if (payload.ok !== true) {
+    throw new ImTransportError("Response is not a success envelope", 502, "PROTOCOL_ERROR");
+  }
+  const upstream = payload.upstream;
+  if (!upstream || typeof upstream !== "object" || Array.isArray(upstream)) {
+    throw new ImTransportError("Missing upstream status in response", 502, "PROTOCOL_ERROR");
+  }
+  const status = (upstream as Record<string, unknown>).status;
+  const fetchedAt = (upstream as Record<string, unknown>).fetchedAt;
+  const upstreamError = (upstream as Record<string, unknown>).error;
+  if (status !== "ok" && status !== "unreachable") {
+    throw new ImTransportError("Invalid upstream status in response", 502, "PROTOCOL_ERROR");
+  }
+  if (fetchedAt !== null && typeof fetchedAt !== "number") {
+    throw new ImTransportError("Invalid upstream fetch timestamp", 502, "PROTOCOL_ERROR");
+  }
+  if (upstreamError !== undefined &&
+      (!upstreamError || typeof upstreamError !== "object" ||
+       typeof (upstreamError as Record<string, unknown>).code !== "string")) {
+    throw new ImTransportError("Invalid upstream error in response", 502, "PROTOCOL_ERROR");
+  }
+  return upstream as unknown as UpstreamStatus;
 }
 
 async function extractErrorDetails(response: Response): Promise<{ message: string; code: string }> {
@@ -73,12 +112,6 @@ async function extractErrorDetails(response: Response): Promise<{ message: strin
   };
 }
 
-export interface ContactsResponse {
-  source: string;
-  accountId: string;
-  contacts: WeiboContact[];
-}
-
 export async function fetchContacts(options?: {
   signal?: AbortSignal;
   expectedAccountId?: string;
@@ -95,7 +128,8 @@ export async function fetchContacts(options?: {
 
   const payload = await response.json();
   assertIdentity(payload, options?.expectedAccountId);
-  if (payload.source !== "live" || !Array.isArray(payload.contacts) || payload.contacts.some((contact: WeiboContact) =>
+  const upstream = assertEnvelope(payload);
+  if (!Array.isArray(payload.contacts) || payload.contacts.some((contact: WeiboContact) =>
     !contact?.user || ![1, 2].includes(contact.user.type || 0) || !contact.user.id || !contact.message ||
     !Number.isFinite(contact.unread_count) || contact.unread_count < 0)) {
     throw new ImTransportError("Invalid contacts response", 502, "PROTOCOL_ERROR");
@@ -108,19 +142,11 @@ export async function fetchContacts(options?: {
   }
 
   return {
-    source: payload.source || "live",
+    ok: true,
     accountId,
     contacts: contactsList,
+    upstream,
   };
-}
-
-export interface MessagesResponse {
-  source: string;
-  accountId: string;
-  conversationKey: string;
-  messages: WeiboMessage[];
-  hasMore: boolean;
-  nextCursor: string | null;
 }
 
 export async function fetchMessages(params: {
@@ -151,8 +177,9 @@ export async function fetchMessages(params: {
 
   const payload = await response.json();
   assertIdentity(payload, params.expectedAccountId, expectedConversationKey);
+  const upstream = assertEnvelope(payload);
   assertMessageList(payload.messages);
-  if (payload.source !== "live" || typeof payload.hasMore !== "boolean" ||
+  if (typeof payload.hasMore !== "boolean" ||
       !(payload.nextCursor === null || typeof payload.nextCursor === "string")) {
     throw new ImTransportError("Invalid pagination response", 502, "PROTOCOL_ERROR");
   }
@@ -169,20 +196,14 @@ export async function fetchMessages(params: {
   }
 
   return {
-    source: payload.source || "live",
+    ok: true,
     accountId,
     conversationKey,
     messages: messagesList,
     hasMore: Boolean(payload.hasMore),
     nextCursor: payload.nextCursor || null,
+    upstream,
   };
-}
-
-export interface PollResponse {
-  ok: boolean;
-  accountId: string;
-  conversationKey: string;
-  newMessages: WeiboMessage[];
 }
 
 export async function fetchPoll(params: {
@@ -211,13 +232,8 @@ export async function fetchPoll(params: {
 
   const payload = await response.json();
   assertIdentity(payload, params.expectedAccountId, expectedConversationKey);
+  const upstream = assertEnvelope(payload);
   assertMessageList(payload.newMessages);
-  if (payload.ok !== true) throw new ImTransportError("Invalid poll response", 502, "PROTOCOL_ERROR");
-  if (payload.ok === false) {
-    const errorMessage = payload.error?.message || "Poll request failed";
-    const errorCode = payload.error?.code || "POLL_FAILED";
-    throw new ImTransportError(errorMessage, 500, errorCode);
-  }
 
   const accountId = payload.accountId;
   const conversationKey = payload.conversationKey;
@@ -235,13 +251,8 @@ export async function fetchPoll(params: {
     accountId,
     conversationKey,
     newMessages: Array.isArray(payload.newMessages) ? payload.newMessages : [],
+    upstream,
   };
-}
-
-export interface ReadResponse {
-  ok: boolean;
-  accountId: string;
-  conversationKey: string;
 }
 
 export async function postRead(params: {

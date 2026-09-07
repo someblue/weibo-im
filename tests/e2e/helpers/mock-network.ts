@@ -5,6 +5,7 @@ import {
   SYNTHETIC_MESSAGES_GROUP_101,
   SYNTHETIC_MESSAGES_GROUP_202,
   SYNTHETIC_MESSAGES_DM_303,
+  SYNTHETIC_UPSTREAM_OK,
 } from "../../fixtures/synthetic-data";
 
 export interface RecordedReadCall {
@@ -20,6 +21,11 @@ export interface NetworkMockOptions {
   pollResponseMap?: Record<string, Record<string, unknown>>;
   readFailureIds?: Set<string>;
   onReadCall?: (record: RecordedReadCall) => void;
+}
+
+/** Read-through routes always answer with `ok` and `upstream`; fixtures may override either. */
+function withEnvelope(payload: Record<string, unknown>): Record<string, unknown> {
+  return { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...payload };
 }
 
 export async function setupDeterministicMocks(
@@ -50,7 +56,7 @@ export async function setupDeterministicMocks(
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(payload),
+      body: JSON.stringify(withEnvelope(payload)),
     });
   });
 
@@ -63,7 +69,7 @@ export async function setupDeterministicMocks(
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(options.historyMessagesMap[targetId]),
+        body: JSON.stringify(withEnvelope(options.historyMessagesMap[targetId])),
       });
       return;
     }
@@ -74,7 +80,7 @@ export async function setupDeterministicMocks(
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(conversationPayload),
+        body: JSON.stringify(withEnvelope(conversationPayload)),
       });
     } else {
       await route.fulfill({
@@ -98,12 +104,13 @@ export async function setupDeterministicMocks(
       accountId: SYNTHETIC_ACCOUNT_ID,
       conversationKey: activeId ? ("group:" + activeId) : "",
       newMessages: [],
+      upstream: SYNTHETIC_UPSTREAM_OK,
     };
 
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(pollCustom || defaultPoll),
+      body: JSON.stringify(withEnvelope(pollCustom || defaultPoll)),
     });
   });
 

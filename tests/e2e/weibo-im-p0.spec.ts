@@ -1,12 +1,15 @@
-import { test, expect, Page, TestInfo } from "@playwright/test";
+import { test, expect, Page, Route, TestInfo } from "@playwright/test";
 import { setupDeterministicMocks, RecordedReadCall } from "./helpers/mock-network";
 import {
   SYNTHETIC_ACCOUNT_ID,
+  SYNTHETIC_CONTACTS_RESPONSE,
   SYNTHETIC_CONTACT_GROUP_101,
   SYNTHETIC_CONTACT_GROUP_202,
   SYNTHETIC_CONTACT_DM_303,
   SYNTHETIC_MESSAGES_GROUP_101,
   SYNTHETIC_MESSAGES_GROUP_202,
+  SYNTHETIC_UPSTREAM_OK,
+  SYNTHETIC_UPSTREAM_UNREACHABLE,
 } from "../fixtures/synthetic-data";
 
 function getConversationItem(page: Page, isGroup: boolean, id: string) {
@@ -138,7 +141,8 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          source: "live",
+          ok: true,
+          upstream: SYNTHETIC_UPSTREAM_OK,
           accountId: SYNTHETIC_ACCOUNT_ID,
           conversationKey: "group:101",
           messages: [
@@ -199,6 +203,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
         contentType: "application/json",
         body: JSON.stringify({
           ok: true,
+          upstream: SYNTHETIC_UPSTREAM_OK,
           accountId: SYNTHETIC_ACCOUNT_ID,
           conversationKey: "group:101",
           newMessages: [
@@ -420,7 +425,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
   test("DATA-01: same-second messages, poll dedupe, and history boundary dedupe", async ({ page }, testInfo: TestInfo) => {
     const customMessagesWithSameSecond = {
-      source: "live",
+      ok: true,
       accountId: SYNTHETIC_ACCOUNT_ID,
       conversationKey: "group:101",
       messages: [
@@ -451,7 +456,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     await setupDeterministicMocks(page, {
       contactsResponse: {
-        source: "live",
+        ok: true,
         accountId: SYNTHETIC_ACCOUNT_ID,
         contacts: [
           {
@@ -468,7 +473,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       },
       historyMessagesMap: {
         "101": {
-          source: "live",
+          ok: true,
           accountId: SYNTHETIC_ACCOUNT_ID,
           conversationKey: "group:101",
           messages: [
@@ -543,6 +548,42 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(unreadDivider).toBeVisible();
 
     const screenshotPath = testInfo.outputPath("ux-01-unread-divider-persists.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("UX-02: the offline banner appears only while the upstream is unreachable", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page);
+    await page.goto("/");
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+    await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
+
+    // Every read-through route reports the same reachability, so the banner cannot be
+    // flipped back by whichever response happens to land last.
+    const offline = (payload: Record<string, unknown>) => async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ...payload, upstream: SYNTHETIC_UPSTREAM_UNREACHABLE }),
+      });
+    };
+    await page.route("**/api/weibo/contacts*", offline(SYNTHETIC_CONTACTS_RESPONSE));
+    await page.route("**/api/weibo/messages*", offline(SYNTHETIC_MESSAGES_GROUP_101));
+    await page.route("**/api/weibo/poll*", offline({
+      ok: true,
+      accountId: SYNTHETIC_ACCOUNT_ID,
+      conversationKey: "group:101",
+      newMessages: [],
+    }));
+    await page.reload();
+
+    const banner = page.getByTestId("upstream-offline");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("本地历史");
+    // Conversations still render from the served history while the banner is up.
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+
+    const screenshotPath = testInfo.outputPath("ux-02-upstream-offline-banner.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });
     expect(screenshotPath).toBeDefined();
   });

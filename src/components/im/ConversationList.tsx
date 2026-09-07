@@ -14,6 +14,7 @@ import {
   X,
   RefreshCw,
   AlertCircle,
+  CloudOff,
   Loader2,
 } from "lucide-react";
 import { WeiboAvatar } from "./WeiboAvatar";
@@ -41,6 +42,8 @@ interface ConversationListProps {
   accountName?: string;
   contactsLoading?: boolean;
   contactsError?: string | null;
+  /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
+  upstreamOffline?: boolean;
   onRetryContacts?: () => void;
 }
 
@@ -61,6 +64,7 @@ export function ConversationList({
   accountName = "",
   contactsLoading = false,
   contactsError = null,
+  upstreamOffline = false,
   onRetryContacts,
 }: ConversationListProps) {
   const totalCount = contacts.length;
@@ -204,6 +208,17 @@ export function ConversationList({
           私信
         </button>
       </div>
+
+      {upstreamOffline && (
+        <div
+          role="status"
+          data-testid="upstream-offline"
+          className="mx-3 mt-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-1.5"
+        >
+          <CloudOff className="h-4 w-4 text-amber-600 flex-shrink-0" />
+          <span className="truncate">微博暂时无法连接，正在显示本地历史</span>
+        </div>
+      )}
 
       {contactsError && (
         <div

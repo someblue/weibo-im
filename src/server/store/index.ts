@@ -1,0 +1,40 @@
+export {
+  currentSchemaVersion,
+  getDatabase,
+  latestSchemaVersion,
+  resetStoreForTests,
+  resolveDatabasePath,
+  runInTransaction,
+} from "./db";
+export { storeGlobals } from "./globals";
+export type { StoreGlobals } from "./globals";
+export {
+  asBigInt,
+  asNumber,
+  maxOrd,
+  messageOrdFromId,
+  minOrd,
+  tryMessageOrdFromId,
+} from "./ord";
+export {
+  countMessages,
+  countMessagesBelow,
+  countMessagesInWindow,
+  hasMessage,
+  searchPreservedText,
+  selectMessageWindow,
+  upsertMessages,
+} from "./messages";
+export type { MessageUpsert, StoredMessageHit, StoredMessageRow } from "./messages";
+export { findRangeContaining, listRanges, mergeRange, rangesOverlap } from "./ranges";
+export type { MessageRange } from "./ranges";
+export { countStoredContacts, listStoredContacts, replaceContactsSnapshot } from "./contacts";
+export type { ContactSnapshotRow, StoredContactRow } from "./contacts";
+export {
+  deleteAgentSession,
+  getAgentSession,
+  insertAgentSession,
+  listAgentSessions,
+  updateAgentSession,
+} from "./agent-sessions";
+export type { AgentSessionPatch } from "./agent-sessions";

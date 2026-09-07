@@ -14,6 +14,14 @@ open "src-tauri/target/release/bundle/macos/Weibo IM.app"
 
 构建自动生成 standalone/static/public 并附带 Node，不再消费 `out`。把 App 移到应用程序目录即可使用，无需启动端口、pnpm 或终端。产物内 `Contents/Resources/runtime/manifest.json` 记录版本、build ID 及文件指纹。
 
+**构建需要一个静态链接的 Node**：产物会把执行构建的那个 Node 打包进去，所以 `scripts/prepare-desktop.mjs` 会拒绝 Homebrew 那种动态链接的构建（`process.config.variables.node_shared`），否则产物只能在构建机上跑。用官方安装包或 nvm 的版本即可：
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.20.0/bin:$PATH"   # 任一 node_shared=false 的 >=22.5
+node -p "process.config.variables.node_shared"              # 应输出 undefined 或 false
+pnpm tauri:build
+```
+
 首次使用：打开 App，点击「登录微博」，在弹出的窗口里用微博自己的登录页完成登录（扫码、密码、短信都由微博页面处理，App 不经手你的密码）。登录成功后会话写入应用数据目录 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`，目录 700、文件 600，不复制到 App 内，也不需要你手工准备任何文件。会话过期时再点一次「登录微博」重新登录即可。
 
 必须使用自己的有效微博会话；未登录/过期会显示明确错误，不再用其他会话的历史样本伪装真实数据。

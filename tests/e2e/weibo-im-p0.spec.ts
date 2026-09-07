@@ -807,6 +807,29 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("AUTH-02: settings carry the account controls, and a browser says so instead of failing", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page);
+    await page.goto("/");
+    await expect(getConversationItem(page, true, "101")).toBeVisible();
+
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+    const account = page.getByTestId("settings-account");
+    await expect(account).toBeVisible();
+    await expect(account).toContainText("微博账号");
+
+    // Signed in, so the pair is "switch account" + "sign out".
+    await expect(page.getByTestId("settings-login")).toContainText("重新登录");
+    await expect(page.getByTestId("settings-logout")).toBeVisible();
+
+    // There is no Tauri bridge in a browser. The app has to say that, not fail silently.
+    await page.getByTestId("settings-login").click();
+    await expect(page.getByText("请在桌面版应用中登录")).toBeVisible({ timeout: 15000 });
+
+    const screenshotPath = testInfo.outputPath("auth-02-account-settings.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
   test("SEARCH-01: a hit is counted, highlighted in the stream and jumped to on click", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page, {
       messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },

@@ -4,7 +4,7 @@ import React, { useState, useCallback } from "react";
 import { IMFilterType, IMSettings } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
-import { startWeiboLogin } from "@/client/desktop/login";
+import { startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { SettingsModal } from "@/components/im/SettingsModal";
@@ -162,6 +162,21 @@ export default function Home() {
       });
   }, [addToast, retryContacts]);
 
+  const handleLogout = useCallback(() => {
+    void weiboLogout().then((outcome) => {
+      if (outcome.status === "failed") {
+        addToast({ title: "退出登录失败", body: outcome.message });
+        return;
+      }
+      if (outcome.status === "unsupported") {
+        addToast({ title: "退出登录", body: "请在桌面版应用中操作。" });
+        return;
+      }
+      // The credential is gone; the next read turns the list into the login prompt by itself.
+      retryContacts();
+    });
+  }, [addToast, retryContacts]);
+
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
 
@@ -275,6 +290,10 @@ export default function Home() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={setSettings}
+        accountId={accountId || null}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+        loginPending={loginPending}
       />
 
       <FeasibilityModal

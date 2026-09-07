@@ -36,6 +36,29 @@ grep -rE "\b(stone|orange|rose|emerald|amber|violet)-[0-9]{2,3}\b" src/component
 
 调色板字面量只剩 `src/app/globals.css` 的 `:root`，那是它应该在的地方。
 
+## 图片与头像：为什么第一批截图看不出来
+
+第一批截图里头像和图片都是灰块，看起来像没加载。实际是 e2e 的图片代理 mock 返回了一个 `40x40`、填充色 `#E5DFD5` 的 SVG —— 而 `#E5DFD5` 正是 border 令牌的值，所以「加载成功的图片」和「空盒子」在截图里长得一模一样。原来的断言也只检查 `src` 属性，`src` 正确和图片真的解码是两回事，代理挂掉时那条断言照样通过。
+
+两处都已修：
+
+- mock 改成醒目的、带文件名、按用途分尺寸（头像 96 见方，附件 480×300 横版）的图，截图里一眼能看出字节到没到。
+- 断言改为 `naturalWidth > 0` + `complete === true`，即浏览器确认解码了真实字节。并做了变异验证：把 mock 改成 502，`RENDER-03` / `RENDER-04` 必须失败 —— 实测两条都失败（`Expected: > 0, Received: 0`），确认这条断言不是摆设。
+
+## 真实链路验证（非 mock）
+
+在本机预览服务上，用真实微博图床做了端到端验证，全程没有 mock：
+
+```
+node dist/cli/cli.cjs --server http://127.0.0.1:3010 \
+  image "https://tvax1.sinaimg.cn/default/images/default_avatar_male_50.gif" --out /tmp/a.gif
+→ {"ok":true,"bytes":693,"contentType":"image/gif"}   file: GIF image data, 50 x 50
+```
+
+浏览器侧同一路径：`new Image().decode()` 指向 `/api/avatar?url=<真实 sinaimg 地址>`，返回 `{decoded:true, naturalWidth:50, naturalHeight:50}`。
+
+也就是说 **头像链路（sinaimg.cn，公开、不带 Cookie）已对真实微博 CDN 验证通过**。仍未验证的是分享图的 `msget` 认证链路 —— 它需要真实会话，逻辑有契约测试兜底但没有真号证据。
+
 ## 证据
 
 - `evidence/s45-01-message-window.png` — 一张图里同时是：多行正文保留换行、`sub_type: 101` 风险提示渲染为居中提示且无「已撤回」、图文混合两半都在、搜索命中计数 / 结果高亮 / 流内高亮 / 跳转闪烁 / 覆盖范围提示 / 「继续搜索更早消息」。

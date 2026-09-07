@@ -117,6 +117,39 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+/*
+ * Warm token scope for the agent sidebar.
+ *
+ * The shadcn primitives the sidebar reuses (message, bubble, input-group, empty, item) paint
+ * themselves from `--primary` / `--muted` / `--border`, which are neutral by default. Rather
+ * than sprinkling literal hex overrides across every call site — or repainting the IM side
+ * neutral — the sidebar re-declares those variables locally, so the shared components pick up
+ * the IM palette (#FAF8F5 / #E5DFD5 / orange accent) purely through the cascade.
+ * `@theme inline` above resolves the utilities to `var(--token)` at the point of use, which is
+ * what makes this scoping work.
+ */
+[data-agent-surface] {
+  --background: #ffffff;
+  --foreground: #292524;
+  --card: #ffffff;
+  --card-foreground: #292524;
+  --popover: #ffffff;
+  --popover-foreground: #292524;
+  --primary: #f97316;
+  --primary-foreground: #ffffff;
+  --secondary: #f5f2ec;
+  --secondary-foreground: #44403c;
+  --muted: #f0ebe2;
+  --muted-foreground: #78716c;
+  --accent: #fff7ed;
+  --accent-foreground: #c2410c;
+  --destructive: #e11d48;
+  --border: #e5dfd5;
+  --input: #e5dfd5;
+  --ring: #fb923c;
+  --radius: 0.5rem;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

@@ -6,7 +6,6 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
-  Loader2,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -17,6 +16,16 @@ import { AgentComposer } from "@/components/agent/AgentComposer";
 import { AgentSessionList } from "@/components/agent/AgentSessionList";
 import { AgentTranscript } from "@/components/agent/AgentTranscript";
 import { NewAgentSession } from "@/components/agent/NewAgentSession";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import type { AcpConfigOption } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
 import type { AgentSessionView, SessionPhase } from "@/client/agent/controller";
@@ -128,7 +137,7 @@ function SessionHeader({
           className={`flex-shrink-0 text-[10px] ${PHASE_TONE[view.phase]}`}
         >
           {view.phase === "reconnecting" || view.phase === "connecting" ? (
-            <Loader2 className="mr-0.5 inline h-2.5 w-2.5 animate-spin" />
+            <Spinner className="mr-0.5 inline size-2.5" />
           ) : null}
           {PHASE_LABEL[view.phase]}
         </span>
@@ -167,7 +176,7 @@ function SessionHeader({
               }}
             />
           )}
-          {view.configPending && <Loader2 className="h-3 w-3 animate-spin text-stone-400" />}
+          {view.configPending && <Spinner className="size-3 text-stone-400" />}
         </div>
       )}
 
@@ -191,7 +200,10 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName }
 
   if (!open) {
     return (
-      <div className="flex w-10 flex-shrink-0 flex-col items-center border-l border-[#E5DFD5] bg-[#F5F2EC] py-2">
+      <div
+        data-agent-surface=""
+        className="flex w-10 flex-shrink-0 flex-col items-center border-l border-[#E5DFD5] bg-[#F5F2EC] py-2"
+      >
         <button
           type="button"
           onClick={onToggle}
@@ -219,6 +231,9 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName }
   return (
     <aside
       data-testid="agent-panel"
+      // Scopes the warm IM palette onto the shadcn tokens (see `[data-agent-surface]` in
+      // globals.css), so the shared primitives stop painting themselves neutral in here.
+      data-agent-surface=""
       className="flex h-full w-[400px] flex-shrink-0 flex-col border-l border-[#E5DFD5] bg-[#FAF8F5] select-none"
     >
       <header className="flex flex-shrink-0 items-center gap-1.5 border-b border-[#E5DFD5] bg-[#F5F2EC] px-3 py-2">
@@ -309,22 +324,25 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName }
           />
 
           {view.phase === "unavailable" ? (
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 py-4" data-testid="agent-unavailable">
-              <p className="flex items-start gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                <span className="break-words">
-                  会话无法加载：{view.error ?? "未知原因"}
-                  {view.errorCode ? `（${view.errorCode}）` : ""}
-                </span>
-              </p>
-              <button
-                type="button"
-                onClick={controller.openComposer}
-                className="mt-2 flex items-center gap-1.5 rounded-md bg-orange-500 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-orange-600 cursor-pointer"
-              >
-                <Plus className="h-3 w-3" />
-                新建会话
-              </button>
+            <div className="flex min-h-0 flex-1 overflow-y-auto px-3 py-4" data-testid="agent-unavailable">
+              <Empty className="border border-dashed border-[#E5DFD5] bg-white/60">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon" className="bg-rose-50 text-rose-600">
+                    <AlertTriangle />
+                  </EmptyMedia>
+                  <EmptyTitle className="text-[12px] text-stone-800">会话无法加载</EmptyTitle>
+                  <EmptyDescription className="text-[11px] leading-relaxed break-words text-rose-700">
+                    {view.error ?? "未知原因"}
+                    {view.errorCode ? `（${view.errorCode}）` : ""}
+                  </EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                  <Button size="sm" onClick={controller.openComposer} className="text-[11px]">
+                    <Plus className="h-3 w-3" />
+                    新建会话
+                  </Button>
+                </EmptyContent>
+              </Empty>
             </div>
           ) : (
             <AgentTranscript

@@ -234,8 +234,9 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName }
       // Scopes the warm IM palette onto the shadcn tokens (see `[data-agent-surface]` in
       // globals.css), so the shared primitives stop painting themselves neutral in here.
       data-agent-surface=""
-      // Width comes from the resizable pane that wraps this panel, so the panel itself only
-      // fills what it is given; the collapsed rail above keeps its own fixed rail width.
+      // The width comes from the surrounding `ResizablePanel` (see `src/app/page.tsx`), so the
+      // panel fills whatever the drag handle gave it. `min-w-0` is what keeps a long tool title
+      // or a wide code block from pushing the panel past its track.
       className="flex h-full w-full min-w-0 flex-col bg-[#FAF8F5] select-none"
     >
       <header className="flex flex-shrink-0 items-center gap-1.5 border-b border-[#E5DFD5] bg-[#F5F2EC] px-3 py-2">

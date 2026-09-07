@@ -17,6 +17,8 @@ import { MessageImageSource, resolveImageUrl } from "./message";
 export type MessageSegment =
   | { kind: "text"; text: string }
   | { kind: "image"; url: string }
+  /** A non-image attachment. `url` is the upstream `msget` address; we do not fetch it. */
+  | { kind: "file"; url: string; label: string }
   | { kind: "link-card"; url: string; title: string; summary?: string; imageUrl?: string };
 
 export type TextSegment = Extract<MessageSegment, { kind: "text" }>;
@@ -28,7 +30,43 @@ export type TextSegment = Extract<MessageSegment, { kind: "text" }>;
 export interface MessageBodySource extends MessageImageSource {
   text?: string;
   content?: string;
+  /** Upstream attachment kind. 1 is a picture, 5 is a file; see `ATTACHMENT_MEDIA_TYPE`. */
+  media_type?: number;
   url_objects?: WeiboUrlObject[];
+}
+
+/**
+ * What an attachment `fid` actually points at.
+ *
+ * `fids` is a generic attachment id, not a picture id — this cost us the bug the user reported as
+ * "分享图片没能成功展示" (S-45). The message they pointed at carries `media_type: 5` and the body
+ * "文件消息", and upstream serves those bytes as `application/x-rar-compressed`. Rendering every
+ * `fids` as an `<img>` therefore produced a broken image for every file anyone ever sent, and the
+ * image proxy — correctly — refused to hand back a 10 MB archive as a picture.
+ *
+ * So the fid alone never decides; `media_type` does.
+ */
+const ATTACHMENT_MEDIA_TYPE = {
+  image: 1,
+  file: 5,
+} as const;
+
+/**
+ * Whether this attachment is a picture.
+ *
+ * The rule is "a picture unless upstream said otherwise": an explicit `imageUrl` is trusted on its
+ * own, `media_type: 1` is a picture, a *missing* `media_type` stays a picture, and any other
+ * explicit value is not. That asymmetry is deliberate — every attachment in real traffic carries a
+ * `media_type`, so the missing case is a fixture/legacy shape rather than something upstream
+ * actually sends, and demoting it would change how existing stored history renders for no
+ * evidence. Every explicitly-typed non-image (5 = file, and whatever upstream adds next) stops
+ * being rendered as an `<img>`, which is the defect being fixed.
+ */
+function isImageAttachment(message: MessageBodySource): boolean {
+  if (message.imageUrl) {
+    return true;
+  }
+  return message.media_type === undefined || message.media_type === ATTACHMENT_MEDIA_TYPE.image;
 }
 
 /**
@@ -68,14 +106,21 @@ function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
 export function buildMessageBody(message: MessageBodySource): MessageSegment[] {
   const segments: MessageSegment[] = [];
   const body = bodyOf(message);
-  const imageUrl = resolveImageUrl(message);
+  const attachmentUrl = resolveImageUrl(message);
+  const isImage = isImageAttachment(message);
+  // Only an image placeholder is redundant with the segment that replaces it. "文件消息" is the
+  // only label a file attachment carries, so it is kept and shown on the chip instead.
   const bodyIsPlaceholder = IMAGE_PLACEHOLDER_BODIES.has(body);
 
-  if (body.length > 0 && !(bodyIsPlaceholder && imageUrl)) {
+  if (body.length > 0 && !(bodyIsPlaceholder && attachmentUrl && isImage)) {
     segments.push({ kind: "text", text: body });
   }
-  if (imageUrl) {
-    segments.push({ kind: "image", url: imageUrl });
+  if (attachmentUrl) {
+    segments.push(
+      isImage
+        ? { kind: "image", url: attachmentUrl }
+        : { kind: "file", url: attachmentUrl, label: body.length > 0 ? body : "文件" }
+    );
   }
   for (const urlObject of message.url_objects ?? []) {
     const card = toLinkCard(urlObject);

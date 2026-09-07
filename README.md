@@ -1,37 +1,35 @@
 # 微博私信客户端
 
-只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、消息关键词搜索与定位、未读和通知设置。不发送消息、不管理群。支持本地 Web，以及自带 Node 生产服务的 macOS arm64 Tauri App；验收范围见桌面报告，不把浏览器测试当作原生验收。
+只读群聊/私信客户端，Next.js + React + TypeScript 实现，以自带 Node 生产服务的 macOS arm64 Tauri App 交付。保留暖色高密度 UI、历史消息、图片查看器、消息关键词搜索与定位、未读和通知设置。不发送消息、不管理群。
 
-## 本地运行
+**唯一的使用形态是桌面 App。** 没有面向用户的浏览器入口，登录窗口也只存在于 App 内；`pnpm dev` 是开发与自动化测试的入口，不是使用方式。验收范围见桌面报告，不把浏览器测试当作原生验收。
+
+## 安装与登录
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm dev --hostname 127.0.0.1
-```
-
-浏览器打开 `http://127.0.0.1:3000`。必须配置自己的有效微博会话；未配置/过期会显示错误，不再用其他会话的历史样本伪装真实数据。
-
-仅服务端使用以下配置，勿放入 `NEXT_PUBLIC_*`：
-
-- `WEIBO_COOKIE`：当前账号微博 Cookie；或 `WEIBO_SESSION_FILE` 指定 JSON 文件（形如 `{"cookie":"你的会话"}`），默认 `.local/weibo-session.json`。
-- `WEIBO_ACCOUNT_ID`：可选的已核实自己微博 UID，用于识别自己发送的消息；不配置时不猜测身份。
-- Cookie 不能写入代码、聊天报告、截图或提交。`.local/` 已忽略，文件建议权限 `600`。服务只绑定 loopback，不要将带有你会话的代理暴露到公网。
-
-
-## macOS 桌面版
-
-```bash
 pnpm tauri:build
 open "src-tauri/target/release/bundle/macos/Weibo IM.app"
 ```
 
-构建自动生成 standalone/static/public 并附带 Node，不再消费 `out`。把 App 移到应用程序目录即可使用，无需启动3000、pnpm或终端。产物内 `Contents/Resources/runtime/manifest.json` 记录版本、build ID及文件指纹。
+构建自动生成 standalone/static/public 并附带 Node，不再消费 `out`。把 App 移到应用程序目录即可使用，无需启动端口、pnpm 或终端。产物内 `Contents/Resources/runtime/manifest.json` 记录版本、build ID 及文件指纹。
 
-首次使用：将自己的会话 JSON 安全放到 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`（目录700、文件600）；不复制到 App 内。当前没有图形化登录/钥匙串集成；过期时更新此私有文件再重试。开发版的 `.local` 与桌面数据目录相互独立。
+首次使用：打开 App，点击「登录微博」，在弹出的窗口里用微博自己的登录页完成登录（扫码、密码、短信都由微博页面处理，App 不经手你的密码）。登录成功后会话写入应用数据目录 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`，目录 700、文件 600，不复制到 App 内，也不需要你手工准备任何文件。会话过期时再点一次「登录微博」重新登录即可。
 
-App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机进程与浏览器都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。
+必须使用自己的有效微博会话；未登录/过期会显示明确错误，不再用其他会话的历史样本伪装真实数据。
 
-本版本为本机 arm64 内部构建，未做 Developer ID 公证与自动升级。不同机器需配置其自己的会话；不能宣称完整跨平台发布。
+仅服务端使用以下配置，勿放入 `NEXT_PUBLIC_*`：
+
+- `WEIBO_ACCOUNT_ID`：可选的已核实自己微博 UID，用于识别自己发送的消息；不配置时不猜测身份，持久离线历史也依赖它。
+- `WEIBO_COOKIE` / `WEIBO_SESSION_FILE` 仍然保留，但只是开发与测试注入会话的接缝——桌面登录写入的正是 `WEIBO_SESSION_FILE` 指向的那个文件——不是用户的登录路径。
+- Cookie 不能写入代码、静态产物、日志、聊天报告、截图或提交。`.local/` 已忽略，本机会话文件权限应为 `600`。服务只绑定 loopback，不要把带有你会话的服务或代理暴露到公网。
+
+
+## 桌面运行时
+
+App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机任意进程与网页都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。开发态的 `.local` 与桌面数据目录相互独立。
+
+本版本为本机 arm64 内部构建，未做 Developer ID 公证与自动升级。不同机器需各自登录自己的账号；不能宣称完整跨平台发布。
 
 ## 架构
 
@@ -48,9 +46,10 @@ UI (src/components/im)
 
 消息语义由 `src/domain/im/message-kind.ts` 单点判定（系统提示 / 入群通知 / 撤回 / 普通消息，四者择一），正文由 `message-body.ts` 拆成文本、图片、链接卡片片段；渲染层只遍历片段，不再做字符串嗅探。视觉常量全部走 `src/app/globals.css` 的设计令牌，控件复用 `src/components/ui/` 下的 shadcn 基元。详见 `docs/adr/0004-message-kind-and-design-tokens.md`。
 
-## 检查
+## 开发与检查
 
 ```bash
+pnpm dev
 pnpm test
 pnpm test:e2e
 pnpm exec tsc --noEmit
@@ -59,7 +58,7 @@ pnpm build
 pnpm test:desktop
 ```
 
-第一次浏览器测试需 `pnpm exec playwright install chromium`。自动化使用合成数据和被拦截的 HTTP，不代表微博真实服务及操作系统通知已验证；测试证据和缺口以 `docs/testing/acceptance-report.md` 为准。
+`pnpm dev` 仅供开发与自动化测试：`src-tauri/tauri.conf.json` 的 `beforeDevCommand`/`devUrl` 和 `playwright.config.ts` 的 `webServer` 都依赖它，它不是给用户访问的产品形态。Playwright 用无头浏览器驱动 UI 做回归，这是测试设施而非预览入口；第一次运行需 `pnpm exec playwright install chromium`。自动化使用合成数据和被拦截的 HTTP，不代表微博真实服务及操作系统通知已验证；测试证据和缺口以 `docs/testing/acceptance-report.md` 为准。
 
 ## 阅读入口
 
@@ -78,5 +77,5 @@ pnpm test:desktop
 
 - 微博 WebIM 是非公开集成，协议或登录态可能变化。最新页轮询不是持久消息队列：离线/消息爆发超过一页时，不能保证无遗漏，需要历史追赶。
 - 撤回缓存只保存本机实际捕获的内容，隔离账号与会话；不是不可篡改数据库。没有捕获过的正文不能恢复。
-- 当前免打扰为客户端设置，不保证同步远端微博设置；系统通知还受浏览器和操作系统权限约束。
+- 当前免打扰为客户端设置，不保证同步远端微博设置；系统通知还受 WebView 与操作系统权限约束。
 - `pnpm build` 只构建 Next；`pnpm tauri:build` 才生成桌面完整产物。不要手工改包内入口脚本冒充新版本；运行时修订和取舍见 ADR-0002。

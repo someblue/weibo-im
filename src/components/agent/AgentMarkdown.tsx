@@ -1,8 +1,7 @@
 "use client";
 
 import React from "react";
-import { Streamdown, type Components } from "streamdown";
-import remarkGfm from "remark-gfm";
+import { Streamdown, defaultRemarkPlugins, type Components } from "streamdown";
 import { cn } from "@/lib/utils";
 
 /**
@@ -73,15 +72,16 @@ function remarkLiteralHtml() {
 const markdownComponents: Components = {
   // Streamdown paints `**bold**` as `<span class="font-semibold">`, which reads as plain text to
   // assistive tech. The element is restored; every other renderer is left as the package ships.
-  strong: function AgentMarkdownStrong({ node, className, ...props }) {
-    void node;
-    return <strong className={cn("font-semibold", className)} {...props} />;
+  // Only `className` and `children` are forwarded: the rest of what Streamdown hands a renderer
+  // is its own hast bookkeeping, and `strong` carries no Markdown attributes of its own.
+  strong: function AgentMarkdownStrong({ className, children }) {
+    return <strong className={cn("font-semibold", className)}>{children}</strong>;
   },
 };
 
-// Supplying `remarkPlugins` replaces Streamdown's own list rather than extending it, so GFM has
-// to be named again here or tables, strikethrough and autolinks quietly stop parsing.
-const remarkPlugins = [remarkGfm, remarkLiteralHtml];
+// `remarkPlugins` replaces Streamdown's own list rather than extending it, so GFM (tables, task
+// lists, strikethrough) has to be carried over explicitly.
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkLiteralHtml];
 
 export function AgentMarkdown({ content, variant = "message", className }: AgentMarkdownProps) {
   return (

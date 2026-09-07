@@ -252,56 +252,128 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     });
   });
 
-  test("AGT-09: agent Markdown reaches the DOM instead of showing its source", async ({ page }) => {
+  test("AGT-09: an agent reply reaches the DOM as Markdown structure, not literal syntax", async ({
+    page,
+  }, testInfo: TestInfo) => {
     await openPanel(page);
     await createSession(page);
-    await send(page, "[markdown] 总结一下");
 
-    const answer = page.getByTestId("agent-entry-text").last();
-    await expect(answer).toBeVisible({ timeout: AGENT_TIMEOUT });
-    await expect(answer.locator("h2")).toHaveText("群聊摘要");
-    await expect(answer.locator("strong")).toContainText("两件事");
-    await expect(answer.locator("li")).toHaveCount(2);
-    await expect(answer.locator("pre")).toContainText("weibo-im messages group:101");
-    await expect(answer.locator("table td").first()).toHaveText("排期");
-    await expect(answer.locator("blockquote")).toContainText("最近 50 条");
-    // A link is safe to click out of a desktop shell.
-    const link = answer.locator("a");
+    // `[markdown]` streams one reply covering every construct the transcript renders.
+    await send(page, "[markdown] 帮我总结这个群");
+
+    const bubble = page.getByTestId("agent-entry-text").first();
+    await expect(bubble.locator("h2")).toHaveText("本周群聊小结", { timeout: 15000 });
+    await expect(bubble.locator("li").first()).toContainText("征集");
+    await expect(bubble.locator("pre")).toContainText("weibo-im messages --conversation group:101");
+    await expect(bubble.locator("strong").first()).toHaveText("重点");
+    // The echoed context line carries inline code of its own, so this one is matched by text.
+    await expect(bubble.locator("code").filter({ hasText: /^--limit 200$/ })).toHaveCount(1);
+    await expect(bubble.locator("table td").first()).toHaveText("线下活动");
+    await expect(bubble.locator("blockquote")).toContainText("先把报名表发出去");
+
+    // The syntax characters were consumed by the parser rather than shown to the reader.
+    await expect(bubble).not.toContainText("**重点**");
+    await expect(bubble).not.toContainText("## 本周群聊小结");
+    await expect(bubble).not.toContainText("| 话题 |");
+
+    // A link opens outside the app and hands nothing to the opened page.
+    const link = bubble.locator('a[href="https://example.com/activity"]');
     await expect(link).toHaveAttribute("target", "_blank");
-    await expect(link).toHaveAttribute("rel", /noopener/);
-    // The syntax itself must not survive as text.
-    await expect(answer).not.toContainText("**两件事**");
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+    // The user's own message is not a document: its syntax stays literal.
+    await send(page, "**不要**当成 Markdown");
+    const own = page.getByTestId("agent-entry-user").last();
+    await expect(own).toContainText("**不要**当成 Markdown");
+    await expect(own.locator("strong")).toHaveCount(0);
+
+    await testInfo.attach("agent-panel-markdown", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
   });
 
-  test("AGT-10: the divider resizes the panel and the width survives a reload", async ({ page }) => {
+  test("AGT-10: hostile Markdown never becomes executable content or a dangerous link", async ({
+    page,
+  }) => {
     await openPanel(page);
+    await createSession(page);
+
+    await send(page, "[unsafe-markdown] 看看这些");
+
+    const bubble = page.getByTestId("agent-entry-text").first();
+    // The payload is on screen as text, so nothing the agent said was silently dropped.
+    await expect(bubble).toContainText("agentXssExecuted", { timeout: 15000 });
+
+    await expect(bubble.locator("script")).toHaveCount(0);
+    await expect(bubble.locator("img")).toHaveCount(0);
+    await expect(bubble.locator("iframe")).toHaveCount(0);
+    await expect(bubble.locator("[onclick], [onerror], [onload]")).toHaveCount(0);
+    await expect(bubble.locator('a[href^="javascript:" i]')).toHaveCount(0);
+
+    // Nothing ran: an `onerror` that fired, or a `<script>` that was parsed, would set this.
+    const executed = await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).agentXssExecuted
+    );
+    expect(executed).toBeUndefined();
+
+    // The one safe link in the same payload still works, so this is sanitising, not blanket
+    // escaping of every link.
+    const safe = bubble.locator('a[href="https://example.com/safe"]');
+    await expect(safe).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  test("AGT-11: the sidebar is resizable and remembers its width across a reload", async ({
+    page,
+  }, testInfo: TestInfo) => {
+    await openPanel(page);
+
     const panel = page.getByTestId("agent-panel");
-    await expect(panel).toBeVisible();
+    const handle = page.getByTestId("agent-panel-resize-handle");
+    // The handle keeps the separator semantics the primitive ships with, which is what makes it
+    // reachable and operable without a pointer.
+    await expect(handle).toHaveAttribute("role", "separator");
+    await expect(handle).toHaveAttribute("aria-orientation", "vertical");
 
-    const before = (await panel.boundingBox())!.width;
-    const handle = page.getByTestId("agent-panel-resizer");
-    await expect(handle).toBeVisible();
+    const before = await panel.boundingBox();
+    const grip = await handle.boundingBox();
+    expect(before).not.toBeNull();
+    expect(grip).not.toBeNull();
+    const startWidth = before?.width ?? 0;
 
-    const grip = (await handle.boundingBox())!;
-    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    // Drag the separator to the left, which widens the sidebar.
+    const grabX = (grip?.x ?? 0) + (grip?.width ?? 0) / 2;
+    const grabY = (grip?.y ?? 0) + (grip?.height ?? 0) / 2;
+    await page.mouse.move(grabX, grabY);
     await page.mouse.down();
-    // Dragging left widens the panel, because it is the right-hand pane.
-    await page.mouse.move(grip.x - 160, grip.y + grip.height / 2, { steps: 12 });
+    await page.mouse.move(grabX - 200, grabY, { steps: 12 });
     await page.mouse.up();
 
-    await expect
-      .poll(async () => (await panel.boundingBox())!.width, { timeout: 10000 })
-      .toBeGreaterThan(before + 80);
-    const widened = (await panel.boundingBox())!.width;
+    const widened = await panel.boundingBox();
+    const widenedWidth = widened?.width ?? 0;
+    expect(widenedWidth).toBeGreaterThan(startWidth + 100);
 
-    // The open/closed state is deliberately not persisted, only the width is.
-    await page.reload();
-    await expect(page.getByTestId("conversation-group-101")).toBeVisible({ timeout: AGENT_TIMEOUT });
+    await testInfo.attach("agent-panel-widened", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+
+    // Collapsing gives the space back: only the 40px rail is left behind.
     await page.getByTestId("agent-panel-toggle").click();
-    await expect(page.getByTestId("agent-panel")).toBeVisible({ timeout: AGENT_TIMEOUT });
-    await expect
-      .poll(async () => (await page.getByTestId("agent-panel").boundingBox())!.width, { timeout: 10000 })
-      .toBeGreaterThan(widened - 24);
+    await expect(page.getByTestId("agent-panel")).toHaveCount(0);
+    const collapsedPane = await page.getByTestId("message-pane").boundingBox();
+    expect(collapsedPane?.width ?? 0).toBeGreaterThan(widenedWidth);
+
+    await page.reload();
+    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    // Nothing is restored while the panel is closed; the sidebar takes no layout space.
+    await expect(page.getByTestId("agent-panel")).toHaveCount(0);
+
+    await page.getByTestId("agent-panel-toggle").click();
+    await expect(panel).toBeVisible();
+    const restored = await panel.boundingBox();
+    // Width is stored as a percentage, so it comes back to the same pixels at this viewport.
+    expect(Math.abs((restored?.width ?? 0) - widenedWidth)).toBeLessThan(8);
   });
 
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {

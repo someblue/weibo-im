@@ -1,4 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
+import { prepareFakeAgentRuntime } from "./tests/e2e/helpers/fake-adapters";
+
+// The agent suite drives the real `/api/agent` routes; pointing the runtime at a fake adapter
+// tree keeps it off the developer's own Claude and Codex installs (ADR-0003 "Verification").
+const agentRuntime = prepareFakeAgentRuntime();
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -22,7 +27,17 @@ export default defineConfig({
   webServer: {
     command: "pnpm exec next dev -p 3107 --hostname 127.0.0.1",
     url: "http://127.0.0.1:3107",
-    env: { WEIBO_COOKIE: "", WEIBO_SESSION_FILE: "nonexistent-session-file-for-tests.json" },
+    // Browser-level mocks cover every IM route, but a missed one must never create a database
+    // inside the repository: keep the dev server on a throwaway store.
+    env: {
+      WEIBO_COOKIE: "",
+      WEIBO_SESSION_FILE: "nonexistent-session-file-for-tests.json",
+      WEIBO_IM_DB: ":memory:",
+      WEIBO_IM_DATA_DIR: agentRuntime.dataDir,
+      WEIBO_IM_ADAPTER_ROOT: agentRuntime.adapterRoot,
+      // No `weibo-im` shim is built for the browser suite; keep the fake agent's PATH inert.
+      WEIBO_IM_CLI_DIR: agentRuntime.dataDir,
+    },
     reuseExistingServer: false,
     timeout: 60000,
   },

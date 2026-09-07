@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { proxyImage } from "@/server/image-proxy/service";
 import { getServerSession } from "@/server/weibo/session";
-import { toErrorResponse, InvalidParamsError } from "@/server/weibo/errors";
+import { InvalidParamsError } from "@/server/weibo/errors";
+import { toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 

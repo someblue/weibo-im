@@ -1,4 +1,3 @@
-import { WeiboContact, WeiboMessage } from "@/types/im";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
@@ -8,12 +7,7 @@ import {
   checkBusinessError,
   verifyReadSuccess,
 } from "./protocol";
-import {
-  RawWeiboMsg,
-  RawWeiboContact,
-  normalizeMessageList,
-  filterAndNormalizeContacts,
-} from "./normalize";
+import { RawWeiboMsg, RawWeiboContact } from "./normalize";
 import {
   UpstreamNetworkError,
   SessionExpiredError,
@@ -88,86 +82,36 @@ export async function fetchUpstreamJson(
   }
 }
 
-export async function getContacts(
-  cookie: string,
-  ownUserId?: string
-): Promise<WeiboContact[]> {
-  const targetUrl = buildContactsUrl();
-  const payload = await fetchUpstreamJson(targetUrl, cookie, 8000);
+/**
+ * Upstream access returns raw records: the read-through service persists them verbatim and runs
+ * `normalizeMessage` at read time, so normalization can change without a migration (ADR-0003).
+ */
+export async function fetchRawContacts(cookie: string): Promise<RawWeiboContact[]> {
+  const payload = await fetchUpstreamJson(buildContactsUrl(), cookie, 8000);
   checkBusinessError(payload);
 
   const payloadRecord = payload as Record<string, unknown>;
   if (!Array.isArray(payloadRecord.contacts)) {
     throw new UpstreamProtocolError("Missing contacts array in upstream response");
   }
-  const rawContacts = payloadRecord.contacts as RawWeiboContact[];
-
-  return filterAndNormalizeContacts(rawContacts, ownUserId);
+  return payloadRecord.contacts as RawWeiboContact[];
 }
 
-export async function getMessages(
+export async function fetchRawMessages(
   cookie: string,
   params: {
     id: string;
     isGroup: boolean;
     maxMid: string;
     count: number;
-  },
-  ownUserId?: string
-): Promise<{
-  messages: WeiboMessage[];
-  hasMore: boolean;
-  nextCursor: string | null;
-}> {
+  }
+): Promise<RawWeiboMsg[]> {
   const targetUrl = params.isGroup
     ? buildGroupMessagesUrl(params.id, params.count, params.maxMid)
     : buildDirectMessagesUrl(params.id, params.count, params.maxMid);
 
   const payload = await fetchUpstreamJson(targetUrl, cookie, 8000);
-  const rawMessages = extractMessages(payload, params.isGroup, params.id);
-
-  const rawCount = rawMessages.length;
-  const hasMore = rawCount >= params.count;
-
-  let nextCursor: string | null = null;
-  if (hasMore && rawCount > 0) {
-    const oldestRawMessage = [...rawMessages].sort((first, second) => {
-      const firstId = BigInt(first.id ?? first.mid ?? 0);
-      const secondId = BigInt(second.id ?? second.mid ?? 0);
-      return firstId < secondId ? -1 : firstId > secondId ? 1 : 0;
-    })[0];
-    const cursorValue = oldestRawMessage.id || oldestRawMessage.mid;
-    nextCursor = cursorValue !== undefined && cursorValue !== null ? String(cursorValue) : null;
-  }
-
-  const normalizedMessages = normalizeMessageList(rawMessages, ownUserId);
-
-  return {
-    messages: normalizedMessages,
-    hasMore,
-    nextCursor,
-  };
-}
-
-export async function pollMessages(
-  cookie: string,
-  params: {
-    activeId: string;
-    isGroup: boolean;
-    sinceTime: number;
-  },
-  ownUserId?: string
-): Promise<WeiboMessage[]> {
-  const targetUrl = params.isGroup
-    ? buildGroupMessagesUrl(params.activeId, 20, "0")
-    : buildDirectMessagesUrl(params.activeId, 20, "0");
-
-  const payload = await fetchUpstreamJson(targetUrl, cookie, 5000);
-  const rawMessages = extractMessages(payload, params.isGroup, params.activeId);
-
-  const normalizedMessages = normalizeMessageList(rawMessages, ownUserId);
-
-  return normalizedMessages;
+  return extractMessages(payload, params.isGroup, params.id);
 }
 
 export async function markConversationRead(

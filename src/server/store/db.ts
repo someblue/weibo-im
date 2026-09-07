@@ -1,0 +1,193 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { storeGlobals } from "./globals";
+
+const MEMORY_DATABASE = ":memory:";
+
+/**
+ * Ordered schema migrations (ADR-0003 §storage). Append only: the index of a statement is its
+ * version, and `schema_version` records how many of them have been applied.
+ */
+const MIGRATIONS: string[] = [
+  `
+  create table contacts (
+    account_id        text not null,
+    conversation_key  text not null,
+    raw_json          text not null,
+    unread_count      integer not null default 0,
+    last_message_id   text,
+    last_message_ord  integer,
+    updated_at        integer not null,
+    primary key (account_id, conversation_key)
+  );
+
+  create table messages (
+    account_id        text not null,
+    conversation_key  text not null,
+    message_id        text not null,
+    message_ord       integer not null,
+    time              integer not null,
+    raw_json          text not null,
+    preserved_text    text,
+    preserved_image   text,
+    is_recalled       integer not null default 0,
+    first_seen_at     integer not null,
+    last_seen_at      integer not null,
+    primary key (account_id, conversation_key, message_id)
+  );
+  create index messages_by_ord on messages (account_id, conversation_key, message_ord);
+
+  create table message_ranges (
+    account_id        text not null,
+    conversation_key  text not null,
+    min_ord           integer not null,
+    max_ord           integer not null,
+    reached_start     integer not null default 0,
+    primary key (account_id, conversation_key, min_ord)
+  );
+
+  create table agent_sessions (
+    id                text primary key,
+    agent_id          text not null,
+    acp_session_id    text not null,
+    title             text,
+    cwd               text not null,
+    model             text,
+    effort            text,
+    conversation_key  text,
+    prompt_count      integer not null default 0,
+    created_at        integer not null,
+    updated_at        integer not null
+  );
+  `,
+  // Contacts have no natural sort key, and reordering them is a visible regression against the
+  // S-33 list. Keep the index each row had in the upstream snapshot so the mirror replays it.
+  `
+  alter table contacts add column position integer not null default 0;
+  `,
+];
+
+export function resolveDatabasePath(): string {
+  const explicitPath = process.env.WEIBO_IM_DB?.trim();
+  if (explicitPath && explicitPath.length > 0) {
+    return explicitPath;
+  }
+  const dataDirectory = process.env.WEIBO_IM_DATA_DIR?.trim();
+  const baseDirectory =
+    dataDirectory && dataDirectory.length > 0
+      ? dataDirectory
+      : path.join(process.cwd(), ".local");
+  return path.join(baseDirectory, "weibo-im.sqlite");
+}
+
+function readSchemaVersion(database: DatabaseSync): number {
+  const row = database.prepare("select version from schema_version").get() as
+    | { version: number | bigint }
+    | undefined;
+  return row ? Number(row.version) : 0;
+}
+
+function migrate(database: DatabaseSync): void {
+  database.exec("create table if not exists schema_version (version integer not null)");
+  let appliedVersion = readSchemaVersion(database);
+  const hasVersionRow = database.prepare("select count(*) as total from schema_version").get() as {
+    total: number | bigint;
+  };
+  if (Number(hasVersionRow.total) === 0) {
+    database.prepare("insert into schema_version (version) values (0)").run();
+    appliedVersion = 0;
+  }
+
+  for (let version = appliedVersion; version < MIGRATIONS.length; version += 1) {
+    database.exec("begin");
+    try {
+      database.exec(MIGRATIONS[version]);
+      database.prepare("update schema_version set version = ?").run(version + 1);
+      database.exec("commit");
+    } catch (migrationError: unknown) {
+      database.exec("rollback");
+      throw migrationError;
+    }
+  }
+}
+
+function openDatabase(databasePath: string): DatabaseSync {
+  if (databasePath !== MEMORY_DATABASE) {
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  }
+  const database = new DatabaseSync(databasePath);
+  // WAL keeps the UI readable while a read-through write is in flight; it is a no-op in memory.
+  database.exec("pragma journal_mode = WAL");
+  database.exec("pragma busy_timeout = 5000");
+  database.exec("pragma synchronous = NORMAL");
+  migrate(database);
+  return database;
+}
+
+export function getDatabase(): DatabaseSync {
+  const globals = storeGlobals();
+  const databasePath = resolveDatabasePath();
+  if (globals.db && globals.dbPath === databasePath) {
+    return globals.db;
+  }
+  if (globals.db) {
+    globals.db.close();
+    globals.db = null;
+  }
+  globals.db = openDatabase(databasePath);
+  globals.dbPath = databasePath;
+  return globals.db;
+}
+
+export function runInTransaction<Result>(work: () => Result): Result {
+  const database = getDatabase();
+  const globals = storeGlobals();
+  // SQLite rejects a nested BEGIN, so an inner helper joins the transaction its caller opened.
+  // The depth is tracked here rather than through `DatabaseSync.isTransaction`, which only exists
+  // from Node 22.20 while `engines.node` allows 22.5.
+  if (globals.transactionDepth > 0) {
+    return work();
+  }
+  database.exec("begin");
+  globals.transactionDepth += 1;
+  try {
+    const result = work();
+    globals.transactionDepth -= 1;
+    database.exec("commit");
+    return result;
+  } catch (transactionError: unknown) {
+    globals.transactionDepth -= 1;
+    database.exec("rollback");
+    throw transactionError;
+  }
+}
+
+/**
+ * Drops the connection and every piece of process state derived from it. Tests run with
+ * `WEIBO_IM_DB=:memory:`, so this rebuilds an empty schema and clears the TTL, single-flight
+ * and backfill bookkeeping that would otherwise leak between cases in the same worker. On a file
+ * database it closes and reopens the same file, which leaves the stored rows in place.
+ */
+export function resetStoreForTests(): void {
+  const globals = storeGlobals();
+  if (globals.db) {
+    globals.db.close();
+  }
+  globals.db = null;
+  globals.dbPath = null;
+  globals.transactionDepth = 0;
+  globals.lastFetchMs.clear();
+  globals.inflight.clear();
+  globals.backfills.clear();
+  globals.backfillQueue = Promise.resolve();
+  getDatabase();
+}
+
+export function currentSchemaVersion(): number {
+  return readSchemaVersion(getDatabase());
+}
+
+export function latestSchemaVersion(): number {
+  return MIGRATIONS.length;
+}

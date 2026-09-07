@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import type { ContactsResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
-import { getContacts } from "@/server/weibo/service";
-import { SessionMissingError, toErrorResponse } from "@/server/weibo/errors";
+import { readContacts } from "@/server/im/read-through";
+import { SessionMissingError } from "@/server/weibo/errors";
+import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
@@ -12,12 +13,14 @@ export async function GET() {
   }
 
   try {
-    const contacts = await getContacts(session.cookie, session.ownUserId);
-    return NextResponse.json({
-      source: "live",
+    const result = await readContacts(session);
+    const body: ContactsResponse = {
+      ok: true,
       accountId: session.accountId,
-      contacts,
-    }, { headers: { "Cache-Control": "private, no-store" } });
+      contacts: result.contacts,
+      upstream: result.upstream,
+    };
+    return jsonResponse(body);
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

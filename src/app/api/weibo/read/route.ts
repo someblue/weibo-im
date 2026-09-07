@@ -1,17 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { getServerSession } from "@/server/weibo/session";
-import { desktopOrigin } from "@/server/desktop/origin";
 import { markConversationRead } from "@/server/weibo/service";
 import {
   parseStringId,
   parseBooleanParam,
   buildConversationKey,
 } from "@/server/weibo/validation";
-import {
-  SessionMissingError,
-  InvalidParamsError,
-  toErrorResponse,
-} from "@/server/weibo/errors";
+import { SessionMissingError, InvalidParamsError } from "@/server/weibo/errors";
+import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
@@ -19,10 +15,6 @@ export async function POST(request: NextRequest) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
-  }
-  const origin = request.headers.get("origin");
-  if (origin && origin !== (desktopOrigin() ?? request.nextUrl.origin)) {
-    return NextResponse.json({ ok: false, error: { code: "FORBIDDEN_ORIGIN", message: "Cross-origin read requests are not permitted" } }, { status: 403 });
   }
   const contentType = request.headers.get("content-type");
   if (contentType && !contentType.toLowerCase().startsWith("application/json")) {
@@ -55,11 +47,11 @@ export async function POST(request: NextRequest) {
 
     const conversationKey = buildConversationKey(targetId, isGroup);
 
-    return NextResponse.json({
+    return jsonResponse({
       ok: true,
       accountId: session.accountId,
       conversationKey,
-    }, { headers: { "Cache-Control": "private, no-store" } });
+    });
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

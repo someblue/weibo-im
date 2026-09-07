@@ -1,0 +1,141 @@
+import { expect, Page, test } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
+import { setupDeterministicMocks } from "./helpers/mock-network";
+
+/**
+ * Screenshot harness for the sidebar visual review. Not an acceptance suite: it drives the
+ * same fake ACP agent as `agent-panel.spec.ts` and writes PNGs into `artifacts/`.
+ *
+ * It is skipped unless `SHOT_PREFIX` names an output prefix, so `pnpm test:e2e` stays an
+ * acceptance run; setting the prefix is also what lets the same script be pointed at two
+ * revisions to produce a before/after pair.
+ *
+ *   SHOT_PREFIX=after pnpm exec playwright test tests/e2e/screenshots.spec.ts
+ */
+
+const PREFIX = process.env.SHOT_PREFIX ?? "";
+const OUT = path.join(process.cwd(), "artifacts");
+const AGENT_TIMEOUT = 30000;
+
+async function shot(page: Page, name: string) {
+  await page.screenshot({ path: path.join(OUT, `${PREFIX}-${name}.png`) });
+}
+
+async function panelShot(page: Page, name: string) {
+  await page
+    .getByTestId("agent-panel")
+    .screenshot({ path: path.join(OUT, `${PREFIX}-${name}.png`) });
+}
+
+async function openPanel(page: Page) {
+  await setupDeterministicMocks(page);
+  await page.goto("/");
+  await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+  await page.getByTestId("conversation-group-101").click();
+  await page.getByTestId("agent-panel-toggle").click();
+  await expect(page.getByTestId("agent-panel")).toBeVisible();
+}
+
+async function createSession(page: Page) {
+  if (!(await page.getByTestId("agent-new-session-form").isVisible())) {
+    await page.getByTestId("agent-new-session").click();
+  }
+  const claude = page.getByTestId("agent-choice-claude");
+  await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
+  await claude.click();
+  await page.getByTestId("agent-create-submit").click();
+  await expect(page.getByTestId("agent-transcript")).toBeVisible({ timeout: AGENT_TIMEOUT });
+  await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+    timeout: AGENT_TIMEOUT,
+  });
+}
+
+async function send(page: Page, text: string) {
+  await page.getByTestId("agent-composer-input").fill(text);
+  await page.getByTestId("agent-send").click();
+}
+
+test.describe("sidebar screenshots", () => {
+  test.skip(PREFIX.length === 0, "set SHOT_PREFIX to regenerate artifacts/<prefix>-*.png");
+
+  test("full panel, streamed turn, tool call and thinking", async ({ page }) => {
+    fs.mkdirSync(OUT, { recursive: true });
+    await openPanel(page);
+
+    // 1. The new-session form, which is what an empty panel opens on.
+    await panelShot(page, "01-new-session");
+
+    await createSession(page);
+    // 2. A live session with nothing said yet: the transcript empty state.
+    await panelShot(page, "02-empty-transcript");
+
+    await send(page, "[title:线下活动] 这个群最近在聊什么？");
+    await expect(page.getByTestId("agent-entry-user")).toContainText("这个群最近在聊什么");
+    await expect(page.getByTestId("agent-transcript")).toContainText("echo:", { timeout: 15000 });
+    // 3. One streamed round trip: user bubble on the right, agent bubble on the left.
+    await panelShot(page, "03-streamed-turn");
+    await shot(page, "04-full-window");
+
+    await send(page, "[rich] 帮我整理一下");
+    await expect(page.getByTestId("agent-entry-tool")).toHaveAttribute("data-status", "completed", {
+      timeout: 15000,
+    });
+    await expect(page.getByTestId("agent-entry-thinking")).toBeVisible();
+    // 5. Thinking collapsed (default) next to a completed tool call.
+    await panelShot(page, "05-tool-and-thinking-collapsed");
+
+    await page.getByTestId("agent-entry-thinking").getByRole("button").click();
+    await expect(page.getByTestId("agent-entry-thinking")).toContainText("群成员较多");
+    // 6. The same thinking block expanded.
+    await panelShot(page, "06-thinking-expanded");
+
+    await send(page, "[permission] 读取会话");
+    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许", {
+      timeout: 15000,
+    });
+    // 7. The permission line: one transcript row, never a dialog.
+    await panelShot(page, "07-permission-line");
+
+    await send(page, "[hang] 慢慢想");
+    await expect(page.getByTestId("agent-stop")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId("agent-busy")).toBeVisible();
+    // 8. A running turn: the composer shows stop, the transcript shows the busy line.
+    await panelShot(page, "08-running-stop");
+
+    await page.getByTestId("agent-stop").click();
+    await expect(page.getByTestId("agent-entry-notice")).toContainText("已停止本回合", {
+      timeout: 15000,
+    });
+    // 9. After the stop: the notice row and the composer back to send.
+    await panelShot(page, "09-after-stop");
+
+    // 10. The session list with more than one entry.
+    await page.getByTestId("agent-new-session").click();
+    await createSession(page);
+    await send(page, "[title:第二个会话] 另一个任务");
+    await expect(page.getByTestId("agent-transcript")).toContainText("echo:", { timeout: 15000 });
+    await panelShot(page, "10-session-list");
+
+    // 11. Switching back to the first session: its transcript is rebuilt from the event log.
+    const first = page.getByTestId("agent-session-list").getByText("线下活动");
+    await expect(first).toBeVisible({ timeout: 15000 });
+    await first.click();
+    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+      timeout: AGENT_TIMEOUT,
+    });
+    await panelShot(page, "11-reselected-session");
+
+    // 12. After a reload nothing is kept in the browser; this is the replayed session.
+    await page.reload();
+    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    await page.getByTestId("agent-panel-toggle").click();
+    const replayed = page.getByTestId("agent-session-list").getByText("线下活动");
+    await expect(replayed).toBeVisible({ timeout: 15000 });
+    await replayed.click();
+    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+      timeout: AGENT_TIMEOUT,
+    });
+    await panelShot(page, "12-replayed-after-reload");
+  });
+});

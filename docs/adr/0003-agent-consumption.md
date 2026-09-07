@@ -1,7 +1,7 @@
 # ADR-0003：面向 Agent 的消费能力（只读 CLI、SQLite 读穿存储、ACP 侧边栏、桌面鉴权移除）
 
 - 日期：2026-09-05（阶段 0 冻结；独立审查后修订于 2026-09-06）
-- 状态：接受（Multica S-38）；本文冻结契约，实现按阶段交付；阶段 1 落地前代码仍是 ADR-0001/0002 描述的实现，本文不代表任何已完成的行为
+- 状态：接受（Multica S-38）；本文冻结契约，实现按阶段交付。阶段 1（store 读穿、去鉴权与登录环境捕获、只读 CLI）、阶段 2（ACP 服务与 agent 路由）、阶段 3（侧边栏与随包 CLI/adapter）均已于 2026-09-06 落地
 - 修订关系：修订 ADR-0001 的"存档"与"数据真伪"段落（离线历史与撤回原文改由服务端 SQLite 承担）；修订 ADR-0002 的鉴权与子进程环境段落；其余不变
 
 ## 背景
@@ -24,7 +24,7 @@ S-33 交付的是只读微博私信客户端。S-38 要求把同一份能力开�
 - **D7 ACP 运行时。** 只支持 Claude Code 与 Codex，两个 adapter 作为固定版本依赖随包发布。每个会话一个 adapter 进程，按需拉起，空闲 10 分钟回收。权限为 full access（Claude `bypassPermissions`，Codex `agent-full-access`），`session/request_permission` 自动选择 allow，UI 不弹窗。客户端不声明 `fs` 与 `terminal` 能力。只索引本程序发起的会话；transcript 不落库，历史以 `session/load` 回放为准，Node 为每个存活进程保留内存内事件日志供 SSE 订阅者回放。Agent 工作目录为 `$WEIBO_IM_DATA_DIR/agent`，内含随包 `AGENTS.md`（`CLAUDE.md` 为指向它的软链接）。注入 user message 的上下文只有会话身份。`AGENTS.md` 与 CLI 的 `--help` 文本使用英文，因为它们的读者是 Agent。
 - **D8 子进程环境。** Rust 启动时捕获用户登录 shell 的完整环境后透传给 Node，Node 再透传给 adapter；`runtime.rs` 不再 `env_clear()`。捕获方式与覆盖、剔除清单见契约。
 - **D9 UI 与传输。** 侧边栏用 SSE（`EventSource`）接收会话事件，发送 prompt 用普通 POST；不引入 WebSocket，因为 Next standalone 没有自定义 server。`next.config.ts` 设 `compress: false`（loopback 不需要压缩，避免流式响应被缓冲）。
-- **D10 打包。** 随包 `runtime/` 增加 `cli/` 与 `adapters/`；体积增大已接受；清单指纹逻辑不变。
+- **D10 打包。** 随包 `runtime/` 增加 `cli/` 与 `adapters/`；`adapters/` 是在系统临时目录用 `npm install --omit=dev` 装出的真实 `node_modules` 树（无 pnpm 软链接），含 darwin-arm64 平台二进制，随包 `package-lock.json` 供事后核对，manifest 记录两个 adapter 的版本。体积增大约 520 MB，已接受；清单指纹与凭据扫描逻辑不变。`resources/agent-workspace/**` 通过 `outputFileTracingIncludes` 钉进 standalone 输出，不依赖追踪启发式。
 - **D11 交付。** 每阶段一个分支、一个 PR 到 `main`；阶段进度在 S-38 汇报；主 Agent 独立复跑全部检查后合并。
 
 ## 契约
@@ -45,6 +45,7 @@ create table contacts (
   unread_count      integer not null default 0,
   last_message_id   text,
   last_message_ord  integer,
+  position          integer not null default 0, -- index in the upstream snapshot; replays pinned order
   updated_at        integer not null,           -- unix seconds
   primary key (account_id, conversation_key)
 );
@@ -93,7 +94,7 @@ create table agent_sessions (
 
 - `message_ord` 只在 SQL 内比较与排序；JS 侧以 `BigInt` 绑定，读取时启用 `readBigInts`；游标一律使用 `message_id` 文本；超过 int64 的 id 以 `INVALID_PARAMS` 拒绝。
 - 所有上游 raw 记录（含系统通知）入库，`isSystemNotice` 过滤在读取时做；`raw_json` 每次 upsert 覆盖为最新记录。
-- `contacts` 镜像最近一次成功快照：快照内不存在的行删除；`unread_count` 只在 `upstream.status = "ok"` 时可信。
+- `contacts` 镜像最近一次成功快照：快照内不存在的行删除；返回顺序按 `position` 复现上游快照顺序，不按消息时间重排，否则置顶会话会离开原位；`unread_count` 只在 `upstream.status = "ok"` 时可信。
 - `DatabaseSync` 连接、single-flight 表与 TTL 时间戳都挂在 `globalThis` 单例上；TTL 时间戳只在进程内存中，重启后首读必走上游，`upstream.fetchedAt` 与之同源。
 
 读穿规则：
@@ -111,6 +112,8 @@ messages(key, before?, count)          # before excluded from the window
     else fetch upstream page at before -> upsert (drop the record equal to before), extend range, serve
   response:
     order      = (time, message_ord) ascending (ADR-0001)
+    window     = clamped to the covered range holding its newest row, so a page never
+                 spans a gap and nextCursor lands on that range's lower bound
     hasMore    = rows exist below the window, or reached_start = 0
     nextCursor = smallest message_id of the raw window, filtered or not
   upstream failure:
@@ -160,7 +163,12 @@ SSE：响应头 `Content-Type: text/event-stream`、`Cache-Control: no-cache, no
 
 ```sh
 #!/bin/sh
-exec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"
+directory=$(dirname "$0")
+# The packaged payload puts its own Node one level up; a developer checkout has none.
+if [ -x "$directory/../node" ]; then
+  exec "$directory/../node" "$directory/cli.cjs" "$@"
+fi
+exec node "$directory/cli.cjs" "$@"
 ```
 
 开发态 `pnpm weibo-im`，默认 `--server http://127.0.0.1:3000`。
@@ -190,7 +198,9 @@ exec "$(dirname "$0")/../node" "$(dirname "$0")/cli.cjs" "$@"
 Fetch messages with `weibo-im messages group:123`; see `weibo-im --help`.
 ```
 
-- 子进程环境：捕获的登录环境 + `PATH=<runtime>/cli:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`；Codex 另加 `INITIAL_AGENT_MODE`。adapter 的 stdout 只承载 JSON-RPC，stderr 进日志；日志不含 Cookie 与消息正文。
+- 子进程环境：捕获的登录环境 + `PATH=$WEIBO_IM_CLI_DIR:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`；Codex 另加 `INITIAL_AGENT_MODE`。`WEIBO_IM_CLI_DIR` 由 launcher 注入并指向 `<runtime>/cli`，开发态回退到 `<cwd>/dist/cli`（需先 `pnpm build:cli`）。子进程环境额外剔除 `WEIBO_COOKIE`、`WEIBO_SESSION_FILE`、`WEIBO_IM_DB`。adapter 的 stdout 只承载 JSON-RPC；stderr 每行先经 `sanitizeErrorMessage` 脱敏再写日志，因此日志与 `session_error` 都不含 Cookie、会话路径或消息正文。
+- 事件日志有上限，超出后丢弃最旧事件。订阅者按单调序号而非数组下标推进；被截断追上的订阅者会收到 `session_error { code: "LOG_TRUNCATED" }`，明确告知回放不完整，而不是静默停流。
+- 探测会真实 `session/new`，结束时用 `session/delete`（agent 声明 `sessionCapabilities.delete` 时）或 `session/close` 归还，不在 Agent 自己的历史里留下空会话。
 
 ### 登录环境捕获（Rust）
 

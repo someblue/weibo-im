@@ -20,7 +20,8 @@
  *   [hang]              wait for `session/cancel`, then raise a late permission request
  *   [after-turn]        end the turn, then raise a permission request once the turn is over
  *   [rich]              emit a thought chunk and a tool call that runs and then completes
- *   [markdown]          answer with one message covering the Markdown the panel renders
+ *   [markdown]          emit one reply covering the Markdown syntax the transcript renders
+ *   [unsafe-markdown]   emit a reply carrying script tags, event handlers and javascript: URLs
  *   [chatter:N]         emit N agent message chunks before ending the turn
  *   [slow]              take ~400ms before ending the turn
  *   [fail]              answer the prompt with a JSON-RPC error
@@ -235,6 +236,49 @@ function describeOutcome(outcome) {
   return outcome.outcome === "selected" ? `selected:${outcome.optionId}` : outcome.outcome;
 }
 
+/** Reply for `[markdown]`: heading, list, emphasis, inline code, fence, table, quote and link. */
+const MARKDOWN_REPLY = [
+  "## 本周群聊小结",
+  "",
+  "三条**重点**，其中 `weibo-im messages` 是取数命令：",
+  "",
+  "- 周末线下活动仍在**征集**报名",
+  "- 场地押金待确认",
+  "  - 负责人：阿泽",
+  "- 需要一份 `--limit 200` 的完整导出",
+  "",
+  "```bash",
+  "weibo-im messages --conversation group:101 --limit 200 --format json",
+  "```",
+  "",
+  "| 话题 | 消息数 | 状态 |",
+  "| --- | --- | --- |",
+  "| 线下活动 | 128 | 进行中 |",
+  "| 场地押金 | 12 | 待确认 |",
+  "",
+  "> 结论：先把报名表发出去。",
+  "",
+  "参考 [活动说明](https://example.com/activity)。",
+];
+
+/**
+ * Reply for `[unsafe-markdown]`: the payloads a hostile agent would use to reach the DOM.
+ * Nothing here may become executable content or a live dangerous link.
+ */
+const UNSAFE_MARKDOWN_REPLY = [
+  "<script>window.agentXssExecuted = true;</script>",
+  "",
+  '<img src="x" onerror="window.agentXssExecuted = true">',
+  "",
+  "[点我](javascript:window.agentXssExecuted=true)",
+  "",
+  '<a href="javascript:window.agentXssExecuted=true">原始锚点</a>',
+  "",
+  '<div onclick="window.agentXssExecuted = true">带事件的块</div>',
+  "",
+  "[正常链接](https://example.com/safe)",
+];
+
 function permissionOptions(onceOnly) {
   const options = [
     { optionId: "reject", name: "Reject", kind: "reject_once" },
@@ -325,46 +369,6 @@ async function runPrompt(id, params) {
     say(`after-turn-permission:${describeOutcome(response.outcome)}`);
     return;
   }
-  if (text.includes("[markdown]")) {
-    // One message carrying every construct the transcript claims to render, so the panel is
-    // asserted against real Markdown rather than against a hand-built DOM.
-    const document = [
-      // The echo above lands in the same message, so start a fresh block or the heading would
-      // be glued to it and stop being a heading.
-      "",
-      "",
-      "## 群聊摘要",
-      "",
-      "今天的讨论集中在 **两件事**，其中 `weibo-im` 的调用方式被问得最多。",
-      "",
-      "- 排期确认，含 *次要* 分支",
-      "- 接口联调",
-      "",
-      "```bash",
-      "weibo-im messages group:101 --count 50",
-      "```",
-      "",
-      "| 话题 | 条数 |",
-      "| --- | --- |",
-      "| 排期 | 12 |",
-      "| 联调 | 8 |",
-      "",
-      "> 结论：先按最近 50 条统计。",
-      "",
-      "参考 [使用说明](https://example.com/docs)。",
-    ].join("\n");
-    for (const piece of document.match(/[\s\S]{1,40}/g) ?? []) {
-      const update = {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: piece },
-      };
-      session.history.push(update);
-      notify("session/update", { sessionId: session.id, update });
-    }
-    persist();
-    return { stopReason: "end_turn" };
-  }
-
   if (text.includes("[rich]")) {
     // The two update kinds the first transcript renders beyond plain text: a thought block and
     // a tool call that moves through its status lifecycle.
@@ -395,6 +399,21 @@ async function runPrompt(id, params) {
       status: "completed",
     });
     say("读到 50 条消息，主要在讨论周末的线下活动安排。");
+  }
+  if (text.includes("[markdown]")) {
+    // Every construct the transcript is expected to render, streamed the way a real agent would
+    // send it: one chunk per line, so the renderer sees a half-written document in between.
+    // The leading break separates the document from the `echo:` line prepended above.
+    say("\n\n");
+    for (const line of MARKDOWN_REPLY) {
+      say(`${line}\n`);
+    }
+  }
+  if (text.includes("[unsafe-markdown]")) {
+    say("\n\n");
+    for (const line of UNSAFE_MARKDOWN_REPLY) {
+      say(`${line}\n`);
+    }
   }
   const chatter = /\[chatter:(\d+)\]/.exec(text);
   if (chatter) {

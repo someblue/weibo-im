@@ -10,7 +10,11 @@ import { SettingsModal } from "@/components/im/SettingsModal";
 import { FeasibilityModal } from "@/components/im/FeasibilityModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import { AgentPanel } from "@/components/agent/AgentPanel";
-import { AgentSplit } from "@/components/agent/AgentSplit";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import type { ConversationKey } from "@/types/api";
 
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
@@ -21,6 +25,44 @@ function toConversationKey(value: string | null): ConversationKey | null {
   return value.startsWith("group:") || value.startsWith("dm:") ? (value as ConversationKey) : null;
 }
 
+/**
+ * Agent sidebar width, as a percentage of the message-pane / sidebar split.
+ *
+ * The bounds are readability limits, not decoration: below ~20% the transcript wraps every
+ * sentence into a column too narrow to follow, and above ~60% the IM pane it is supposed to be
+ * commenting on stops being legible.
+ */
+const AGENT_PANEL_MIN_PERCENT = 20;
+const AGENT_PANEL_MAX_PERCENT = 60;
+const AGENT_PANEL_DEFAULT_PERCENT = 30;
+const AGENT_PANEL_WIDTH_STORAGE_KEY = "weibo-im.agent-panel.width-percent";
+
+function readAgentPanelWidth(): number {
+  if (typeof window === "undefined") {
+    return AGENT_PANEL_DEFAULT_PERCENT;
+  }
+  try {
+    const stored = window.localStorage.getItem(AGENT_PANEL_WIDTH_STORAGE_KEY);
+    const parsed = stored === null ? Number.NaN : Number.parseFloat(stored);
+    if (!Number.isFinite(parsed)) {
+      return AGENT_PANEL_DEFAULT_PERCENT;
+    }
+    // A stored value from a build with different bounds must not be able to wedge the panel
+    // outside them, so it is clamped rather than trusted.
+    return Math.min(AGENT_PANEL_MAX_PERCENT, Math.max(AGENT_PANEL_MIN_PERCENT, parsed));
+  } catch {
+    return AGENT_PANEL_DEFAULT_PERCENT;
+  }
+}
+
+function writeAgentPanelWidth(percent: number): void {
+  try {
+    window.localStorage.setItem(AGENT_PANEL_WIDTH_STORAGE_KEY, percent.toFixed(2));
+  } catch {
+    // Private-mode storage failures are not worth surfacing; the panel just forgets its width.
+  }
+}
+
 export default function Home() {
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -29,6 +71,18 @@ export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [feasibilityOpen, setFeasibilityOpen] = useState<boolean>(false);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(false);
+  // Restored on expand only. The panel mounts fresh every time it opens, so this is the width it
+  // starts at; keeping it out of the resize callback is what stops a `defaultSize` that changes
+  // mid-drag from fighting the pointer.
+  const [agentPanelWidth, setAgentPanelWidth] = useState<number>(AGENT_PANEL_DEFAULT_PERCENT);
+
+  const handleToggleAgentPanel = useCallback(() => {
+    const nextOpen = !agentPanelOpen;
+    if (nextOpen) {
+      setAgentPanelWidth(readAgentPanelWidth());
+    }
+    setAgentPanelOpen(nextOpen);
+  }, [agentPanelOpen]);
 
   const addToast = useCallback((toastData: Omit<ToastItem, "id">) => {
     const generatedId =
@@ -84,6 +138,17 @@ export default function Home() {
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
 
+  // Rendered inside the panel group when expanded and next to it when collapsed: a collapsed
+  // sidebar is a 40px rail, which a percentage-based panel cannot express.
+  const agentPanel = (
+    <AgentPanel
+      open={agentPanelOpen}
+      onToggle={handleToggleAgentPanel}
+      conversationKey={agentConversationKey}
+      conversationName={selectedContact?.user.name ?? null}
+    />
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAF8F5] text-stone-800 font-sans selection:bg-orange-200 selection:text-orange-900">
       <ConversationList
@@ -106,73 +171,67 @@ export default function Home() {
         onRetryContacts={retryContacts}
       />
 
-      {/* The divider is only meaningful while the panel is open; collapsed, the rail is a fixed
-          strip and a panel group would just add a drag target with nowhere to go. */}
-      {agentPanelOpen ? (
-        <AgentSplit
-          main={
-            <>
-              <MessagePane
-              key={paneKey}
-              contact={selectedContact}
-              conversationKey={selectedKey}
-              messages={activeState.messages}
-              loading={activeState.loading}
-              loadingHistory={activeState.loadingHistory}
-              hasMoreHistory={activeState.hasMoreHistory}
-              error={activeState.error}
-              readState={activeState.readState}
-              readError={activeState.readError}
-              initialUnreadCount={activeState.initialUnreadCount}
-              unreadBoundaryId={activeState.unreadBoundaryId}
-              onLoadHistory={loadHistory}
-              onToggleMute={toggleMute}
-              onMarkRead={markCurrentConversationAsRead}
-              onRetryMessages={retryActiveConversationMessages}
-              isLive={Boolean(accountId) && !activeState.error && !contactsError}
-              />
-            </>
-          }
-          panel={
-            <>
-              <AgentPanel
-              open={agentPanelOpen}
-              onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
-              conversationKey={agentConversationKey}
-              conversationName={selectedContact?.user.name ?? null}
-              />
-            </>
-          }
-        />
-      ) : (
-        <>
-        <MessagePane
-          key={paneKey}
-          contact={selectedContact}
-          conversationKey={selectedKey}
-          messages={activeState.messages}
-          loading={activeState.loading}
-          loadingHistory={activeState.loadingHistory}
-          hasMoreHistory={activeState.hasMoreHistory}
-          error={activeState.error}
-          readState={activeState.readState}
-          readError={activeState.readError}
-          initialUnreadCount={activeState.initialUnreadCount}
-          unreadBoundaryId={activeState.unreadBoundaryId}
-          onLoadHistory={loadHistory}
-          onToggleMute={toggleMute}
-          onMarkRead={markCurrentConversationAsRead}
-          onRetryMessages={retryActiveConversationMessages}
-          isLive={Boolean(accountId) && !activeState.error && !contactsError}
-        />
-        <AgentPanel
-          open={agentPanelOpen}
-          onToggle={() => setAgentPanelOpen((previousOpen) => !previousOpen)}
-          conversationKey={agentConversationKey}
-          conversationName={selectedContact?.user.name ?? null}
-        />
-        </>
-      )}
+      {/*
+        Only the message pane and the agent sidebar share the drag handle. The conversation list
+        keeps its own fixed track on purpose: pulling it into the group would put every existing
+        IM interaction behind a resizable layout for no gain here.
+      */}
+      <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
+        <ResizablePanel
+          id="im-main-panel"
+          className="flex min-w-0"
+          // The panel's own wrapper defaults to `overflow: auto`, which would give the message
+          // pane a second scrollbar outside the one it manages itself.
+          style={{ overflow: "hidden" }}
+        >
+          <MessagePane
+            key={paneKey}
+            contact={selectedContact}
+            conversationKey={selectedKey}
+            messages={activeState.messages}
+            loading={activeState.loading}
+            loadingHistory={activeState.loadingHistory}
+            hasMoreHistory={activeState.hasMoreHistory}
+            error={activeState.error}
+            readState={activeState.readState}
+            readError={activeState.readError}
+            initialUnreadCount={activeState.initialUnreadCount}
+            unreadBoundaryId={activeState.unreadBoundaryId}
+            onLoadHistory={loadHistory}
+            onToggleMute={toggleMute}
+            onMarkRead={markCurrentConversationAsRead}
+            onRetryMessages={retryActiveConversationMessages}
+            isLive={Boolean(accountId) && !activeState.error && !contactsError}
+          />
+        </ResizablePanel>
+
+        {agentPanelOpen && (
+          <>
+            <ResizableHandle
+              withHandle
+              // The library mirrors `id` onto `data-testid`, so this is also the Playwright hook.
+              id="agent-panel-resize-handle"
+              aria-label="调整 Agent 面板宽度"
+              className="w-1 bg-[#E5DFD5] transition-colors hover:bg-orange-300 focus-visible:ring-orange-400"
+            />
+            <ResizablePanel
+              id="agent-side-panel"
+              defaultSize={`${String(agentPanelWidth)}%`}
+              minSize={`${String(AGENT_PANEL_MIN_PERCENT)}%`}
+              maxSize={`${String(AGENT_PANEL_MAX_PERCENT)}%`}
+              onResize={(panelSize) => {
+                writeAgentPanelWidth(panelSize.asPercentage);
+              }}
+              className="flex min-w-0"
+              style={{ overflow: "hidden" }}
+            >
+              {agentPanel}
+            </ResizablePanel>
+          </>
+        )}
+      </ResizablePanelGroup>
+
+      {!agentPanelOpen && agentPanel}
 
       <SettingsModal
         isOpen={settingsOpen}

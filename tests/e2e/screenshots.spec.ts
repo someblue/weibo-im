@@ -56,6 +56,17 @@ async function send(page: Page, text: string) {
   await page.getByTestId("agent-send").click();
 }
 
+/** Drags the split line by `offsetX` px; negative widens the sidebar. */
+async function dragHandle(page: Page, offsetX: number) {
+  const grip = await page.getByTestId("agent-panel-resize-handle").boundingBox();
+  const x = (grip?.x ?? 0) + (grip?.width ?? 0) / 2;
+  const y = (grip?.y ?? 0) + (grip?.height ?? 0) / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + offsetX, y, { steps: 12 });
+  await page.mouse.up();
+}
+
 test.describe("sidebar screenshots", () => {
   test.skip(PREFIX.length === 0, "set SHOT_PREFIX to regenerate artifacts/<prefix>-*.png");
 
@@ -137,5 +148,24 @@ test.describe("sidebar screenshots", () => {
       timeout: AGENT_TIMEOUT,
     });
     await panelShot(page, "12-replayed-after-reload");
+
+    // 13. The Markdown renderer: heading, nested list, fenced code block and table in one reply.
+    await page.getByTestId("agent-new-session").click();
+    await createSession(page);
+    await send(page, "[markdown][title:Markdown 排版] 帮我总结这个群");
+    await expect(page.getByTestId("agent-entry-text").first().locator("table")).toBeVisible({
+      timeout: 15000,
+    });
+    await panelShot(page, "13-markdown");
+    await shot(page, "14-markdown-full-window");
+
+    // 14. The split line dragged to each end of its range, which is what the width bounds buy.
+    await dragHandle(page, 260);
+    await shot(page, "15-narrow-sidebar");
+    await panelShot(page, "16-narrow-sidebar-panel");
+
+    await dragHandle(page, -460);
+    await shot(page, "17-wide-sidebar");
+    await panelShot(page, "18-wide-sidebar-panel");
   });
 });

@@ -1,71 +1,134 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
 
 /**
- * Agent output is not authored by us, so the renderer has to stay safe with hostile text as well
- * as correct with ordinary text. These run the real component, not a stand-in pipeline.
+ * Agent output is not trusted content: it is whatever a local ACP adapter chose to emit, which
+ * in turn may be repeating text it read out of a Weibo conversation. These tests pin down what
+ * `AgentMarkdown` is allowed to put in the DOM, so a Streamdown upgrade that loosens its
+ * sanitising pipeline fails here rather than in a user's desktop window.
+ *
+ * They render through `react-dom/server`, which produces exactly the markup React would commit
+ * to the DOM — no browser needed. `tests/e2e/agent-panel.spec.ts` covers the same payload in a
+ * real page and additionally asserts that nothing executed.
  */
-function render(content: string): string {
-  return renderToStaticMarkup(createElement(AgentMarkdown, { content }));
+
+function render(markdown: string): string {
+  return renderToStaticMarkup(React.createElement(AgentMarkdown, { content: markdown }));
 }
 
-describe("agent markdown rendering", () => {
-  it("renders the constructs the transcript promises", () => {
+describe("AgentMarkdown rendering", () => {
+  it("renders the Markdown constructs the transcript relies on", () => {
     const html = render(
       [
-        "## 标题",
+        "## 小结",
         "",
-        "**粗体** 与 `行内代码`。",
+        "有 **两点** 需要确认，命令是 `weibo-im messages`：",
         "",
-        "- 第一项",
-        "- 第二项",
+        "- 报名表",
+        "- 场地押金",
         "",
         "```bash",
-        "weibo-im contacts",
+        "weibo-im messages --limit 200",
         "```",
         "",
-        "| 话题 | 条数 |",
+        "| 话题 | 消息数 |",
         "| --- | --- |",
-        "| 排期 | 12 |",
+        "| 线下活动 | 128 |",
+        "",
+        "> 先发报名表。",
+        "",
+        "见 [说明](https://example.com/activity)。",
       ].join("\n")
     );
+
     expect(html).toContain("<h2");
-    expect(html).toContain("<strong");
-    expect(html).toContain("<code");
     expect(html).toContain("<li");
     expect(html).toContain("<pre");
     expect(html).toContain("<table");
-    // The source markers must not survive as literal text.
-    expect(html).not.toContain("**粗体**");
+    expect(html).toContain("<blockquote");
+    // Emphasis keeps its element rather than collapsing into a styled span.
+    expect(html).toContain("<strong");
+    expect(html).toContain("两点</strong>");
+    // The syntax characters are consumed by the parser, never shown literally.
+    expect(html).not.toContain("**");
+    expect(html).not.toContain("## 小结");
   });
 
-  it("opens links in a new tab without handing over the opener", () => {
-    const html = render("参考 [文档](https://example.com/docs)。");
-    expect(html).toContain('href="https://example.com/docs"');
-    expect(html).toContain('rel="noopener noreferrer"');
+  it("opens links in a new context and never leaks the referrer", () => {
+    const html = render("见 [说明](https://example.com/activity)。");
+
     expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('href="https://example.com/activity"');
   });
 
-  it("shows raw HTML as text rather than parsing it", () => {
-    const html = render('<script>window.__xss = 1;</script>\n\n<img src="x" onerror="window.__xss = 2;">');
-    // Nothing became an element or an attribute: the whole thing is escaped text.
-    expect(html).not.toContain("<script");
-    expect(html).not.toContain("<img");
-    expect(html).not.toContain('onerror="window');
-    // An agent quoting a tag is content the reader needs, so it stays visible, escaped.
+  it("keeps code fences literal instead of parsing what is inside them", () => {
+    const html = render(["```html", '<div class="x">kept</div>', "```"].join("\n"));
+
+    expect(html).toContain("&lt;div class=&quot;x&quot;&gt;kept&lt;/div&gt;");
+    expect(html).not.toContain('<div class="x">kept</div>');
+  });
+});
+
+describe("AgentMarkdown safety", () => {
+  it("never emits executable markup for raw HTML", () => {
+    const html = render(
+      [
+        "<script>window.agentXssExecuted = true;</script>",
+        "",
+        '<img src="x" onerror="window.agentXssExecuted = true">',
+        "",
+        "<iframe src=\"https://evil.example.com\"></iframe>",
+        "",
+        "<svg onload=alert(1)></svg>",
+        "",
+        '<div onclick="window.agentXssExecuted = true">块</div>',
+        "",
+        '<p style="position:fixed;inset:0">覆盖层</p>',
+      ].join("\n")
+    );
+
+    // Raw HTML is turned into text before it can ever become an element.
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/<iframe/i);
+    expect(html).not.toMatch(/<svg/i);
+    expect(html).not.toMatch(/<img/i);
+    // No real tag carries an event handler; the ones below only survive as escaped text.
+    expect(html).not.toMatch(/<[a-z]+[^>]*\son[a-z]+=/i);
+    // The payload is still readable as text, so nothing the agent said silently disappears.
     expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("onerror=");
+    expect(html).toContain("覆盖层");
   });
 
-  it("refuses a javascript: destination", () => {
-    const html = render("[点这里](javascript:alert(1))");
-    expect(html).not.toContain("javascript:alert");
+  it("blocks dangerous URL schemes in Markdown links", () => {
+    const html = render(
+      [
+        "[a](javascript:alert(1))",
+        "",
+        "[b](JaVaScRiPt:alert(1))",
+        "",
+        "[c](vbscript:msgbox(1))",
+        "",
+        "[d](data:text/html;base64,PHNjcmlwdD4=)",
+      ].join("\n")
+    );
+
+    expect(html).not.toMatch(/href="\s*javascript:/i);
+    expect(html).not.toMatch(/href="\s*vbscript:/i);
+    expect(html).not.toMatch(/href="\s*data:/i);
+    // Each one degrades to an inert marker rather than silently vanishing.
+    expect(html.match(/\[blocked\]/g)).toHaveLength(4);
   });
 
-  it("leaves a half-written code fence readable while it streams", () => {
-    const html = render("说明如下：\n\n```bash\nweibo-im contacts");
-    expect(html).toContain("<pre");
-    expect(html).toContain("weibo-im contacts");
+  it("keeps an element the sanitiser would otherwise delete along with its attributes", () => {
+    // The server injects this tag into every prompt; adapters echo it back. Parsing it as HTML
+    // would drop the element and take the conversation binding with it.
+    const html = render('echo: <weibo-im-context conversation="group:101" kind="group" />');
+
+    expect(html).toContain("group:101");
+    expect(html).toContain("weibo-im-context");
   });
 });

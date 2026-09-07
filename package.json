@@ -32,6 +32,7 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-resizable-panels": "^4.12.3",
+    "remark-gfm": "4.0.1",
     "shadcn": "^4.20.0",
     "streamdown": "2.6.0",
     "tailwind-merge": "^3.6.0",

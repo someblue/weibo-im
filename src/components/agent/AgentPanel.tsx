@@ -234,7 +234,9 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName }
       // Scopes the warm IM palette onto the shadcn tokens (see `[data-agent-surface]` in
       // globals.css), so the shared primitives stop painting themselves neutral in here.
       data-agent-surface=""
-      className="flex h-full w-[400px] flex-shrink-0 flex-col border-l border-[#E5DFD5] bg-[#FAF8F5] select-none"
+      // Width comes from the resizable pane that wraps this panel, so the panel itself only
+      // fills what it is given; the collapsed rail above keeps its own fixed rail width.
+      className="flex h-full w-full min-w-0 flex-col bg-[#FAF8F5] select-none"
     >
       <header className="flex flex-shrink-0 items-center gap-1.5 border-b border-[#E5DFD5] bg-[#F5F2EC] px-3 py-2">
         <Bot className="h-4 w-4 flex-shrink-0 text-orange-600" />

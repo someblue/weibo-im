@@ -252,6 +252,58 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     });
   });
 
+  test("AGT-09: agent Markdown reaches the DOM instead of showing its source", async ({ page }) => {
+    await openPanel(page);
+    await createSession(page);
+    await send(page, "[markdown] 总结一下");
+
+    const answer = page.getByTestId("agent-entry-text").last();
+    await expect(answer).toBeVisible({ timeout: AGENT_TIMEOUT });
+    await expect(answer.locator("h2")).toHaveText("群聊摘要");
+    await expect(answer.locator("strong")).toContainText("两件事");
+    await expect(answer.locator("li")).toHaveCount(2);
+    await expect(answer.locator("pre")).toContainText("weibo-im messages group:101");
+    await expect(answer.locator("table td").first()).toHaveText("排期");
+    await expect(answer.locator("blockquote")).toContainText("最近 50 条");
+    // A link is safe to click out of a desktop shell.
+    const link = answer.locator("a");
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("rel", /noopener/);
+    // The syntax itself must not survive as text.
+    await expect(answer).not.toContainText("**两件事**");
+  });
+
+  test("AGT-10: the divider resizes the panel and the width survives a reload", async ({ page }) => {
+    await openPanel(page);
+    const panel = page.getByTestId("agent-panel");
+    await expect(panel).toBeVisible();
+
+    const before = (await panel.boundingBox())!.width;
+    const handle = page.getByTestId("agent-panel-resizer");
+    await expect(handle).toBeVisible();
+
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    // Dragging left widens the panel, because it is the right-hand pane.
+    await page.mouse.move(grip.x - 160, grip.y + grip.height / 2, { steps: 12 });
+    await page.mouse.up();
+
+    await expect
+      .poll(async () => (await panel.boundingBox())!.width, { timeout: 10000 })
+      .toBeGreaterThan(before + 80);
+    const widened = (await panel.boundingBox())!.width;
+
+    // The open/closed state is deliberately not persisted, only the width is.
+    await page.reload();
+    await expect(page.getByTestId("conversation-group-101")).toBeVisible({ timeout: AGENT_TIMEOUT });
+    await page.getByTestId("agent-panel-toggle").click();
+    await expect(page.getByTestId("agent-panel")).toBeVisible({ timeout: AGENT_TIMEOUT });
+    await expect
+      .poll(async () => (await page.getByTestId("agent-panel").boundingBox())!.width, { timeout: 10000 })
+      .toBeGreaterThan(widened - 24);
+  });
+
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
     await createSession(page);

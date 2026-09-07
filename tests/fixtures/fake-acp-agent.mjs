@@ -20,6 +20,7 @@
  *   [hang]              wait for `session/cancel`, then raise a late permission request
  *   [after-turn]        end the turn, then raise a permission request once the turn is over
  *   [rich]              emit a thought chunk and a tool call that runs and then completes
+ *   [markdown]          answer with one message covering the Markdown the panel renders
  *   [chatter:N]         emit N agent message chunks before ending the turn
  *   [slow]              take ~400ms before ending the turn
  *   [fail]              answer the prompt with a JSON-RPC error
@@ -324,6 +325,46 @@ async function runPrompt(id, params) {
     say(`after-turn-permission:${describeOutcome(response.outcome)}`);
     return;
   }
+  if (text.includes("[markdown]")) {
+    // One message carrying every construct the transcript claims to render, so the panel is
+    // asserted against real Markdown rather than against a hand-built DOM.
+    const document = [
+      // The echo above lands in the same message, so start a fresh block or the heading would
+      // be glued to it and stop being a heading.
+      "",
+      "",
+      "## 群聊摘要",
+      "",
+      "今天的讨论集中在 **两件事**，其中 `weibo-im` 的调用方式被问得最多。",
+      "",
+      "- 排期确认，含 *次要* 分支",
+      "- 接口联调",
+      "",
+      "```bash",
+      "weibo-im messages group:101 --count 50",
+      "```",
+      "",
+      "| 话题 | 条数 |",
+      "| --- | --- |",
+      "| 排期 | 12 |",
+      "| 联调 | 8 |",
+      "",
+      "> 结论：先按最近 50 条统计。",
+      "",
+      "参考 [使用说明](https://example.com/docs)。",
+    ].join("\n");
+    for (const piece of document.match(/[\s\S]{1,40}/g) ?? []) {
+      const update = {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: piece },
+      };
+      session.history.push(update);
+      notify("session/update", { sessionId: session.id, update });
+    }
+    persist();
+    return { stopReason: "end_turn" };
+  }
+
   if (text.includes("[rich]")) {
     // The two update kinds the first transcript renders beyond plain text: a thought block and
     // a tool call that moves through its status lifecycle.

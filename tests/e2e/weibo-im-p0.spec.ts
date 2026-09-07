@@ -45,6 +45,85 @@ function getUnreadDivider(page: Page) {
   return page.locator("#unread-divider");
 }
 
+function getMessageBodyText(page: Page, messageId: string) {
+  return getMessageItem(page, messageId).locator('[data-slot="message-text"]');
+}
+
+function getSearchToggle(page: Page) {
+  return page.getByTestId("message-search-toggle");
+}
+
+function getSearchInput(page: Page) {
+  return page.getByTestId("message-search-input");
+}
+
+/**
+ * The render fixture for ADR-0004 §I/§II, kept local to this spec because the shared helpers are
+ * owned elsewhere. One conversation covering all four reported defects at once:
+ *
+ * - `8001` a body authored with line breaks (they used to be collapsed by HTML),
+ * - `8002` a `sub_type: 101` platform tip whose text contains 粉丝群 (it used to be dropped by a
+ *   substring filter, and before that mislabelled 已撤回 because 101 was read as recall evidence),
+ * - `8003` a mixed text+image message (only one of the two halves used to survive),
+ * - `8004` a plain message, so grouping and search have something ordinary to match against.
+ */
+const RENDER_MESSAGES_GROUP_101 = {
+  ok: true,
+  accountId: SYNTHETIC_ACCOUNT_ID,
+  conversationKey: "group:101",
+  messages: [
+    {
+      id: "8001",
+      mid: "8001",
+      text: "第一行内容\n第二行内容\n第三行内容",
+      content: "第一行内容\n第二行内容\n第三行内容",
+      time: 1700000410,
+      sender_id: "9001",
+      from_uid: "9001",
+      sender_screen_name: "成员A",
+      isSelf: false,
+    },
+    {
+      id: "8002",
+      mid: "8002",
+      text: "群通知：本周的阅读清单已发布",
+      content: "群通知：本周的阅读清单已发布",
+      time: 1700000420,
+      sub_type: 101,
+      sender_id: "0",
+      from_uid: "0",
+      sender_screen_name: "粉丝群助手",
+      isSelf: false,
+    },
+    {
+      id: "8003",
+      mid: "8003",
+      text: "早上发的这三个都不错",
+      content: "早上发的这三个都不错",
+      imageUrl: "https://wx1.sinaimg.cn/large/mixed-body-sample.jpg",
+      time: 1700000430,
+      sender_id: "9002",
+      from_uid: "9002",
+      sender_screen_name: "成员B",
+      isSelf: false,
+    },
+    {
+      id: "8004",
+      mid: "8004",
+      text: "晚点我们线下再聊一次",
+      content: "晚点我们线下再聊一次",
+      time: 1700000440,
+      sender_id: "9001",
+      from_uid: "9001",
+      sender_screen_name: "成员A",
+      isSelf: false,
+    },
+  ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
+  hasMore: true,
+  nextCursor: "8001",
+};
+
 test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
   test("ISO-01: switch body clears immediately under slow response", async ({ page }, testInfo: TestInfo) => {
     let releaseGroupTwoGate: () => void = () => {};
@@ -263,7 +342,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       expect(recordedReads.some((call) => call.id === "101" && call.isGroup === true)).toBe(true);
     }).toPass({ timeout: 5000 });
 
-    const groupOneBadge = groupOneItem.locator("span.bg-rose-500");
+    const groupOneBadge = groupOneItem.getByTestId("conversation-unread-badge");
     await expect(groupOneBadge).not.toBeVisible();
 
     const directMessageItem = getConversationItem(page, false, "303");
@@ -276,7 +355,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       expect(recordedReads.some((call) => call.id === "303" && call.isGroup === false)).toBe(true);
     }).toPass({ timeout: 5000 });
 
-    const directMessageBadge = directMessageItem.locator("span.bg-rose-500");
+    const directMessageBadge = directMessageItem.getByTestId("conversation-unread-badge");
     await expect(directMessageBadge).not.toBeVisible();
 
     const groupTwoReadCalls = recordedReads.filter((call) => call.id === "202");
@@ -301,7 +380,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     await expect(getMessageItem(page, "2001")).toBeVisible();
 
-    const groupTwoBadge = groupTwoItem.locator("span.bg-rose-500");
+    const groupTwoBadge = groupTwoItem.getByTestId("conversation-unread-badge");
     await expect(groupTwoBadge).toBeVisible();
     await expect(groupTwoBadge).toHaveText("5");
 
@@ -357,12 +436,12 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     await expect(getMessageItem(page, "2001")).toBeVisible();
 
-    const groupTwoBadge = groupTwoItem.locator("span.bg-rose-500");
+    const groupTwoBadge = groupTwoItem.getByTestId("conversation-unread-badge");
     await expect(groupTwoBadge).toBeVisible();
     await expect(groupTwoBadge).toHaveText("5");
 
     const directMessageItem = getConversationItem(page, false, "303");
-    const directMessageBadge = directMessageItem.locator("span.bg-rose-500");
+    const directMessageBadge = directMessageItem.getByTestId("conversation-unread-badge");
     await expect(directMessageBadge).toBeVisible();
     await expect(directMessageBadge).toHaveText("2");
 
@@ -412,7 +491,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     const errorIndicator = getErrorIndicator(page);
     await expect(errorIndicator).toBeVisible();
 
-    const groupTwoBadge = groupTwoItem.locator("span.bg-rose-500");
+    const groupTwoBadge = groupTwoItem.getByTestId("conversation-unread-badge");
     await expect(groupTwoBadge).toBeVisible();
 
     const groupTwoReads = recordedReads.filter((id) => id === "202");
@@ -542,7 +621,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     const unreadDivider = getUnreadDivider(page);
     await expect(unreadDivider).toBeVisible();
 
-    const groupOneBadge = groupOneItem.locator("span.bg-rose-500");
+    const groupOneBadge = groupOneItem.getByTestId("conversation-unread-badge");
     await expect(groupOneBadge).not.toBeVisible();
 
     await expect(unreadDivider).toBeVisible();
@@ -584,6 +663,226 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
     const screenshotPath = testInfo.outputPath("ux-02-upstream-offline-banner.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("RENDER-01: a multi-line body keeps every line break", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+
+    const body = getMessageBodyText(page, "8001");
+    await expect(body).toBeVisible();
+    // The defect was structural, not textual: the body reached the DOM intact and HTML collapsed
+    // it, so the assertion has to be about the rendered whitespace rule.
+    await expect(body).toHaveCSS("white-space", "pre-wrap");
+    expect(await body.textContent()).toContain("\n第二行内容\n第三行内容");
+
+    const screenshotPath = testInfo.outputPath("render-01-multiline-body.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("RENDER-02: a sub_type 101 platform tip renders as a notice and never as a recall", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+
+    const notice = getMessageItem(page, "8002");
+    // It is present at all: the render layer no longer drops a message for containing 粉丝群.
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute("data-message-kind", "system-notice");
+    await expect(notice).toContainText("本周的阅读清单已发布");
+    await expect(notice).not.toContainText("已撤回");
+    // A notice is a centred hint, not a chat bubble.
+    await expect(notice.locator('[data-slot="message-bubble"]')).toHaveCount(0);
+    await expect(getMessagePane(page).getByText("已撤回")).toHaveCount(0);
+
+    const screenshotPath = testInfo.outputPath("render-02-system-notice-not-recalled.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("RENDER-03: a mixed text and image message renders both halves", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+
+    const mixed = getMessageItem(page, "8003");
+    await expect(mixed).toBeVisible();
+    await expect(getMessageBodyText(page, "8003")).toHaveText("早上发的这三个都不错");
+
+    const image = mixed.locator('[data-slot="message-image"] img');
+    await expect(image).toHaveCount(1);
+    await expect(image).toBeVisible();
+    const imageSource = await image.getAttribute("src");
+    expect(imageSource).toContain("/api/avatar?url=");
+    expect(decodeURIComponent(imageSource || "")).toContain("mixed-body-sample.jpg");
+
+    const screenshotPath = testInfo.outputPath("render-03-text-and-image.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("SEARCH-01: a hit is counted, highlighted in the stream and jumped to on click", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+    await expect(getMessageItem(page, "8004")).toBeVisible();
+
+    await getSearchToggle(page).click();
+    await expect(getSearchInput(page)).toBeVisible();
+    await getSearchInput(page).fill("三个");
+
+    await expect(page.getByTestId("message-search-count")).toContainText("1 条匹配");
+
+    const results = page.getByTestId("message-search-result");
+    await expect(results).toHaveCount(1);
+    await expect(results.first()).toContainText("早上发的这三个都不错");
+
+    // The same query paints the stream, not only the result list.
+    await expect(getMessageItem(page, "8003").locator("mark")).toHaveText("三个");
+
+    await results.first().click();
+    await expect(getMessageItem(page, "8003")).toBeInViewport();
+
+    const screenshotPath = testInfo.outputPath("search-01-hit-and-jump.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("SEARCH-02: the coverage hint and the extend control report how far back the search reached", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+    await expect(getMessageItem(page, "8004")).toBeVisible();
+
+    await getSearchToggle(page).click();
+
+    const coverage = page.getByTestId("message-search-coverage");
+    await expect(coverage).toBeVisible();
+    await expect(coverage).toContainText("已搜索到");
+    await expect(coverage).toContainText("之前的消息");
+    // Unambiguous about the date it reached, not just the time of day.
+    await expect(coverage).toContainText(/\d{4}年\d{1,2}月\d{1,2}日/);
+
+    const extend = page.getByTestId("message-search-extend");
+    await expect(extend).toBeVisible();
+    await expect(extend).toContainText("继续搜索更早消息");
+    await expect(extend).toBeEnabled();
+    await expect(page.getByTestId("message-search-exhausted")).toHaveCount(0);
+
+    // A conversation whose history is exhausted swaps the control for the terminal message.
+    await getConversationItem(page, true, "202").click();
+    await expect(getMessageItem(page, "2001")).toBeVisible();
+    await getSearchToggle(page).click();
+    await expect(page.getByTestId("message-search-exhausted")).toContainText("没有更早的消息");
+    await expect(page.getByTestId("message-search-extend")).toHaveCount(0);
+
+    const screenshotPath = testInfo.outputPath("search-02-coverage-and-extend.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("SEARCH-03: the keyboard opens, walks and dismisses the search", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+    await expect(getMessageItem(page, "8004")).toBeVisible();
+
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(getSearchInput(page)).toBeVisible();
+
+    await getSearchInput(page).fill("一");
+    await expect(page.getByTestId("message-search-count")).toContainText("2 条匹配");
+
+    const results = page.getByTestId("message-search-result");
+    await expect(results).toHaveCount(2);
+    await expect(results.first()).toHaveAttribute("data-active", "true");
+
+    await page.keyboard.press("ArrowDown");
+    await expect(results.nth(1)).toHaveAttribute("data-active", "true");
+
+    await page.keyboard.press("Enter");
+    await expect(getMessageItem(page, "8001")).toBeInViewport();
+
+    await page.keyboard.press("Escape");
+    await expect(getSearchInput(page)).toHaveCount(0);
+
+    // Dismissing clears the query, so reopening does not resurrect the previous search.
+    await getSearchToggle(page).click();
+    await expect(getSearchInput(page)).toHaveValue("");
+
+    const screenshotPath = testInfo.outputPath("search-03-keyboard.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("SEARCH-04: extending the window widens the search until history runs out", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+      historyMessagesMap: {
+        "101": {
+          ok: true,
+          accountId: SYNTHETIC_ACCOUNT_ID,
+          conversationKey: "group:101",
+          messages: [
+            {
+              id: "7900",
+              mid: "7900",
+              text: "更早的那三个方案我再想想",
+              content: "更早的那三个方案我再想想",
+              time: 1700000300,
+              sender_id: "9002",
+              from_uid: "9002",
+              sender_screen_name: "成员B",
+              isSelf: false,
+            },
+          ],
+          upstream: SYNTHETIC_UPSTREAM_OK,
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    });
+
+    await page.goto("/");
+    await expect(getMessageItem(page, "8004")).toBeVisible();
+
+    await getSearchToggle(page).click();
+    await getSearchInput(page).fill("三个");
+    await expect(page.getByTestId("message-search-count")).toContainText("1 条匹配");
+
+    const coverage = page.getByTestId("message-search-coverage");
+    const coverageBeforeExtend = await coverage.textContent();
+
+    await page.getByTestId("message-search-extend").click();
+
+    // The pages are appended to the loaded window, so the match set grows without a re-search.
+    await expect(page.getByTestId("message-search-count")).toContainText("2 条匹配");
+    await expect(page.getByTestId("message-search-result")).toHaveCount(2);
+    await expect(getMessageItem(page, "7900")).toBeAttached();
+
+    // The window now reaches further back, and the control retires once there is nothing left.
+    await expect(coverage).not.toHaveText(coverageBeforeExtend || "");
+    await expect(page.getByTestId("message-search-exhausted")).toContainText("没有更早的消息");
+    await expect(page.getByTestId("message-search-extend")).toHaveCount(0);
+    await expect(page.getByTestId("message-search-error")).toHaveCount(0);
+
+    const screenshotPath = testInfo.outputPath("search-04-extend-until-exhausted.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });
     expect(screenshotPath).toBeDefined();
   });

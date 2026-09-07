@@ -28,6 +28,7 @@ export function useImController(options: ControllerOptions) {
     activeState: (snapshot.selectedKey && snapshot.conversations[snapshot.selectedKey]) || EMPTY_VIEW,
     selectConversation: controller.selectConversation,
     loadHistory: controller.loadHistory,
+    extendHistory: controller.extendHistory,
     markCurrentConversationAsRead: controller.markCurrentConversationAsRead,
     retryActiveConversationMessages: controller.loadConversation,
     retryContacts: controller.refreshContacts,

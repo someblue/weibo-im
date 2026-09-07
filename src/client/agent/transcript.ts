@@ -323,3 +323,111 @@ const CONTEXT_PREFIX = /^<weibo-im-context\b[^>]*\/>\nFetch messages with [^\n]*
 export function stripInjectedContext(text: string): string {
   return text.replace(CONTEXT_PREFIX, "");
 }
+
+/**
+ * Entry kinds that record *how* the agent worked rather than what it said.
+ *
+ * `notice` is deliberately not one of them: "已停止本回合" or "达到 token 上限" explains why an
+ * answer is missing, so hiding it behind a fold would hide the outcome, not the working.
+ */
+const PROCESS_KINDS = new Set<TranscriptEntryKind>(["thinking", "tool", "permission"]);
+
+/**
+ * One exchange: what the user asked, how the agent got there, and what it answered.
+ *
+ * The reducer emits a flat stream because that is what the event log is, but a reader does not
+ * want a flat stream — a finished turn is "prompt, then answer", and the dozen thinking blocks
+ * and tool calls in between are evidence they can open if the answer surprises them. Folding is
+ * a property of the turn, so the grouping has to exist somewhere; putting it here rather than in
+ * the component keeps it pure and testable, and keeps `AgentTranscript` a renderer.
+ *
+ * Turns are delimited by `user` entries rather than by `turnId`, because a prompt that has not
+ * finished its round trip yet has no turn id at all (see `PendingPrompt`), and a session-level
+ * error has none by construction.
+ */
+export interface TranscriptTurn {
+  /** Stable across re-renders: the turn id when known, otherwise the first entry's id. */
+  id: string;
+  turnId: string | null;
+  prompt: TranscriptEntry | null;
+  /** Thinking, tool calls, auto-granted permissions and turn notices, in arrival order. */
+  process: TranscriptEntry[];
+  /** The agent's own words. */
+  messages: TranscriptEntry[];
+  /**
+   * How the turn ended — stop notices and session errors. Always outside the fold: these are the
+   * reason an answer is short or absent, which is exactly what a collapsed row would bury.
+   */
+  outcomes: TranscriptEntry[];
+}
+
+export function groupTranscript(entries: readonly TranscriptEntry[]): TranscriptTurn[] {
+  const turns: TranscriptTurn[] = [];
+  let current: TranscriptTurn | null = null;
+
+  const open = (entry: TranscriptEntry, prompt: TranscriptEntry | null): TranscriptTurn => {
+    const turn: TranscriptTurn = {
+      id: entry.turnId ?? entry.id,
+      turnId: entry.turnId,
+      prompt,
+      process: [],
+      messages: [],
+      outcomes: [],
+    };
+    turns.push(turn);
+    return turn;
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === "user") {
+      current = open(entry, entry);
+      continue;
+    }
+    if (current === null) {
+      // Replayed history can start mid-turn, and `session_error` can arrive before any prompt.
+      current = open(entry, null);
+    } else if (
+      entry.turnId !== null &&
+      current.turnId !== null &&
+      entry.turnId !== current.turnId
+    ) {
+      // A new turn without an echoed prompt: the adapter answered something we did not send.
+      current = open(entry, null);
+    } else if (current.turnId === null && entry.turnId !== null) {
+      // The prompt's round trip has since named the turn it started.
+      current.turnId = entry.turnId;
+    }
+
+    if (entry.kind === "agent") {
+      current.messages.push(entry);
+    } else if (PROCESS_KINDS.has(entry.kind)) {
+      current.process.push(entry);
+    } else {
+      current.outcomes.push(entry);
+    }
+  }
+
+  return turns;
+}
+
+/** One-line summary for a folded process block: enough to decide whether to open it. */
+export function summarizeProcess(process: readonly TranscriptEntry[]): {
+  toolCount: number;
+  failedCount: number;
+  thinkingChars: number;
+} {
+  let toolCount = 0;
+  let failedCount = 0;
+  let thinkingChars = 0;
+  for (const entry of process) {
+    if (entry.kind === "tool") {
+      toolCount += 1;
+      if (entry.tool?.status === "failed") {
+        failedCount += 1;
+      }
+    } else if (entry.kind === "thinking") {
+      thinkingChars += entry.text.length;
+    }
+  }
+  return { toolCount, failedCount, thinkingChars };
+}

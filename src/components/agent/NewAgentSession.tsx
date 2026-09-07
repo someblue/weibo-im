@@ -1,9 +1,78 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { AlertCircle, Bot, Check, Loader2, RefreshCw } from "lucide-react";
-import type { AcpConfigOption, AgentDescriptor } from "@/types/agent";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { AcpConfigChoice, AcpConfigOption, AgentDescriptor } from "@/types/agent";
 import type { AgentDraftSession } from "@/client/agent/controller";
+
+/** The value a `Select` carries for "let the agent decide"; `""` is not a legal item value. */
+const AGENT_DEFAULT = "__default__";
+
+function choiceLabel(choice: AcpConfigChoice): string {
+  return choice.group ? `${choice.group} · ${choice.name}` : choice.name;
+}
+
+/**
+ * A draft-time config choice. Unlike the session header's switcher this one has a real "unset"
+ * state — the agent has not been asked yet, so its own default is a legitimate answer.
+ */
+function DraftSelect({
+  label,
+  testId,
+  choices,
+  value,
+  onChange,
+}: {
+  label: string;
+  testId: string;
+  choices: AcpConfigChoice[];
+  value: string | null;
+  onChange: (value: string | null) => void;
+}) {
+  const items = useMemo(() => {
+    const labels: Record<string, React.ReactNode> = { [AGENT_DEFAULT]: "使用 Agent 默认" };
+    for (const choice of choices) {
+      labels[choice.value] = choiceLabel(choice);
+    }
+    return labels;
+  }, [choices]);
+
+  return (
+    <div className="space-y-1">
+      <Label className="text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
+        {label}
+      </Label>
+      <Select
+        size="sm"
+        items={items}
+        value={value ?? AGENT_DEFAULT}
+        onValueChange={(next) => {
+          onChange(typeof next === "string" && next !== AGENT_DEFAULT ? next : null);
+        }}
+      >
+        <SelectTrigger data-testid={testId} className="w-full bg-card" aria-label={label}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={AGENT_DEFAULT}>使用 Agent 默认</SelectItem>
+          {choices.map((choice) => (
+            <SelectItem key={choice.value} value={choice.value}>
+              {choiceLabel(choice)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
 
 interface NewAgentSessionProps {
   agents: AgentDescriptor[];
@@ -59,12 +128,12 @@ export function NewAgentSession({
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3" data-testid="agent-new-session-form">
       <div className="flex items-center justify-between">
-        <h3 className="text-[12px] font-semibold text-stone-800">新建 Agent 会话</h3>
+        <h3 className="text-sm font-semibold text-foreground">新建 Agent 会话</h3>
         <button
           type="button"
           onClick={onRefreshAgents}
           title="重新探测本机 Agent"
-          className="flex items-center gap-1 rounded-md border border-[#E5DFD5] bg-white px-1.5 py-0.5 text-[10px] text-stone-600 hover:bg-[#F5F2EC] cursor-pointer"
+          className="flex items-center gap-1 rounded-md border border-border bg-card px-1.5 py-0.5 text-2xs text-secondary-foreground hover:bg-secondary cursor-pointer"
         >
           <RefreshCw className={`h-3 w-3 ${agentsLoading ? "animate-spin" : ""}`} />
           重新探测
@@ -72,16 +141,16 @@ export function NewAgentSession({
       </div>
 
       {agentsError && (
-        <p className="flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] text-rose-700">
+        <p className="flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
           <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
           <span className="break-words">{agentsError}</span>
         </p>
       )}
 
       <div className="space-y-1.5">
-        <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">Agent</p>
+        <p className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">Agent</p>
         {agentsLoading && agents.length === 0 && (
-          <p className="flex items-center gap-1.5 text-[11px] text-stone-500">
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             正在探测本机 Agent…
           </p>
@@ -99,19 +168,19 @@ export function NewAgentSession({
               }}
               className={`w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
                 active
-                  ? "border-orange-400 bg-orange-50"
-                  : "border-[#E5DFD5] bg-white hover:bg-[#F5F2EC]"
+                  ? "border-primary/50 bg-accent"
+                  : "border-border bg-card hover:bg-secondary"
               } ${agent.available ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}
             >
               <span className="flex items-center gap-1.5">
-                <Bot className={`h-3.5 w-3.5 ${active ? "text-orange-600" : "text-stone-400"}`} />
-                <span className="text-[12px] font-medium text-stone-800">{agent.name}</span>
+                <Bot className={`h-3.5 w-3.5 ${active ? "text-primary" : "text-muted-foreground"}`} />
+                <span className="text-sm font-medium text-foreground">{agent.name}</span>
                 {agent.agentVersion && (
-                  <span className="font-mono text-[10px] text-stone-400">{agent.agentVersion}</span>
+                  <span className="font-mono text-2xs text-muted-foreground">{agent.agentVersion}</span>
                 )}
-                {active && <Check className="ml-auto h-3.5 w-3.5 text-orange-600" />}
+                {active && <Check className="ml-auto h-3.5 w-3.5 text-primary" />}
               </span>
-              <span className="mt-0.5 block text-[10px] leading-relaxed text-stone-500">
+              <span className="mt-0.5 block text-2xs leading-relaxed text-muted-foreground">
                 {agent.available ? "可用 · 全权限模式" : (agent.reason ?? "不可用")}
               </span>
             </button>
@@ -120,54 +189,34 @@ export function NewAgentSession({
       </div>
 
       {modelChoices ? (
-        <label className="block space-y-1">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">模型</span>
-          <select
-            data-testid="agent-draft-model"
-            value={draft.model ?? ""}
-            onChange={(event) => {
-              onDraftChange({ model: event.target.value || null });
-            }}
-            className="w-full rounded-md border border-[#E5DFD5] bg-white px-2 py-1 text-[11px] text-stone-800 outline-none focus:border-orange-400 cursor-pointer"
-          >
-            <option value="">使用 Agent 默认</option>
-            {modelChoices.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.group ? `${choice.group} · ${choice.name}` : choice.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <DraftSelect
+          label="模型"
+          testId="agent-draft-model"
+          choices={modelChoices}
+          value={draft.model ?? null}
+          onChange={(value) => {
+            onDraftChange({ model: value });
+          }}
+        />
       ) : (
-        <p className="text-[10px] leading-relaxed text-stone-400">
+        <p className="text-2xs leading-relaxed text-muted-foreground">
           模型与思考强度的可选值由 Agent 在会话建立后给出；创建完成即可在会话头部切换。
         </p>
       )}
 
       {effortChoices && (
-        <label className="block space-y-1">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
-            思考强度
-          </span>
-          <select
-            data-testid="agent-draft-effort"
-            value={draft.effort ?? ""}
-            onChange={(event) => {
-              onDraftChange({ effort: event.target.value || null });
-            }}
-            className="w-full rounded-md border border-[#E5DFD5] bg-white px-2 py-1 text-[11px] text-stone-800 outline-none focus:border-orange-400 cursor-pointer"
-          >
-            <option value="">使用 Agent 默认</option>
-            {effortChoices.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <DraftSelect
+          label="思考强度"
+          testId="agent-draft-effort"
+          choices={effortChoices}
+          value={draft.effort ?? null}
+          onChange={(value) => {
+            onDraftChange({ effort: value });
+          }}
+        />
       )}
 
-      <p className="rounded-md border border-[#E5DFD5] bg-[#F5F2EC] px-2 py-1.5 text-[10px] leading-relaxed text-stone-600">
+      <p className="rounded-md border border-border bg-secondary px-2 py-1.5 text-2xs leading-relaxed text-secondary-foreground">
         {conversationLabel
           ? `会话上下文：${conversationLabel}，首轮提示会附带该会话标识。`
           : "当前没有选中的私信会话，Agent 不会收到会话上下文。"}
@@ -176,7 +225,7 @@ export function NewAgentSession({
       {createError && (
         <p
           data-testid="agent-create-error"
-          className="flex items-start gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] text-rose-700"
+          className="flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
           <span className="break-words">{createError}</span>
@@ -189,7 +238,7 @@ export function NewAgentSession({
           disabled={!canCreate}
           data-testid="agent-create-submit"
           onClick={onCreate}
-          className="flex items-center gap-1.5 rounded-md bg-orange-500 px-3 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+          className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-primary disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           {creating && <Loader2 className="h-3 w-3 animate-spin" />}
           {creating ? "正在拉起 Agent…" : "创建会话"}
@@ -198,7 +247,7 @@ export function NewAgentSession({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-md border border-[#E5DFD5] bg-white px-3 py-1.5 text-[11px] text-stone-600 hover:bg-[#F5F2EC] cursor-pointer"
+            className="rounded-md border border-border bg-card px-3 py-1.5 text-xs text-secondary-foreground hover:bg-secondary cursor-pointer"
           >
             取消
           </button>

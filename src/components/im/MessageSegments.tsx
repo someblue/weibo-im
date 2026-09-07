@@ -1,0 +1,150 @@
+"use client";
+
+import React from "react";
+import { ExternalLink, Image as ImageIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { MessageSegment } from "@/domain/im/message-body";
+import { highlightRanges, type HighlightRange } from "@/domain/im/search";
+import { splitTextByRanges } from "./message-presentation";
+
+/**
+ * The body of a message, drawn segment by segment (ADR-0004 §II).
+ *
+ * The render layer used to ask "is this body the string `分享图片`?" to decide whether to print the
+ * text, and separately whether `resolveImageUrl` happened to hit — so a mixed text+image message
+ * lost one half or the other. Here text, image and link card are three parallel segments produced
+ * upstream by `buildMessageBody`; this file only paints whatever it is handed, in order, and can
+ * neither drop a segment nor let one suppress another.
+ */
+
+interface HighlightedTextProps {
+  text: string;
+  ranges: HighlightRange[];
+}
+
+/** Wraps every matched run in a `<mark>`; renders plain text when there is nothing to mark. */
+export function HighlightedText({ text, ranges }: HighlightedTextProps) {
+  if (ranges.length === 0) {
+    return <>{text}</>;
+  }
+  return (
+    <>
+      {splitTextByRanges(text, ranges).map((run, runIndex) =>
+        run.highlighted ? (
+          <mark
+            key={runIndex}
+            className="rounded-xs bg-highlight px-0.5 text-highlight-foreground"
+          >
+            {run.text}
+          </mark>
+        ) : (
+          <React.Fragment key={runIndex}>{run.text}</React.Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+/** Weibo image hosts reject cross-origin reads, so every remote image goes through the proxy. */
+function toProxiedUrl(rawUrl: string): string {
+  return "/api/avatar?url=" + encodeURIComponent(rawUrl);
+}
+
+interface MessageSegmentsProps {
+  segments: MessageSegment[];
+  /**
+   * The live search query, if any. Ranges are recomputed per text segment rather than reusing the
+   * `SearchMatch.ranges` from the pane: those index into the whole joined body, and a segment is
+   * only a slice of it.
+   */
+  highlightQuery?: string;
+  onOpenImage: (url: string) => void;
+}
+
+export function MessageSegments({ segments, highlightQuery, onOpenImage }: MessageSegmentsProps) {
+  const query = highlightQuery?.trim() ?? "";
+
+  return (
+    <>
+      {segments.map((segment, segmentIndex) => {
+        if (segment.kind === "text") {
+          return (
+            <p
+              key={segmentIndex}
+              data-slot="message-text"
+              // `whitespace-pre-wrap` is the whole fix for the swallowed line breaks: the body is
+              // authored with newlines and HTML collapses them by default.
+              className="break-words whitespace-pre-wrap"
+            >
+              <HighlightedText
+                text={segment.text}
+                ranges={query.length > 0 ? highlightRanges(segment.text, query) : []}
+              />
+            </p>
+          );
+        }
+
+        if (segment.kind === "image") {
+          return (
+            <Button
+              key={segmentIndex}
+              type="button"
+              variant="ghost"
+              data-slot="message-image"
+              onClick={() => {
+                onOpenImage(segment.url);
+              }}
+              title="点击放大预览"
+              className="mt-1.5 h-auto w-full max-w-sm flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element -- proxied remote image of unknown intrinsic size. */}
+              <img
+                src={toProxiedUrl(segment.url)}
+                alt="消息图片"
+                className="max-h-72 w-full cursor-zoom-in object-contain transition-transform hover:scale-101"
+              />
+              <span className="flex items-center justify-between border-t border-border bg-secondary/90 p-1.5 text-2xs text-muted-foreground">
+                <span className="flex items-center gap-1">
+                  <ImageIcon className="h-3 w-3 text-primary" />
+                  <span>微博图片</span>
+                </span>
+                <span>点击放大预览</span>
+              </span>
+            </Button>
+          );
+        }
+
+        return (
+          <a
+            key={segmentIndex}
+            href={segment.url}
+            target="_blank"
+            rel="noreferrer"
+            data-slot="message-link-card"
+            className="group/card mt-2 flex items-center gap-2.5 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-primary/50"
+          >
+            {segment.imageUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- proxied remote thumbnail.
+              <img
+                src={toProxiedUrl(segment.imageUrl)}
+                alt="缩略图"
+                className="h-10 w-10 flex-shrink-0 rounded object-cover"
+              />
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium text-foreground transition-colors group-hover/card:text-primary">
+                {segment.title || "网页卡片分享"}
+              </span>
+              {segment.summary && (
+                <span className="line-clamp-1 block text-2xs text-muted-foreground">
+                  {segment.summary}
+                </span>
+              )}
+            </span>
+            <ExternalLink className="h-3 w-3 flex-shrink-0 text-muted-foreground group-hover/card:text-primary" />
+          </a>
+        );
+      })}
+    </>
+  );
+}

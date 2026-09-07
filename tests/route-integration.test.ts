@@ -333,7 +333,8 @@ describe("Route Integration Contracts", () => {
         from_uid: 9001,
         fids: ["fid_sample_9999"],
         type: 344,
-        sub_type: 101,
+        // No sub_type: 101 here any more. It is system-notice evidence (ADR-0004 §I), and a
+        // system notice is never a recall, so the parity fixture carries recall-only evidence.
         recall_status: 1,
       };
 

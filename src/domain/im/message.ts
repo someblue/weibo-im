@@ -1,4 +1,5 @@
 import { WeiboMessage } from "@/types/im";
+import { classifyMessage } from "./message-kind";
 
 export function getMessageId(message: WeiboMessage): string {
   if (message.id !== undefined && message.id !== null) {
@@ -23,18 +24,13 @@ export function getMessageTimestamp(message: WeiboMessage): number {
   return 0;
 }
 
+/**
+ * Kept as a named predicate for the CLI and the render layer, but it no longer owns any rule of
+ * its own: recall is one branch of the single classifier (ADR-0004 §I). In particular a system
+ * notice is never a recall, whatever `sub_type` it carries.
+ */
 export function isMessageRecalled(message: WeiboMessage): boolean {
-  if (message.isRecalled) {
-    return true;
-  }
-  if (message.recall_status === 1) {
-    return true;
-  }
-  if (message.type === 344 || message.sub_type === 101) {
-    return true;
-  }
-  const bodyText = message.text || message.content || "";
-  return bodyText.includes("撤回了一条消息");
+  return classifyMessage(message) === "recalled";
 }
 
 export function isMessageMention(message: WeiboMessage, selfScreenName?: string): boolean {
@@ -51,7 +47,18 @@ export function isMessageMention(message: WeiboMessage, selfScreenName?: string)
   return false;
 }
 
-export function resolveImageUrl(message: WeiboMessage): string | undefined {
+/** The image-bearing fields of an upstream record; raw and normalized messages both satisfy it. */
+export interface MessageImageSource {
+  imageUrl?: string;
+  fids?: (number | string)[];
+}
+
+/**
+ * The single place that turns a fid into a fetchable URL. Everything that needs an image source —
+ * normalization, segment construction, the CLI projection — goes through here, so the `msget`
+ * rule exists exactly once.
+ */
+export function resolveImageUrl(message: MessageImageSource): string | undefined {
   if (message.imageUrl) {
     return message.imageUrl;
   }
@@ -79,11 +86,17 @@ export function mergeMessages(
     if (messageId) {
       const previousMessage = messageMap.get(messageId);
       if (previousMessage) {
-        const isIncomingRecalled = isMessageRecalled(message);
-        const isPreviousRecalled = isMessageRecalled(previousMessage);
-        const isNowRecalled = Boolean(
-          message.isRecalled || previousMessage.isRecalled || isIncomingRecalled || isPreviousRecalled
-        );
+        const incomingKind = classifyMessage(message);
+        const previousKind = classifyMessage(previousMessage);
+        const isPreviousRecalled = previousKind === "recalled";
+        // A recall never un-sets itself (ADR-0001), so a flag either side already carries counts
+        // as evidence the current record may no longer hold. It cannot promote a message the
+        // classifier placed in a higher-priority kind: a system notice stays a system notice.
+        const stickyRecallFlag = Boolean(message.isRecalled || previousMessage.isRecalled);
+        const isNowRecalled =
+          incomingKind === "recalled" ||
+          isPreviousRecalled ||
+          (stickyRecallFlag && incomingKind === "chat" && previousKind === "chat");
 
         let resolvedText = message.text || previousMessage.text;
         if (isNowRecalled && previousMessage.text && !isPreviousRecalled) {
@@ -100,6 +113,7 @@ export function mergeMessages(
           ...message,
           text: resolvedText,
           content: resolvedContent,
+          kind: isNowRecalled ? "recalled" : message.kind ?? incomingKind,
           isRecalled: isNowRecalled,
           imageUrl: message.imageUrl || previousMessage.imageUrl,
         });

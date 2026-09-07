@@ -1,6 +1,6 @@
 # 微博私信客户端
 
-只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、未读和通知设置。不发送消息、不管理群。支持本地 Web，以及自带 Node 生产服务的 macOS arm64 Tauri App；验收范围见桌面报告，不把浏览器测试当作原生验收。
+只读群聊/私信客户端，Next.js + React + TypeScript；保留暖色高密度 UI、历史消息、图片查看器、消息关键词搜索与定位、未读和通知设置。不发送消息、不管理群。支持本地 Web，以及自带 Node 生产服务的 macOS arm64 Tauri App；验收范围见桌面报告，不把浏览器测试当作原生验收。
 
 ## 本地运行
 
@@ -44,7 +44,9 @@ UI (src/components/im)
 决策与回归：docs/adr、docs/testing、tests
 ```
 
-会话按账号+类型+ID 隔离。初始化/切换/分页/poll 使用取消与请求身份校验；已读只在远端确认后更新，加载失败不清红点。接口错误不是空会话，也不是演示数据。图片代理限制上游域名，不对任意地址转发 Cookie。
+会话按账号+类型+ID 隔离。初始化/切换/分页/poll 使用取消与请求身份校验；已读只在远端确认后更新，加载失败不清红点。接口错误不是空会话，也不是演示数据。图片代理限制上游域名，重定向逐跳复核同一份白名单，落到公共 CDN 即不再携带 Cookie。
+
+消息语义由 `src/domain/im/message-kind.ts` 单点判定（系统提示 / 入群通知 / 撤回 / 普通消息，四者择一），正文由 `message-body.ts` 拆成文本、图片、链接卡片片段；渲染层只遍历片段，不再做字符串嗅探。视觉常量全部走 `src/app/globals.css` 的设计令牌，控件复用 `src/components/ui/` 下的 shadcn 基元。详见 `docs/adr/0004-message-kind-and-design-tokens.md`。
 
 ## 检查
 

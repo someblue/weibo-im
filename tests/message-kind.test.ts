@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
+import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { normalizeMessage, isSystemNotice, type RawWeiboMsg } from "@/server/weibo/normalize";
+import type { WeiboMessage } from "@/types/im";
+
+/** The tip the user reported as rendering "已撤回": a group anti-fraud notice, sub_type 101. */
+const ANTI_FRAUD_TIP: RawWeiboMsg = {
+  id: "7001",
+  mid: "7001",
+  content: "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+  time: 1700000100,
+  from_uid: 9001,
+  sub_type: 101,
+};
+
+describe("classifyMessage", () => {
+  it("reads the reported group system tip as a system notice, not a recall", () => {
+    expect(classifyMessage(ANTI_FRAUD_TIP)).toBe("system-notice");
+
+    // The same record after normalization must classify identically; one rule, two shapes.
+    const normalized = normalizeMessage(ANTI_FRAUD_TIP);
+    expect(normalized.kind).toBe("system-notice");
+    expect(normalized.isRecalled).toBe(false);
+    expect(classifyMessage(normalized)).toBe("system-notice");
+  });
+
+  it("keeps sub_type 102 and the envelope types in the same system-notice family", () => {
+    expect(classifyMessage({ sub_type: 102, content: "群公告" })).toBe("system-notice");
+    expect(classifyMessage({ type: 3, content: "系统折叠" })).toBe("system-notice");
+    expect(classifyMessage({ type: 12, content: "系统折叠" })).toBe("system-notice");
+    expect(classifyMessage({ content: "提醒", from_user: { screen_name: "粉丝群助手" } })).toBe(
+      "system-notice"
+    );
+    expect(classifyMessage({ content: "提醒", from_uid: 0, sender: { name: "运营助手" } })).toBe(
+      "system-notice"
+    );
+  });
+
+  it("accepts only recall-specific evidence", () => {
+    expect(classifyMessage({ recall_status: 1, content: "" })).toBe("recalled");
+    expect(classifyMessage({ type: 344, content: "" })).toBe("recalled");
+    expect(classifyMessage({ content: "对方撤回了一条消息", from_uid: 9001 })).toBe("recalled");
+    expect(classifyMessage({ content: "DemoMember 撤回了一条消息。", from_uid: 9001 })).toBe(
+      "recalled"
+    );
+  });
+
+  it("does not read a chat message that merely mentions the tombstone as a recall", () => {
+    expect(
+      classifyMessage({
+        content: "他刚才撤回了一条消息，你看到内容了吗",
+        from_uid: 9001,
+      })
+    ).toBe("chat");
+    expect(
+      classifyMessage({ content: "撤回了一条消息是什么意思", from_uid: 9001 })
+    ).toBe("chat");
+  });
+
+  it("resolves a message carrying both system-notice and recall evidence as a system notice", () => {
+    expect(
+      classifyMessage({
+        sub_type: 101,
+        recall_status: 1,
+        type: 344,
+        content: "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+        from_uid: 9001,
+      })
+    ).toBe("system-notice");
+  });
+
+  it("ranks join notices above recall evidence and below system notices", () => {
+    expect(classifyMessage({ type: 322, content: "新成员加入群聊" })).toBe("join-notice");
+    expect(classifyMessage({ content: "小明加入了群聊", from_uid: 9001 })).toBe("join-notice");
+    // Join phrase plus a system sender: the system notice wins.
+    expect(
+      classifyMessage({ content: "小明加入了群聊", from_user: { name: "微博群助手" } })
+    ).toBe("system-notice");
+  });
+
+  it("classifies an ordinary chat message as chat", () => {
+    expect(classifyMessage({ content: "早上发的这三个都不错", from_uid: 9001 })).toBe("chat");
+    expect(classifyMessage({})).toBe("chat");
+  });
+
+  it("keeps the anti-fraud tip visible while still dropping account-level broadcasts", () => {
+    // The kind and the visibility are separate questions (ADR-0004 §IV). Answering "is this a
+    // system notice?" with the drop filter is what would turn "stop labelling it 已撤回" into
+    // "delete it", which is the same content loss in a different costume.
+    expect(classifyMessage(ANTI_FRAUD_TIP)).toBe("system-notice");
+    expect(isBroadcastNotice(ANTI_FRAUD_TIP)).toBe(false);
+    expect(isSystemNotice(ANTI_FRAUD_TIP)).toBe(false);
+
+    // Broadcasts addressed to the account rather than to the group still never reach the reader.
+    expect(isSystemNotice({ id: "2", type: 12, content: "系统广播" })).toBe(true);
+    expect(isSystemNotice({ id: "3", sub_type: 102, content: "粉丝群推广" })).toBe(true);
+    expect(isSystemNotice({ id: "4", content: "推广", from_user: { name: "粉丝群助手" } })).toBe(true);
+
+    expect(isSystemNotice({ id: "5", content: "普通消息", from_uid: 9001 })).toBe(false);
+  });
+});
+
+describe("buildMessageBody", () => {
+  it("emits text and image as parallel segments for a mixed message", () => {
+    const segments = buildMessageBody({
+      content: "早上发的这三个都不错",
+      fids: ["fid_stream_4444"],
+    });
+    expect(segments).toHaveLength(2);
+    expect(segments[0]).toEqual({ kind: "text", text: "早上发的这三个都不错" });
+    expect(segments[1].kind).toBe("image");
+    expect(segments[1]).toMatchObject({ url: expect.stringContaining("fid_stream_4444") });
+  });
+
+  it("prefers an explicit imageUrl over the fid expansion", () => {
+    const segments = buildMessageBody({
+      content: "",
+      imageUrl: "https://custom.example.com/photo.jpg",
+      fids: ["fid_ignored"],
+    });
+    expect(segments).toEqual([{ kind: "image", url: "https://custom.example.com/photo.jpg" }]);
+  });
+
+  it("drops a placeholder body only when there is an image to replace it with", () => {
+    const withImage = buildMessageBody({ content: "分享图片", fids: ["fid_share_1"] });
+    expect(withImage.map((segment) => segment.kind)).toEqual(["image"]);
+
+    const withoutImage = buildMessageBody({ content: "分享图片" });
+    expect(withoutImage).toEqual([{ kind: "text", text: "分享图片" }]);
+  });
+
+  it("treats every known placeholder spelling the same way", () => {
+    for (const placeholder of ["分享图片", "「图片」", "[图片]", "图片"]) {
+      expect(buildMessageBody({ content: placeholder, fids: ["fid_1"] })).toEqual([
+        { kind: "image", url: expect.stringContaining("fid_1") },
+      ]);
+      expect(buildMessageBody({ content: placeholder })).toEqual([
+        { kind: "text", text: placeholder },
+      ]);
+    }
+  });
+
+  it("preserves interior newlines and blank lines while trimming only the outer edges", () => {
+    const segments = buildMessageBody({ content: "  第一行\n第二行\n\n第四行  " });
+    expect(segments).toEqual([{ kind: "text", text: "第一行\n第二行\n\n第四行" }]);
+  });
+
+  it("never drops a placeholder body that is really a multi-line message", () => {
+    const segments = buildMessageBody({ content: "分享图片\n看看这个" });
+    expect(segments).toEqual([{ kind: "text", text: "分享图片\n看看这个" }]);
+  });
+
+  it("turns url_objects into link cards after the text and image segments", () => {
+    const segments = buildMessageBody({
+      content: "看这篇",
+      fids: ["fid_2"],
+      url_objects: [
+        {
+          url_ori: "https://t.cn/short",
+          object: {
+            object: {
+              display_name: "读书回顾",
+              summary: "今日要点",
+              target_url: "https://weibo.com/article/1",
+              image: { url: "https://img.example.com/cover.jpg" },
+            },
+          },
+        },
+        { url_ori: "https://t.cn/plain" },
+      ],
+    });
+
+    expect(segments.map((segment) => segment.kind)).toEqual([
+      "text",
+      "image",
+      "link-card",
+      "link-card",
+    ]);
+    expect(segments[2]).toEqual({
+      kind: "link-card",
+      url: "https://weibo.com/article/1",
+      title: "读书回顾",
+      summary: "今日要点",
+      imageUrl: "https://img.example.com/cover.jpg",
+    });
+    // No card metadata at all: the raw short link still becomes a card, with no title of its own.
+    expect(segments[3]).toEqual({
+      kind: "link-card",
+      url: "https://t.cn/plain",
+      title: "",
+      summary: undefined,
+      imageUrl: undefined,
+    });
+  });
+
+  it("returns nothing for a message with no body at all", () => {
+    expect(buildMessageBody({})).toEqual([]);
+    expect(buildMessageBody({ content: "   " })).toEqual([]);
+  });
+
+  it("builds the same segments from the raw record and its normalized form", () => {
+    const raw: RawWeiboMsg = {
+      id: "7002",
+      content: "图文混排\n第二行",
+      fids: ["fid_mixed"],
+      from_uid: 9001,
+      time: 1700000200,
+    };
+    const normalized: WeiboMessage = normalizeMessage(raw);
+    expect(buildMessageBody(normalized)).toEqual(buildMessageBody(raw));
+  });
+});
+
+describe("messageBodyPlainText", () => {
+  it("returns only the text segments, joined", () => {
+    const segments = buildMessageBody({ content: "早上好\n看图", fids: ["fid_3"] });
+    expect(messageBodyPlainText(segments)).toBe("早上好\n看图");
+  });
+
+  it("is empty for an image-only message", () => {
+    expect(messageBodyPlainText(buildMessageBody({ content: "分享图片", fids: ["fid_4"] }))).toBe(
+      ""
+    );
+  });
+});

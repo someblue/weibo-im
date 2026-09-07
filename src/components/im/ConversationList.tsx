@@ -1,29 +1,40 @@
 "use client";
 
 import React from "react";
-import { WeiboContact, IMFilterType } from "@/types/im";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { cva, type VariantProps } from "class-variance-authority";
 import {
-  Search,
-  BellOff,
-  Bell,
-  Users,
-  Sparkles,
-  SlidersHorizontal,
-  X,
-  RefreshCw,
   AlertCircle,
+  Bell,
+  BellOff,
   CloudOff,
-  Loader2,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Users,
+  X,
 } from "lucide-react";
-import { WeiboAvatar } from "./WeiboAvatar";
-import { formatSmartTime } from "@/lib/utils";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   filterContacts,
   getContactConversationKey,
   getConversationTestId,
 } from "@/domain/im/conversation";
+import { cn, formatSmartTime } from "@/lib/utils";
+import { IMFilterType, WeiboContact } from "@/types/im";
+import { WeiboAvatar } from "./WeiboAvatar";
 
 interface ConversationListProps {
   isLive?: boolean;
@@ -45,6 +56,168 @@ interface ConversationListProps {
   /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
   upstreamOffline?: boolean;
   onRetryContacts?: () => void;
+}
+
+const FILTER_ITEMS: { value: IMFilterType; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "unread", label: "未读" },
+  { value: "group", label: "群聊" },
+  { value: "dm", label: "私信" },
+];
+
+/** Solid unread pill. `Badge`'s own `destructive` is a tint, and an unread count has to shout. */
+const UNREAD_BADGE_CLASSES =
+  "h-4 min-w-4 shrink-0 px-1 font-bold bg-destructive text-destructive-foreground";
+
+function formatUnreadCount(count: number): string {
+  return count > 99 ? "99+" : String(count);
+}
+
+/**
+ * Icon-only header action.
+ *
+ * The label is both the tooltip and the accessible name, so the two can never drift apart —
+ * which is what happened while these were `<button title="...">` with no `aria-label` at all.
+ */
+function IconAction({
+  label,
+  onClick,
+  className,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={label}
+            onClick={onClick}
+            className={cn("text-muted-foreground hover:text-foreground", className)}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+const listBannerVariants = cva("m-3 flex items-center gap-1.5 rounded-lg border p-2.5 text-sm", {
+  variants: {
+    tone: {
+      warning: "border-warning-border bg-warning-surface text-warning",
+      error: "justify-between gap-2 border-destructive/30 bg-destructive/10 text-destructive",
+    },
+  },
+  defaultVariants: {
+    tone: "warning",
+  },
+});
+
+function ListBanner({
+  className,
+  tone,
+  ...props
+}: React.ComponentProps<"div"> & VariantProps<typeof listBannerVariants>) {
+  return <div className={cn(listBannerVariants({ tone }), className)} {...props} />;
+}
+
+function ConversationRow({
+  contact,
+  selected,
+  onSelect,
+}: {
+  contact: WeiboContact;
+  selected: boolean;
+  onSelect: (conversationKey: string) => void;
+}) {
+  const conversationKey = getContactConversationKey(contact);
+  const isGroup = contact.user.type === 2;
+  const hasUnread = contact.unread_count > 0;
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      data-testid={getConversationTestId(isGroup, contact.user.id)}
+      onClick={() => {
+        onSelect(conversationKey);
+      }}
+      className={cn(
+        // A row is a full-bleed strip, not a pill: the primitive's height, radius and centring
+        // all have to give way, but its focus ring and hover states are worth keeping.
+        "h-auto w-full items-start justify-start gap-3 rounded-none border-l-3 p-3 text-left font-normal whitespace-normal",
+        selected
+          ? "border-l-primary bg-card shadow-2xs hover:bg-card"
+          : "border-l-transparent hover:bg-surface-hover"
+      )}
+    >
+      <WeiboAvatar
+        src={contact.user.avatar_large || contact.user.profile_image_url}
+        name={contact.user.name}
+        isGroup={isGroup}
+        verified={contact.user.verified}
+        verifiedType={contact.user.verified_type}
+        size="lg"
+      />
+
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex items-baseline justify-between gap-1">
+          <span className="flex min-w-0 items-center gap-1">
+            {isGroup && <Users className="size-3 shrink-0 text-muted-foreground" />}
+            <span className="truncate text-sm font-semibold text-foreground">
+              {contact.user.name}
+            </span>
+          </span>
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+            {formatSmartTime(contact.message?.time || contact.message?.created_at)}
+          </span>
+        </span>
+
+        <span className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-secondary-foreground">
+            {contact.hasMention && (
+              <Badge
+                variant="outline"
+                className="h-4 shrink-0 rounded-sm border-primary/40 bg-accent px-1.5 text-3xs font-bold text-accent-foreground"
+              >
+                @有人@我
+              </Badge>
+            )}
+            <span className="truncate">
+              {contact.message?.text || contact.message?.content || "发来了一条消息"}
+            </span>
+          </span>
+
+          <span className="flex shrink-0 items-center gap-1.5">
+            {contact.isMuted && (
+              <BellOff
+                aria-label="免打扰已开启"
+                className="size-3 text-muted-foreground"
+              />
+            )}
+            {hasUnread && (
+              <Badge
+                data-testid="conversation-unread-badge"
+                className={cn(UNREAD_BADGE_CLASSES, "text-2xs shadow-2xs")}
+              >
+                {formatUnreadCount(contact.unread_count)}
+              </Badge>
+            )}
+          </span>
+        </span>
+      </span>
+    </Button>
+  );
 }
 
 export function ConversationList({
@@ -74,256 +247,175 @@ export function ConversationList({
   );
 
   const displayedContacts = filterContacts(contacts, filter, searchQuery);
-
   const displayName = accountName || (accountId ? "账号: " + accountId : "我的微博");
 
   return (
-    <aside className="w-80 md:w-88 flex-shrink-0 border-r border-[#E5DFD5] bg-[#F5F2EC] flex flex-col h-full select-none">
-      <div className="p-3.5 border-b border-[#E5DFD5] flex items-center justify-between bg-[#F5F2EC]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="relative flex-shrink-0">
+    <aside className="flex h-full w-80 shrink-0 flex-col border-r border-border bg-secondary select-none md:w-88">
+      <div className="flex items-center justify-between border-b border-border p-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="relative shrink-0">
             <WeiboAvatar name={displayName} size="sm" />
-            <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
+            <span className="absolute right-0 bottom-0 size-2.5 rounded-full bg-success ring-2 ring-card" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs font-semibold text-stone-900 truncate">
-                {displayName}
-              </span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
               <Badge
                 variant="outline"
-                className="text-[9px] px-1 py-0 h-3.5 text-orange-700 border-orange-300 bg-orange-50 font-semibold flex-shrink-0"
+                className="h-3.5 shrink-0 border-primary/40 bg-accent px-1 py-0 text-3xs font-semibold text-accent-foreground"
               >
                 在线
               </Badge>
             </div>
-            <p className="text-[10px] text-stone-500 truncate max-w-[140px]">
+            <p className="max-w-35 truncate text-2xs text-muted-foreground">
               {isLive
                 ? "● 微博数据已连通"
                 : globalDnd
-                ? "🔕 全局免打扰已开启"
-                : "微博私信桌面端"}
+                  ? "🔕 全局免打扰已开启"
+                  : "微博私信桌面端"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <button
+        <div className="flex shrink-0 items-center gap-1">
+          <IconAction
+            label={globalDnd ? "关闭全局免打扰" : "开启全局免打扰"}
             onClick={onToggleGlobalDnd}
-            title={globalDnd ? "关闭全局免打扰" : "开启全局免打扰"}
-            className={`p-1.5 rounded-md text-xs transition-colors cursor-pointer ${
-              globalDnd
-                ? "bg-rose-100 text-rose-700 border border-rose-200"
-                : "text-stone-500 hover:text-stone-800 hover:bg-[#EFEAE1]"
-            }`}
+            className={
+              globalDnd ? "bg-destructive/10 text-destructive hover:text-destructive" : undefined
+            }
           >
-            {globalDnd ? <BellOff className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}
-          </button>
-          <button
+            {globalDnd ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
+          </IconAction>
+          <IconAction
+            label="查看可行性调研与架构文档"
             onClick={onOpenFeasibility}
-            title="查看可行性调研与架构文档"
-            className="p-1.5 rounded-md text-xs text-stone-500 hover:text-orange-600 hover:bg-[#EFEAE1] transition-colors cursor-pointer"
+            className="hover:text-primary"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={onOpenSettings}
-            title="通知与系统偏好设置"
-            className="p-1.5 rounded-md text-xs text-stone-500 hover:text-stone-800 hover:bg-[#EFEAE1] transition-colors cursor-pointer"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </button>
+            <Sparkles className="size-3.5" />
+          </IconAction>
+          <IconAction label="通知与系统偏好设置" onClick={onOpenSettings}>
+            <SlidersHorizontal className="size-3.5" />
+          </IconAction>
         </div>
       </div>
 
-      <div className="p-2.5 border-b border-[#E5DFD5]">
-        <div className="relative flex items-center">
-          <Search className="absolute left-2.5 h-3.5 w-3.5 text-stone-400 pointer-events-none" />
-          <Input
+      <div className="border-b border-border p-2.5">
+        <InputGroup className="bg-card shadow-2xs">
+          <InputGroupAddon>
+            <Search className="size-3.5 text-muted-foreground" />
+          </InputGroupAddon>
+          <InputGroupInput
             value={searchQuery}
-            onChange={(event) => onSearchChange(event.target.value)}
+            onChange={(event) => {
+              onSearchChange(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 onSearchChange("");
               }
             }}
+            aria-label="搜索会话"
             placeholder="搜索联系人、群聊或历史 (ESC 清空)..."
-            className="h-8 pl-8 pr-7 text-xs bg-white border-[#E2DBD0] text-stone-800 placeholder:text-stone-400 focus-visible:ring-orange-500/40 rounded-lg shadow-2xs"
+            // `Input` steps its own size up at `md`; the compact sidebar wants one fixed step.
+            className="text-sm md:text-sm"
           />
           {searchQuery && (
-            <button
-              onClick={() => onSearchChange("")}
-              className="absolute right-2 text-stone-400 hover:text-stone-700 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                size="icon-xs"
+                aria-label="清空搜索"
+                onClick={() => {
+                  onSearchChange("");
+                }}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </InputGroupButton>
+            </InputGroupAddon>
           )}
-        </div>
+        </InputGroup>
       </div>
 
-      <div className="flex items-center gap-1 px-3 py-1.5 border-b border-[#E5DFD5] bg-[#F5F2EC] text-[11px]">
-        <button
-          onClick={() => onFilterChange("all")}
-          className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-            filter === "all"
-              ? "bg-white text-stone-900 font-semibold shadow-2xs"
-              : "text-stone-500 hover:text-stone-900"
-          }`}
-        >
-          全部 ({totalCount})
-        </button>
-        <button
-          onClick={() => onFilterChange("unread")}
-          className={`px-2.5 py-1 rounded-md flex items-center gap-1 transition-all cursor-pointer ${
-            filter === "unread"
-              ? "bg-white text-stone-900 font-semibold shadow-2xs"
-              : "text-stone-500 hover:text-stone-900"
-          }`}
-        >
-          <span>未读</span>
-          {unreadCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] bg-rose-500 text-white font-bold">
-              {unreadCount > 99 ? "99+" : unreadCount}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => onFilterChange("group")}
-          className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-            filter === "group"
-              ? "bg-white text-stone-900 font-semibold shadow-2xs"
-              : "text-stone-500 hover:text-stone-900"
-          }`}
-        >
-          群聊
-        </button>
-        <button
-          onClick={() => onFilterChange("dm")}
-          className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-            filter === "dm"
-              ? "bg-white text-stone-900 font-semibold shadow-2xs"
-              : "text-stone-500 hover:text-stone-900"
-          }`}
-        >
-          私信
-        </button>
-      </div>
+      <ToggleGroup<IMFilterType>
+        aria-label="会话筛选"
+        value={[filter]}
+        onValueChange={(nextValue) => {
+          // Pressing the active tab again would otherwise clear the group and show nothing;
+          // a filter bar always has exactly one selection.
+          const [nextFilter] = nextValue;
+          if (nextFilter) {
+            onFilterChange(nextFilter);
+          }
+        }}
+        className="w-full gap-1 rounded-none border-b border-border px-3 py-1.5"
+      >
+        {FILTER_ITEMS.map((item) => (
+          <ToggleGroupItem
+            key={item.value}
+            value={item.value}
+            size="xs"
+            className="px-2.5 text-muted-foreground hover:text-foreground data-pressed:bg-card data-pressed:font-semibold data-pressed:text-foreground data-pressed:shadow-2xs data-pressed:hover:bg-card"
+          >
+            {item.value === "all" ? `全部 (${String(totalCount)})` : item.label}
+            {item.value === "unread" && unreadCount > 0 && (
+              <Badge className={cn(UNREAD_BADGE_CLASSES, "text-3xs")}>
+                {formatUnreadCount(unreadCount)}
+              </Badge>
+            )}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
 
       {upstreamOffline && (
-        <div
-          role="status"
-          data-testid="upstream-offline"
-          className="mx-3 mt-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-1.5"
-        >
-          <CloudOff className="h-4 w-4 text-amber-600 flex-shrink-0" />
+        <ListBanner role="status" data-testid="upstream-offline" tone="warning">
+          <CloudOff className="size-4 shrink-0" />
           <span className="truncate">微博暂时无法连接，正在显示本地历史</span>
-        </div>
+        </ListBanner>
       )}
 
       {contactsError && (
-        <div
-          role="alert"
-          className="m-3 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2"
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <AlertCircle className="h-4 w-4 text-rose-600 flex-shrink-0" />
+        <ListBanner role="alert" tone="error">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertCircle className="size-4 shrink-0" />
             <span className="truncate">{contactsError}</span>
-          </div>
+          </span>
           {onRetryContacts && (
-            <button
+            <Button
+              type="button"
+              size="xs"
               onClick={onRetryContacts}
-              className="px-2 py-1 rounded bg-rose-600 text-white text-[11px] font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
+              className="shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/80"
             >
-              <RefreshCw className="h-3 w-3" />
-              <span>重试</span>
-            </button>
+              <RefreshCw />
+              重试
+            </Button>
           )}
-        </div>
+        </ListBanner>
       )}
 
-      <div className="flex-1 overflow-y-auto divide-y divide-[#EAE4DB]">
+      <div className="flex-1 divide-y divide-border overflow-y-auto">
         {contactsLoading && contacts.length === 0 ? (
-          <div className="p-8 text-center text-xs text-stone-400 flex flex-col items-center justify-center gap-2">
-            <Loader2 className="h-5 w-5 animate-spin text-orange-500" />
+          <div className="flex flex-col items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
+            <Spinner className="size-5 text-primary" />
             <span>正在加载会话列表...</span>
           </div>
         ) : displayedContacts.length === 0 ? (
-          <div className="p-8 text-center text-xs text-stone-400">
-            没有符合条件的会话
-          </div>
+          <Empty className="p-8">
+            <EmptyHeader>
+              <EmptyDescription className="text-sm">没有符合条件的会话</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           displayedContacts.map((contact) => {
             const conversationKey = getContactConversationKey(contact);
-            const isSelected = conversationKey === selectedKey;
-            const isGroup = contact.user.type === 2;
-            const hasUnread = (contact.unread_count || 0) > 0;
-            const testIdentifier = getConversationTestId(isGroup, contact.user.id);
-
             return (
-              <div
+              <ConversationRow
                 key={conversationKey}
-                data-testid={testIdentifier}
-                onClick={() => onSelectKey(conversationKey)}
-                className={`flex items-start gap-3 p-3 cursor-pointer transition-colors relative border-l-3 ${
-                  isSelected
-                    ? "bg-white border-orange-500 shadow-2xs"
-                    : "border-transparent hover:bg-[#EFEAE1]"
-                }`}
-              >
-                <WeiboAvatar
-                  src={
-                    contact.user.avatar_large ||
-                    contact.user.profile_image_url
-                  }
-                  name={contact.user.name}
-                  isGroup={isGroup}
-                  verified={contact.user.verified}
-                  verifiedType={contact.user.verified_type}
-                  size="lg"
-                />
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-baseline justify-between gap-1 mb-1">
-                    <div className="flex items-center gap-1 min-w-0">
-                      {isGroup && (
-                        <Users className="h-3 w-3 text-stone-500 flex-shrink-0" />
-                      )}
-                      <span className="text-xs font-semibold text-stone-900 truncate">
-                        {contact.user.name}
-                      </span>
-                    </div>
-                    <span className="text-[10px] text-stone-400 flex-shrink-0 font-mono">
-                      {formatSmartTime(contact.message?.time || contact.message?.created_at)}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-stone-600 truncate">
-                      {contact.hasMention && (
-                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-orange-100 text-orange-800 border border-orange-300 flex-shrink-0">
-                          @有人@我
-                        </span>
-                      )}
-                      <span className="truncate">
-                        {contact.message?.text || contact.message?.content || "发来了一条消息"}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-shrink-0">
-                      {contact.isMuted && (
-                        <span title="免打扰已开启">
-                          <BellOff className="h-3 w-3 text-stone-400" />
-                        </span>
-                      )}
-                      {hasUnread && (
-                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white min-w-4 text-center shadow-2xs">
-                          {contact.unread_count > 99 ? "99+" : contact.unread_count}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                contact={contact}
+                selected={conversationKey === selectedKey}
+                onSelect={onSelectKey}
+              />
             );
           })
         )}

@@ -86,7 +86,7 @@ function resolveTargetUrl(target: string): string {
       IMAGE_USAGE
     );
   }
-  const expandedUrl = resolveImageUrl({ id: 0, fids: [target] });
+  const expandedUrl = resolveImageUrl({ fids: [target] });
   if (expandedUrl === undefined) {
     throw new UsageError("could not build an image URL for fid '" + target + "'", IMAGE_USAGE);
   }

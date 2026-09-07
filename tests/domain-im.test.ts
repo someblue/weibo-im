@@ -8,6 +8,7 @@ import {
 import {
   mergeMessages,
   isMessageMention,
+  isMessageRecalled,
   resolveImageUrl,
 } from "@/domain/im/message";
 import { WeiboContact, WeiboMessage } from "@/types/im";
@@ -134,6 +135,56 @@ describe("Domain Message Rules", () => {
       imageUrl: "https://custom.example.com/photo.jpg",
     };
     expect(resolveImageUrl(messageWithDirectUrl)).toBe("https://custom.example.com/photo.jpg");
+  });
+
+  it("does not report a group system tip as recalled", () => {
+    // The reported defect: sub_type 101 used to be recall evidence, so this rendered "已撤回".
+    const antiFraudTip: WeiboMessage = {
+      id: "7001",
+      time: 1700000100,
+      sub_type: 101,
+      text: "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+    };
+    expect(isMessageRecalled(antiFraudTip)).toBe(false);
+  });
+
+  it("reports a real recall and ignores a chat message that only mentions the phrase", () => {
+    expect(isMessageRecalled({ id: "7002", recall_status: 1, text: "" })).toBe(true);
+    expect(isMessageRecalled({ id: "7003", type: 344, text: "" })).toBe(true);
+    expect(isMessageRecalled({ id: "7004", text: "对方撤回了一条消息" })).toBe(true);
+    expect(
+      isMessageRecalled({ id: "7005", text: "他刚才撤回了一条消息，我没看清内容" })
+    ).toBe(false);
+  });
+
+  it("never lets a sticky recall flag override a system notice while merging", () => {
+    const stored: WeiboMessage = {
+      id: "7006",
+      time: 1700000110,
+      sub_type: 101,
+      text: "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+      isRecalled: true,
+    };
+    const refetched: WeiboMessage = { ...stored, isRecalled: false };
+
+    const [merged] = mergeMessages([stored], [refetched]);
+    expect(merged.kind).toBe("system-notice");
+    expect(merged.isRecalled).toBe(false);
+  });
+
+  it("keeps the merged recall flag and kind in agreement", () => {
+    const existing: WeiboMessage = { id: "7007", time: 1700000120, text: "原始正文" };
+    const tombstone: WeiboMessage = {
+      id: "7007",
+      time: 1700000120,
+      text: "对方撤回了一条消息",
+      recall_status: 1,
+    };
+
+    const [merged] = mergeMessages([existing], [tombstone]);
+    expect(merged.kind).toBe("recalled");
+    expect(merged.isRecalled).toBe(true);
+    expect(merged.text).toBe("原始正文");
   });
 
   it("detects mentions for user screen name and group metadata", () => {

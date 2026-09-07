@@ -1,4 +1,6 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
+import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
+import { resolveImageUrl } from "@/domain/im/message";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -50,34 +52,18 @@ export interface RawWeiboContact {
   [key: string]: unknown;
 }
 
+/**
+ * The upstream-side drop filter: account-level platform broadcasts, which ADR-0001 blocks before
+ * they reach a conversation.
+ *
+ * It owns no evidence of its own any more — but note it asks `isBroadcastNotice`, not
+ * `classifyMessage(...) === "system-notice"`. An in-conversation platform tip (the group
+ * anti-fraud warning) is a system notice *and* stays visible; routing this filter through the
+ * kind would have turned "stop calling it recalled" into "delete it", which is a different bug
+ * wearing the first one's clothes (ADR-0004 §IV).
+ */
 export function isSystemNotice(rawMessage: RawWeiboMsg): boolean {
-  const messageType = rawMessage.type;
-  const subType = rawMessage.sub_type;
-  if (messageType === 3 || messageType === 12) {
-    return true;
-  }
-  if (subType === 102) {
-    return true;
-  }
-  const senderScreenName =
-    rawMessage.from_user?.screen_name ||
-    rawMessage.from_user?.name ||
-    rawMessage.sender?.screen_name ||
-    rawMessage.sender?.name ||
-    "";
-  if (
-    senderScreenName === "粉丝群助手" ||
-    senderScreenName === "系统通知" ||
-    senderScreenName === "微博群助手" ||
-    senderScreenName === "微博管理员"
-  ) {
-    return true;
-  }
-  const rawSenderId = Number(rawMessage.from_uid || rawMessage.sender_id || 0);
-  if (rawSenderId <= 0 && (senderScreenName.includes("系统") || senderScreenName.includes("助手"))) {
-    return true;
-  }
-  return false;
+  return isBroadcastNotice(rawMessage);
 }
 
 export function normalizeUser(rawUser?: RawWeiboUser): WeiboUser | undefined {
@@ -132,25 +118,13 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     rawSenderUser?.name ||
     "群成员";
 
-  let imageUrl = rawMessage.imageUrl;
-  if (!imageUrl && rawMessage.fids && rawMessage.fids.length > 0) {
-    imageUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${rawMessage.fids[0]}&source=209678993`;
-  }
+  const imageUrl = resolveImageUrl(rawMessage);
 
-  const isRecalled = Boolean(
-    rawMessage.type === 344 ||
-      rawMessage.sub_type === 101 ||
-      rawMessage.recall_status === 1 ||
-      (rawMessage.content && rawMessage.content.includes("撤回了一条消息")) ||
-      (rawMessage.text && rawMessage.text.includes("撤回了一条消息"))
-  );
-
-  const isJoinNotice = Boolean(
-    rawMessage.type === 322 ||
-      bodyContent.includes("加入群聊") ||
-      bodyContent.includes("加入了群聊") ||
-      bodyContent.includes("入群")
-  );
+  // One classification, projected into the two legacy booleans the CLI and the existing UI still
+  // read. They can never contradict each other again, because they are two views of one value.
+  const kind = classifyMessage(rawMessage);
+  const isRecalled = kind === "recalled";
+  const isJoinNotice = kind === "join-notice";
 
   let isSelf = false;
   if (ownUserId && ownUserId.trim().length > 0) {
@@ -177,6 +151,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     type: rawMessage.type,
     sub_type: rawMessage.sub_type,
     recall_status: rawMessage.recall_status,
+    kind,
     isRecalled,
     isJoinNotice,
     group_chat_xinfo: rawMessage.group_chat_xinfo,

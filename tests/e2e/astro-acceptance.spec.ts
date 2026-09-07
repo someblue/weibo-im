@@ -51,7 +51,7 @@ test("READ-02 verified: pending keeps badge, failure keeps badge, manual retry c
   });
   await page.goto("/");
   await page.getByTestId("conversation-group-202").click();
-  const badge = page.getByTestId("conversation-group-202").locator("span.bg-rose-500");
+  const badge = page.getByTestId("conversation-group-202").getByTestId("conversation-unread-badge");
   await expect.poll(() => attempts).toBe(1);
   await expect(badge).toHaveText("5");
   await expect(page.getByTestId("mark-read")).toBeDisabled();
@@ -83,7 +83,7 @@ test("READ-05 verified: old acknowledgement leaves a new arrival unread until se
   });
   await page.goto("/");
   await expect.poll(() => attempts).toBe(1);
-  const badge = page.getByTestId("conversation-group-101").locator("span.bg-rose-500");
+  const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
   await expect(badge).toHaveText("3");
   await expect(page.getByTestId("message-1004")).toBeVisible({ timeout: 10000 });
   await expect(badge).toHaveText("4");
@@ -103,7 +103,7 @@ test("READ-03 verified: hidden document does not mark read, visibility restorati
   const recorder = await setupDeterministicMocks(page);
   await page.goto("/");
   await expect(page.getByTestId("message-1001")).toBeVisible();
-  const badge = page.getByTestId("conversation-group-101").locator("span.bg-rose-500");
+  const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
   await expect(badge).toHaveText("3");
   expect(recorder.getRecordedReads()).toHaveLength(0);
   await page.evaluate(() => {

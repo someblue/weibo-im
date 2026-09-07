@@ -6,4 +6,5 @@
 - 当前桌面运行时：`docs/adr/0002-desktop-runtime.md`。
 - 桌面验收合同：`docs/testing/desktop-acceptance.md`；执行结果：`docs/testing/desktop-report.md`。
 - 历史 `docs/testing/acceptance-report.md` 只覆盖前一轮 Web 重构，不能当作桌面验收。
+- S-45（消息种类模型、正文片段、消息搜索、设计令牌）：决策见 `docs/adr/0004-message-kind-and-design-tokens.md`，执行结果与未执行项见 `docs/testing/s45-report.md`。
 - 每个 App 内 `Contents/Resources/runtime/manifest.json` 是该产物的构建身份；Cookie 不得进入 App/Git。

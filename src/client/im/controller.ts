@@ -16,6 +16,10 @@ export interface ConversationViewState {
   readError: string | null;
   initialUnreadCount: number;
   unreadBoundaryId: string | null;
+  /** A search-driven backward extension of this conversation's window is paging right now. */
+  searchExtending: boolean;
+  /** Why the last extension stopped early; the pages fetched before it are kept. */
+  searchExtendError: string | null;
 }
 
 export interface ImSnapshot {
@@ -38,9 +42,18 @@ export const EMPTY_VIEW: ConversationViewState = {
   messages: [], loading: false, loadingHistory: false, hasMoreHistory: false,
   nextCursor: null, error: null, readState: "idle", readError: null,
   initialUnreadCount: 0, unreadBoundaryId: null,
+  searchExtending: false, searchExtendError: null,
 };
 
-type RequestKind = "load" | "history" | "poll" | "read";
+type RequestKind = "load" | "history" | "poll" | "read" | "extend";
+
+/** Per-page size for search extension; the messages route caps `count` at 100. */
+const EXTEND_PAGE_SIZE = 100;
+/**
+ * Safety valve: an upstream that keeps handing out fresh cursors for pages we already hold would
+ * otherwise page forever. Three times the ideal round trips is generous; the user can click again.
+ */
+const EXTEND_PAGE_BUDGET_FACTOR = 3;
 
 export class ImController {
   private snapshot: ImSnapshot = {
@@ -222,7 +235,8 @@ export class ImController {
   loadHistory = async () => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
-    if (!key || !view || view.loading || view.loadingHistory || !view.hasMoreHistory || !view.nextCursor) return;
+    if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
+        !view.hasMoreHistory || !view.nextCursor) return;
     const cursor = view.nextCursor;
     const { request, current } = this.begin("history");
     this.patchView(key, { loadingHistory: true });
@@ -238,6 +252,57 @@ export class ImController {
       if (!current()) return;
       const message = this.handleFailure(error);
       if (current()) this.patchView(key, { loadingHistory: false, error: message });
+    }
+  };
+
+  /**
+   * Pull older pages until at least `targetCount` messages have been appended, or history runs out,
+   * so an in-conversation search can widen the window it searches over.
+   *
+   * Re-entrancy: a call made while an extension is already running is a no-op — the running one owns
+   * the cursor, and cancelling it would just refetch the same page. `loadHistory` is excluded the
+   * same way, so the two never share a cursor. The view is patched after every page, so the reader
+   * watches the searched window grow. A page failure ends the run with `searchExtendError` set and
+   * keeps everything fetched so far; it deliberately does not set the conversation-level `error`,
+   * which the message pane renders as a load failure.
+   *
+   * Per ADR-0001 a run that is aborted or outlives its conversation writes nothing at all, so a
+   * cancelled run can leave `searchExtending` true on the conversation it was serving; re-selecting
+   * that conversation resets the whole view from EMPTY_VIEW.
+   */
+  extendHistory = async (targetCount = 500) => {
+    const key = this.snapshot.selectedKey;
+    const view = key ? this.snapshot.conversations[key] : null;
+    if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
+        !view.hasMoreHistory || !view.nextCursor) return;
+    const { request, current } = this.begin("extend");
+    this.patchView(key, { searchExtending: true, searchExtendError: null });
+    const pageBudget = Math.max(1, Math.ceil(targetCount / EXTEND_PAGE_SIZE)) * EXTEND_PAGE_BUDGET_FACTOR;
+    let appended = 0;
+    let pages = 0;
+    try {
+      while (appended < targetCount && pages < pageBudget) {
+        if (!current()) return;
+        const active = this.snapshot.conversations[key];
+        const cursor = active?.nextCursor;
+        if (!active || !active.hasMoreHistory || !cursor) break;
+        pages += 1;
+        const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
+          count: EXTEND_PAGE_SIZE, signal: request.signal, expectedAccountId: this.snapshot.accountId });
+        if (!current()) return;
+        const before = this.snapshot.conversations[key].messages;
+        const messages = mergeMessages(before, result.messages);
+        appended += messages.length - before.length;
+        this.publish({ upstream: result.upstream });
+        this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+          nextCursor: result.nextCursor });
+      }
+      if (!current()) return;
+      this.patchView(key, { searchExtending: false });
+    } catch (error) {
+      if (!current()) return;
+      const message = this.handleFailure(error);
+      if (current()) this.patchView(key, { searchExtending: false, searchExtendError: message });
     }
   };
 

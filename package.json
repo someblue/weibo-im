@@ -22,6 +22,7 @@
     "@agentclientprotocol/codex-acp": "1.10.0",
     "@agentclientprotocol/sdk": "1.4.0",
     "@base-ui/react": "^1.7.0",
+    "@shadcn/react": "0.3.1",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-opener": "^2.5.5",
     "class-variance-authority": "^0.7.1",

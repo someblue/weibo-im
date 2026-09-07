@@ -19,6 +19,7 @@
  *   [permission-once]   request permission offering reject_once and allow_once only
  *   [hang]              wait for `session/cancel`, then raise a late permission request
  *   [after-turn]        end the turn, then raise a permission request once the turn is over
+ *   [rich]              emit a thought chunk and a tool call that runs and then completes
  *   [chatter:N]         emit N agent message chunks before ending the turn
  *   [slow]              take ~400ms before ending the turn
  *   [fail]              answer the prompt with a JSON-RPC error
@@ -322,6 +323,37 @@ async function runPrompt(id, params) {
     });
     say(`after-turn-permission:${describeOutcome(response.outcome)}`);
     return;
+  }
+  if (text.includes("[rich]")) {
+    // The two update kinds the first transcript renders beyond plain text: a thought block and
+    // a tool call that moves through its status lifecycle.
+    const push = (update) => {
+      session.history.push(update);
+      notify("session/update", { sessionId: session.id, update });
+    };
+    push({
+      sessionUpdate: "agent_thought_chunk",
+      content: {
+        type: "text",
+        text:
+          "先确认这个会话属于哪个群，再决定读多少条历史。\n" +
+          "群成员较多，先取最近 50 条，按发言人聚合后再判断话题。",
+      },
+    });
+    push({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-rich",
+      title: "weibo-im messages --conversation group:101 --limit 50",
+      kind: "execute",
+      status: "in_progress",
+    });
+    await sleep(80);
+    push({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-rich",
+      status: "completed",
+    });
+    say("读到 50 条消息，主要在讨论周末的线下活动安排。");
   }
   const chatter = /\[chatter:(\d+)\]/.exec(text);
   if (chatter) {

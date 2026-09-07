@@ -220,6 +220,38 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     });
   });
 
+  test("AGT-08: thinking stays collapsed until asked and a tool call reports its status", async ({
+    page,
+  }, testInfo: TestInfo) => {
+    await openPanel(page);
+    await createSession(page);
+
+    // `[rich]` makes the fake agent emit a thought chunk and a tool call that completes.
+    await send(page, "[rich] 帮我整理一下");
+
+    const tool = page.getByTestId("agent-entry-tool");
+    await expect(tool).toContainText("weibo-im messages", { timeout: 15000 });
+    await expect(tool).toHaveAttribute("data-status", "completed", { timeout: 15000 });
+    await expect(tool).toContainText("已完成");
+
+    // The thought is summarised but not spelled out until the row is opened.
+    const thinking = page.getByTestId("agent-entry-thinking");
+    await expect(thinking).toBeVisible();
+    await expect(thinking).toContainText("思考过程");
+    await expect(thinking).not.toContainText("群成员较多");
+
+    await thinking.getByRole("button").click();
+    await expect(thinking).toContainText("群成员较多");
+
+    await thinking.getByRole("button").click();
+    await expect(thinking).not.toContainText("群成员较多");
+
+    await testInfo.attach("agent-panel-tool-and-thinking", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  });
+
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
     await createSession(page);

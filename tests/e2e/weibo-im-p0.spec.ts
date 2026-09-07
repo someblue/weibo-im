@@ -726,7 +726,51 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(imageSource).toContain("/api/avatar?url=");
     expect(decodeURIComponent(imageSource || "")).toContain("mixed-body-sample.jpg");
 
+    // The `src` attribute proves only that we asked for the right URL. `naturalWidth` is the
+    // browser telling us it decoded real bytes: a 404, a wrong content-type or a dead proxy all
+    // leave it at 0 while the element stays "visible" and the attribute stays correct.
+    await expect
+      .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+      .toBeGreaterThan(0);
+    expect(await image.evaluate((element: HTMLImageElement) => element.complete)).toBe(true);
+
     const screenshotPath = testInfo.outputPath("render-03-text-and-image.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("RENDER-04: every avatar the proxy serves is decoded, and a source-less one falls back", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },
+    });
+
+    await page.goto("/");
+    await expect(getMessageItem(page, "8004")).toBeVisible();
+
+    // Every avatar that resolved to a source must have decoded; a still-loading one is a failure
+    // here too, which is why this polls rather than reading once.
+    const avatars = page.locator('[data-slot="avatar-image"]');
+    await expect(avatars.first()).toBeVisible();
+    await expect
+      .poll(() =>
+        avatars.evaluateAll((elements) =>
+          elements.filter((element) => (element as HTMLImageElement).naturalWidth === 0).length
+        )
+      )
+      .toBe(0);
+
+    const proxied = await avatars.evaluateAll((elements) =>
+      elements.map((element) => (element as HTMLImageElement).currentSrc)
+    );
+    expect(proxied.length).toBeGreaterThan(0);
+    // Weibo image hosts reject cross-origin reads, so nothing may be requested directly.
+    expect(proxied.every((source) => source.includes("/api/avatar?url="))).toBe(true);
+
+    // A sender the fixture gives no avatar for must show initials rather than a broken image.
+    const fallbacks = page.locator('[data-slot="avatar-fallback"]');
+    await expect(fallbacks.first()).toBeVisible();
+
+    const screenshotPath = testInfo.outputPath("render-04-avatars-decoded.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });
     expect(screenshotPath).toBeDefined();
   });

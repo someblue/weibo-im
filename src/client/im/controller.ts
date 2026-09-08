@@ -1,6 +1,10 @@
 import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
-import { getContactConversationKey, parseConversationKey } from "@/domain/im/conversation";
+import {
+  getContactConversationKey,
+  parseConversationKey,
+  reconcileContacts,
+} from "@/domain/im/conversation";
 import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import * as transport from "@/client/im/transport";
 import { playMessageSound, sendDesktopNotification } from "@/client/im/notifications";
@@ -233,7 +237,7 @@ export class ImController {
         this.resetAccount("账号已切换，已清除旧会话状态");
       }
       const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
-      const contacts = result.contacts.map(contact => {
+      const refreshedContacts = result.contacts.map(contact => {
         const key = getContactConversationKey(contact);
         const previous = existing.get(key);
         if (!previous) return contact;
@@ -243,11 +247,19 @@ export class ImController {
         return { ...contact, isMuted: previous.isMuted,
           ...(protectRead ? { message: previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
       });
+      const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
       if (wasEmpty || !existing.size) {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
-      this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
-        contactsError: null, contactsErrorCode: null, upstream: result.upstream });
+      const nextUpstream = sameUpstreamState(this.snapshot.upstream, result.upstream)
+        ? this.snapshot.upstream
+        : result.upstream;
+      if (this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
+          this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
+          this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.upstream) {
+        this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
+          contactsError: null, contactsErrorCode: null, upstream: nextUpstream });
+      }
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
         else { this.cancelSelection(); this.publish({ selectedKey: null }); }

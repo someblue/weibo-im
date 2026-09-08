@@ -4,6 +4,7 @@ import React from "react";
 import { Users } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { cn } from "@/lib/utils";
 
 type WeiboAvatarSize = "xs" | "sm" | "default" | "lg";
@@ -75,12 +76,12 @@ function getProxyUrl(rawUrl?: string): string | undefined {
     return undefined;
   }
   if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-    return "/api/avatar?url=" + encodeURIComponent(rawUrl);
+    return "/api/avatar?url=" + encodeURIComponent(canonicalizePublicAvatarUrl(rawUrl));
   }
   return rawUrl;
 }
 
-export function WeiboAvatar({
+export const WeiboAvatar = React.memo(function WeiboAvatar({
   src,
   name,
   size = "default",
@@ -126,4 +127,4 @@ export function WeiboAvatar({
       )}
     </Avatar>
   );
-}
+});

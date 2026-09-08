@@ -142,7 +142,7 @@ function ListBanner({
   return <div className={cn(listBannerVariants({ tone }), className)} {...props} />;
 }
 
-function ConversationRow({
+const ConversationRow = React.memo(function ConversationRow({
   contact,
   selected,
   onSelect,
@@ -229,9 +229,9 @@ function ConversationRow({
       </span>
     </Button>
   );
-}
+});
 
-export function ConversationList({
+export const ConversationList = React.memo(function ConversationList({
   contacts,
   selectedKey,
   onSelectKey,
@@ -464,4 +464,4 @@ export function ConversationList({
       <BuildStamp />
     </aside>
   );
-}
+});

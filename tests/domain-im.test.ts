@@ -4,7 +4,9 @@ import {
   parseConversationKey,
   getConversationTestId,
   filterContacts,
+  reconcileContacts,
 } from "@/domain/im/conversation";
+import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import {
   mergeMessages,
   getBoundedMessageWindow,
@@ -76,6 +78,39 @@ describe("Domain Conversation Rules", () => {
     expect(filterContacts(sampleContacts, "dm", "")).toHaveLength(1);
     expect(filterContacts(sampleContacts, "all", "早盘")).toHaveLength(1);
     expect(filterContacts(sampleContacts, "all", "不存在")).toHaveLength(0);
+  });
+
+  it("keeps contact references stable when a refresh has no semantic change", () => {
+    const original = [{
+      user: { id: "101", name: "stable", type: 2, profile_image_url: "", verified: false },
+      message: { id: "message-1", text: "same" },
+      unread_count: 0,
+    }] satisfies WeiboContact[];
+
+    const unchanged = reconcileContacts(original, structuredClone(original));
+    expect(unchanged).toBe(original);
+    expect(unchanged[0]).toBe(original[0]);
+
+    const revisedInput = structuredClone(original);
+    revisedInput[0].unread_count = 1;
+    const revised = reconcileContacts(original, revisedInput);
+    expect(revised).not.toBe(original);
+    expect(revised[0]).toBe(revisedInput[0]);
+  });
+});
+
+describe("Domain Avatar Rules", () => {
+  it("removes only volatile signatures from public Sina avatar URLs", () => {
+    const signed =
+      "https://tvax1.sinaimg.cn/crop.0.0.180.180/avatar.jpg?hash=0&KID=imgbed%2Ctva&Expires=1788864329&ssig=temporary";
+
+    expect(canonicalizePublicAvatarUrl(signed)).toBe(
+      "https://tvax1.sinaimg.cn/crop.0.0.180.180/avatar.jpg?hash=0"
+    );
+    expect(canonicalizePublicAvatarUrl("https://example.com/avatar.jpg?Expires=required")).toBe(
+      "https://example.com/avatar.jpg?Expires=required"
+    );
+    expect(canonicalizePublicAvatarUrl("not a URL")).toBe("not a URL");
   });
 });
 

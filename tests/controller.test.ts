@@ -144,6 +144,43 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().conversations["group:101"].messages[0]).toBe(beforeMessage);
   });
 
+  it("keeps the snapshot and contact objects stable for an unchanged contacts refresh", async () => {
+    const beforeSnapshot = controller.getSnapshot();
+    const beforeContacts = beforeSnapshot.contacts;
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true,
+      accountId: "test-account",
+      contacts: structuredClone(beforeContacts),
+      upstream: { ...upstreamOk, fetchedAt: upstreamOk.fetchedAt! + 12 },
+    });
+
+    await controller.refreshContacts();
+
+    expect(controller.getSnapshot()).toBe(beforeSnapshot);
+    expect(controller.getSnapshot().contacts).toBe(beforeContacts);
+    expect(controller.getSnapshot().contacts[0]).toBe(beforeContacts[0]);
+  });
+
+  it("replaces only the contact whose visible data changed", async () => {
+    const beforeContacts = controller.getSnapshot().contacts;
+    const incoming = structuredClone(beforeContacts);
+    incoming[1].user.name = "renamed-group";
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true,
+      accountId: "test-account",
+      contacts: incoming,
+      upstream: upstreamOk,
+    });
+
+    await controller.refreshContacts();
+
+    const afterContacts = controller.getSnapshot().contacts;
+    expect(afterContacts).not.toBe(beforeContacts);
+    expect(afterContacts[0]).toBe(beforeContacts[0]);
+    expect(afterContacts[1]).not.toBe(beforeContacts[1]);
+    expect(afterContacts[1].user.name).toBe("renamed-group");
+  });
+
   it("replaces only the revised object when a same-id poll changes its body", async () => {
     const beforeMessages = controller.getSnapshot().conversations["group:101"].messages;
     vi.mocked(transport.fetchPoll).mockResolvedValueOnce({

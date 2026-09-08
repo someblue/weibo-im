@@ -50,11 +50,29 @@ interface MessageNoticeProps {
   highlightQuery?: string;
 }
 
+function isSamePresentation(left: MessagePresentation, right: MessagePresentation): boolean {
+  return left.kind === right.kind &&
+    left.testId === right.testId &&
+    left.domId === right.domId &&
+    left.isSelf === right.isSelf &&
+    left.isMentioned === right.isMentioned &&
+    left.isGroupContinued === right.isGroupContinued &&
+    left.isFlashed === right.isFlashed;
+}
+
+function ignoreOpenedNoticeImage() {
+  // A notice never carries an openable image; the viewer stays out of this row.
+}
+
 /**
  * A platform notice or a join notice: one centred line, no bubble, no avatar, and in particular no
  * recall badge. The anti-fraud tip that started this work is exactly this row.
  */
-export function MessageNotice({ message, presentation, highlightQuery }: MessageNoticeProps) {
+export const MessageNotice = React.memo(function MessageNotice({
+  message,
+  presentation,
+  highlightQuery,
+}: MessageNoticeProps) {
   const segments = useMemo(() => buildMessageBody(message), [message]);
 
   return (
@@ -74,14 +92,15 @@ export function MessageNotice({ message, presentation, highlightQuery }: Message
         <MessageSegments
           segments={segments}
           highlightQuery={highlightQuery}
-          onOpenImage={() => {
-            // A notice never carries an openable image; the viewer stays out of this row.
-          }}
+          onOpenImage={ignoreOpenedNoticeImage}
         />
       </div>
     </div>
   );
-}
+}, (previous, next) =>
+  previous.message === next.message &&
+  previous.highlightQuery === next.highlightQuery &&
+  isSamePresentation(previous.presentation, next.presentation));
 
 interface MessageBubbleProps {
   message: WeiboMessage;
@@ -91,7 +110,7 @@ interface MessageBubbleProps {
   onOpenImage: (url: string) => void;
 }
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   message,
   presentation,
   currentUser,
@@ -185,4 +204,11 @@ export function MessageBubble({
       </div>
     </div>
   );
-}
+}, (previous, next) =>
+  previous.message === next.message &&
+  previous.highlightQuery === next.highlightQuery &&
+  previous.onOpenImage === next.onOpenImage &&
+  previous.currentUser?.name === next.currentUser?.name &&
+  previous.currentUser?.screen_name === next.currentUser?.screen_name &&
+  previous.currentUser?.avatar === next.currentUser?.avatar &&
+  isSamePresentation(previous.presentation, next.presentation));

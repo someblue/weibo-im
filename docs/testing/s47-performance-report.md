@@ -59,10 +59,19 @@ SQLite 基准在已同时运行打包 App 与 `astro` 的机器负载下执行 2
 - `astro` 是独立 Tauri/WebKit 窗口，服务在 `127.0.0.1:3108`，`/api/desktop/health` 返回 `buildId: astro`。端口 3000 已被另一个工作区占用，因此没有抢占该服务。
 - `astro` 由 launchd label `ai.multica.weibo-im.astro.s47` 托管；stdout/stderr 和当前 launcher PID 记录在 `.local/astro.*`。停止命令为 `launchctl remove ai.multica.weibo-im.astro.s47`。
 
+### 登录态共享
+
+稳定版和 `astro` 最初没有读取同一个登录态：打包 App 使用
+`~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`，而 Next dev 在未配置时回退到仓库的 `.local/weibo-session.json`。这也导致开发窗口的 Tauri 登录命令写入前者、Next API 却读取后者。
+
+`astro` 的托管环境现已通过 `WEIBO_SESSION_FILE` 直接指向稳定版的会话文件；没有复制 Cookie，也没有在日志或报告中输出凭证。该文件权限保持为 `0600`。两个实例的 `/api/weibo/contacts` 均已返回 HTTP 200，`astro` 的轮询和头像请求也正常，证明共享会话已被实际的 Tauri 开发窗口使用。
+
+登录凭证现在共享，但聊天历史与其他本地数据目录仍然隔离。任一版本重新登录后，另一版本会在下一次请求时读取新凭证；任一版本退出登录会删除共享文件，从而同时让两个版本退出。这是共享单一凭证文件的预期联动。
+
 ### 开发窗口串站更正
 
 第一轮验收只确认了 3108 服务健康和 Tauri 窗口存在，没有确认 WebView 的真实导航地址，这是验收缺口。`src-tauri/src/lib.rs` 当时在 debug 分支硬编码 `http://localhost:3000`，因此窗口实际显示了占用 3000 的 Chatexp，尽管 weibo-im 已在 3108 正常运行。
 
 `e59d5ef` 改为从 Tauri 合并后的 `build.devUrl` 读取主窗口地址，缺少配置时明确失败，不再猜测本地端口；同时只为受支持的 3108 开发 origin 增加登录 IPC 权限。重启后的原生窗口已使 3108 服务收到 `GET /`、`GET /api/desktop/health` 和 `GET /api/weibo/contacts`。对比探针确认：3000 响应只含 Chatexp，3108 与 43183 响应均为 weibo-im；`astro` 健康信息仍为 `buildId: astro`。随后重新执行 Tauri release 构建、8,257 项 payload 校验和 ad-hoc 签名，均通过。
 
-自动化全部使用合成会话，未读取真实微博账号内容。真实账号的长时间后台通知、认证图片和持续内存回落仍属于上线前环境验收，不影响本轮可重复回归与双实例交付。
+自动化全部使用合成会话。真实登录态只用于确认两个实例的接口状态和开发窗口请求链路，没有读取或记录响应正文、Cookie 等账号内容。真实账号的长时间后台通知、认证图片和持续内存回落仍属于上线前环境验收，不影响本轮可重复回归与双实例交付。

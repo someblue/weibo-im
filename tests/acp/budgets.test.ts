@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BoundedEventLog } from "@/server/acp/process";
+import { BoundedEventLog } from "@/server/acp/event-log";
 import {
   SSE_BACKPRESSURE_CODE,
   createEventStream,
@@ -41,6 +41,11 @@ describe("ACP server memory budgets", () => {
     expect(log.append(oversized)).toEqual({ dropped: 2, retained: false });
     expect(log.length).toBe(0);
     expect(log.byteLength).toBe(0);
+  });
+
+  it("rejects invalid budgets instead of entering an eviction loop", () => {
+    expect(() => new BoundedEventLog(0, 1024)).toThrow(/count budget/);
+    expect(() => new BoundedEventLog(10, 0)).toThrow(/byte budget/);
   });
 
   it("marks and disconnects an SSE subscriber whose byte queue fills", async () => {

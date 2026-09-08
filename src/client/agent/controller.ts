@@ -96,6 +96,11 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const MAX_STREAM_OPENS = 12;
 const STREAM_OPEN_WINDOW_MS = 60_000;
 const REPLAY_PROGRESS_STEP = 20;
+/**
+ * Live token chunks can arrive much faster than the browser can paint them. Reduction stays
+ * synchronous and ordered, while this short window bounds how often React sees a new snapshot.
+ */
+const LIVE_TRANSCRIPT_PUBLISH_INTERVAL_MS = 16;
 
 function emptyView(sessionId: string, record: AgentSessionRecord | null): AgentSessionView {
   return {
@@ -152,6 +157,8 @@ export class AgentController {
   private running = false;
 
   private transcript: TranscriptState = emptyTranscript();
+  private transcriptPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private transcriptPublishSessionId: string | null = null;
   /** Buffer for the events between `replay_start` and `replay_end`; committed on `replay_end`. */
   private replay: TranscriptState | null = null;
   private replayCount = 0;
@@ -208,6 +215,48 @@ export class AgentController {
     this.publish({ view: { ...view, ...patch } });
   }
 
+  /** Cancels a queued paint without changing the fully reduced transcript. */
+  private cancelTranscriptPublication() {
+    if (this.transcriptPublishTimer !== null) {
+      clearTimeout(this.transcriptPublishTimer);
+      this.transcriptPublishTimer = null;
+    }
+    this.transcriptPublishSessionId = null;
+  }
+
+  /** Publishes every event reduced so far in one snapshot and cancels the queued paint. */
+  private publishTranscriptNow(sessionId: string) {
+    this.cancelTranscriptPublication();
+    this.patchView(sessionId, {
+      entries: this.entriesFor(sessionId),
+      busy: this.transcript.busy,
+    });
+  }
+
+  /** Coalesces a burst of live chunks into at most one React update per short paint window. */
+  private scheduleTranscriptPublication(sessionId: string) {
+    if (this.transcriptPublishTimer !== null && this.transcriptPublishSessionId === sessionId) {
+      return;
+    }
+    this.cancelTranscriptPublication();
+    this.transcriptPublishSessionId = sessionId;
+    this.transcriptPublishTimer = setTimeout(() => {
+      this.transcriptPublishTimer = null;
+      this.transcriptPublishSessionId = null;
+      this.patchView(sessionId, {
+        entries: this.entriesFor(sessionId),
+        busy: this.transcript.busy,
+      });
+    }, LIVE_TRANSCRIPT_PUBLISH_INTERVAL_MS);
+  }
+
+  /** A stream failure is terminal for this connection, so do not leave its last chunks queued. */
+  private flushScheduledTranscriptPublication(sessionId: string) {
+    if (this.transcriptPublishTimer !== null && this.transcriptPublishSessionId === sessionId) {
+      this.publishTranscriptNow(sessionId);
+    }
+  }
+
   /** Invalidates the current selection: bumps the generation, aborts requests, closes the stream. */
   private cancelSelection() {
     this.generation += 1;
@@ -216,6 +265,7 @@ export class AgentController {
     });
     this.requests.clear();
     this.closeStream();
+    this.cancelTranscriptPublication();
     this.replay = null;
     this.replayCount = 0;
     this.transcript = emptyTranscript();
@@ -573,6 +623,7 @@ export class AgentController {
   }
 
   private scheduleReconnect(sessionId: string) {
+    this.flushScheduledTranscriptPublication(sessionId);
     this.closeStream();
     if (this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
       this.patchView(sessionId, {
@@ -612,6 +663,8 @@ export class AgentController {
       case "ping":
         return;
       case "replay_start":
+        // A new replay supersedes any not-yet-painted state from the previous live stream.
+        this.cancelTranscriptPublication();
         this.replay = emptyTranscript();
         this.replayCount = 0;
         this.patchView(sessionId, { replaying: true, replayProgress: 0, phase: "replaying" });
@@ -622,15 +675,17 @@ export class AgentController {
         void this.refreshDetail(sessionId);
         return;
       case "session_error":
-        this.applyToTranscript(sessionId, event);
+        this.applyToTranscript(sessionId, event, true);
         this.handleSessionError(sessionId, event.code, event.message);
         return;
       default:
-        this.applyToTranscript(sessionId, event);
+        // Turn completion (including cancellation and error stop reasons) must unlock the
+        // composer immediately; ordinary chunks wait for the next coalesced publication.
+        this.applyToTranscript(sessionId, event, event.type === "turn_end");
     }
   }
 
-  private applyToTranscript(sessionId: string, event: AgentSessionEvent) {
+  private applyToTranscript(sessionId: string, event: AgentSessionEvent, immediate: boolean) {
     if (this.replay) {
       this.replay = reduceTranscript(this.replay, event);
       this.replayCount += 1;
@@ -640,8 +695,15 @@ export class AgentController {
       }
       return;
     }
-    this.transcript = reduceTranscript(this.transcript, event);
-    this.patchView(sessionId, { entries: this.entriesFor(sessionId), busy: this.transcript.busy });
+    const next = reduceTranscript(this.transcript, event);
+    if (next !== this.transcript) {
+      this.transcript = next;
+      if (immediate) {
+        this.publishTranscriptNow(sessionId);
+      } else {
+        this.scheduleTranscriptPublication(sessionId);
+      }
+    }
     if (this.changesRecord(event)) {
       void this.refreshDetail(sessionId);
     }
@@ -676,6 +738,7 @@ export class AgentController {
     if (!this.replay) {
       return;
     }
+    this.cancelTranscriptPublication();
     this.transcript = this.replay;
     this.replay = null;
     this.setPendingPrompts(sessionId, reconcilePendingPrompts(this.transcript, this.pendingFor(sessionId)));
@@ -767,6 +830,9 @@ export class AgentController {
       anchor: this.transcript.entries.length,
     };
     this.setPendingPrompts(sessionId, [...this.pendingFor(sessionId), pending]);
+    // This user-visible echo includes all live events reduced before the click, so it also
+    // supersedes any queued transcript-only publication.
+    this.cancelTranscriptPublication();
     this.patchView(sessionId, {
       sending: true,
       sendError: null,

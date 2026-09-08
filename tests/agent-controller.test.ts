@@ -186,6 +186,71 @@ describe("agent sidebar controller", () => {
     expect(controller.getSnapshot().view?.entries.map((entry) => entry.text)).toEqual(["第一次，续写"]);
   });
 
+  it("coalesces live chunks into one publication without dropping or reordering events", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+    const listener = vi.fn();
+    const unsubscribe = controller.subscribe(listener);
+
+    emit("s1", chunk("s1", "one"), chunk("s1", " two"), chunk("s1", " three"));
+
+    // Reduction is synchronous, but the view retains its stable entry reference until the
+    // bounded paint window publishes the complete burst.
+    const beforePaint = controller.getSnapshot().view?.entries;
+    expect(beforePaint).toEqual([]);
+    expect(listener).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(16);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().view?.entries).not.toBe(beforePaint);
+    expect(shown()).toEqual([["agent", "one two three"]]);
+    unsubscribe();
+  });
+
+  it("flushes queued chunks immediately when a turn terminates", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+    const listener = vi.fn();
+    const unsubscribe = controller.subscribe(listener);
+
+    emit(
+      "s1",
+      { type: "turn_start", sessionId: "s1", turnId: "turn-1" },
+      chunk("s1", "complete answer"),
+      { type: "turn_end", sessionId: "s1", turnId: "turn-1", stopReason: "end_turn", usage: null }
+    );
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().view?.busy).toBe(false);
+    expect(shown()).toEqual([["agent", "complete answer"]]);
+    unsubscribe();
+  });
+
+  it("flushes queued chunks and the error entry immediately on a session error", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    await settle();
+
+    emit("s1", chunk("s1", "partial"));
+    expect(shown()).toEqual([]);
+    emit("s1", {
+      type: "session_error",
+      sessionId: "s1",
+      code: "PROMPT_FAILED",
+      message: "prompt failed",
+    });
+
+    expect(shown()).toEqual([
+      ["agent", "partial"],
+      ["error", "prompt failed"],
+    ]);
+  });
+
   it("closes the stream on PROCESS_IDLE so the browser cannot respawn the adapter", async () => {
     controller.selectSession("s1");
     await settle();
@@ -249,6 +314,8 @@ describe("agent sidebar controller", () => {
     const stale = streamFor("s1");
     replay("s1", chunk("s1", "旧会话内容"));
     await settle();
+    // Leave one live frame queued to prove selection invalidation cancels delayed publication.
+    emit("s1", chunk("s1", "不会串到新会话"));
 
     controller.selectSession("s2");
     await settle();
@@ -286,6 +353,7 @@ describe("agent sidebar controller", () => {
     expect(controller.getSnapshot().view?.draft).toBe("");
 
     emit("s1", { type: "turn_start", sessionId: "s1", turnId: "turn-1" }, chunk("s1", "echo: [hang]"));
+    await vi.advanceTimersByTimeAsync(16);
     expect(controller.getSnapshot().view?.busy).toBe(true);
 
     await controller.cancel();
@@ -405,6 +473,7 @@ describe("agent sidebar controller", () => {
     replay("s1");
     await settle();
     emit("s1", { type: "turn_start", sessionId: "s1", turnId: "turn-1" });
+    await vi.advanceTimersByTimeAsync(16);
     expect(controller.getSnapshot().view?.busy).toBe(true);
 
     for (let attempt = 0; attempt < 5; attempt += 1) {

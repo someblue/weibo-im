@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -209,6 +209,8 @@ function ProcessEntry({ entry }: { entry: TranscriptEntry }) {
   }
 }
 
+const MemoProcessEntry = React.memo(ProcessEntry);
+
 /** How the turn ended: a stop notice or a session error, never folded away. */
 function OutcomeRow({ entry }: { entry: TranscriptEntry }) {
   if (entry.kind === "error") {
@@ -296,7 +298,7 @@ function ProcessBlock({ turn, running }: { turn: TranscriptTurn; running: boolea
               className="flex flex-col gap-1 border-t border-border px-2 py-1.5"
             >
               {turn.process.map((entry) => (
-                <ProcessEntry key={entry.id} entry={entry} />
+                <MemoProcessEntry key={entry.id} entry={entry} />
               ))}
             </div>
           )}
@@ -350,13 +352,17 @@ function AnswerRow({ entry }: { entry: TranscriptEntry }) {
   );
 }
 
+// Historical entry objects retain their identity when the reducer appends a live chunk. Avoid
+// reparsing all of their Markdown when only the actively streaming answer changed.
+const MemoAnswerRow = React.memo(AnswerRow);
+
 function TurnBlock({ turn, running }: { turn: TranscriptTurn; running: boolean }) {
   return (
     <div className="flex flex-col gap-2">
       {turn.prompt && <PromptRow entry={turn.prompt} />}
       {turn.process.length > 0 && <ProcessBlock turn={turn} running={running} />}
       {turn.messages.map((entry) => (
-        <AnswerRow key={entry.id} entry={entry} />
+        <MemoAnswerRow key={entry.id} entry={entry} />
       ))}
       {turn.outcomes.map((entry) => (
         <OutcomeRow key={entry.id} entry={entry} />
@@ -372,7 +378,9 @@ export function AgentTranscript({
   replayProgress,
   emptyHint,
 }: AgentTranscriptProps) {
-  const turns = groupTranscript(entries);
+  // Config, connection and composer patches re-render the panel without changing its entries.
+  // Keep the grouped turn graph stable across those renders; live entry changes still regroup.
+  const turns = useMemo(() => groupTranscript(entries), [entries]);
   // Only the turn still in flight keeps its trace open; every earlier one is settled history.
   const runningTurnId = busy && turns.length > 0 ? turns[turns.length - 1].id : null;
 

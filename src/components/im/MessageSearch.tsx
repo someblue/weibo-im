@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { getMessageTimestamp } from "@/domain/im/message";
+import { getMessageSenderName, getMessageTimestamp } from "@/domain/im/message";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
 import type { SearchMatch } from "@/domain/im/search";
 import { Spinner } from "@/components/ui/spinner";
@@ -29,6 +29,10 @@ interface MessageSearchProps {
   query: string;
   matches: SearchMatch[];
   activeIndex: number;
+  /** Input has changed and the cancellable debounce has not executed the latest query yet. */
+  searching: boolean;
+  /** There are more matches than the bounded result window contains. */
+  resultsLimited: boolean;
   hasMoreHistory: boolean;
   searchExtending: boolean;
   searchExtendError: string | null;
@@ -46,12 +50,7 @@ function senderLabel(message: WeiboMessage): string {
   if (message.isSelf) {
     return "我";
   }
-  return (
-    message.sender_screen_name ||
-    message.from_user?.screen_name ||
-    message.from_user?.name ||
-    "群成员"
-  );
+  return getMessageSenderName(message) || "群成员";
 }
 
 export function MessageSearch({
@@ -59,6 +58,8 @@ export function MessageSearch({
   query,
   matches,
   activeIndex,
+  searching,
+  resultsLimited,
   hasMoreHistory,
   searchExtending,
   searchExtendError,
@@ -117,6 +118,7 @@ export function MessageSearch({
     <div
       data-testid="message-search"
       role="search"
+      aria-busy={searching}
       onKeyDown={handleKeyDown}
       className="flex flex-shrink-0 flex-col border-b border-border bg-surface-raised px-4 py-2"
     >
@@ -137,9 +139,16 @@ export function MessageSearch({
         {trimmedQuery.length > 0 && (
           <span
             data-testid="message-search-count"
-            className="flex-shrink-0 font-mono text-2xs text-muted-foreground"
+            className="flex flex-shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground"
           >
-            {matches.length} 条匹配
+            {searching ? (
+              <>
+                <Spinner className="size-3 text-primary" />
+                <span>搜索中...</span>
+              </>
+            ) : (
+              <>{matches.length}{resultsLimited ? "+" : ""} 条匹配</>
+            )}
           </span>
         )}
         <Button
@@ -222,7 +231,12 @@ export function MessageSearch({
       {trimmedQuery.length > 0 && (
         <ScrollArea className="mt-1.5 max-h-52 overflow-hidden rounded-lg border border-border bg-card">
           <div ref={listRef} data-testid="message-search-results" className="flex flex-col p-1">
-            {matches.length === 0 ? (
+            {searching ? (
+              <span className="flex items-center justify-center gap-1.5 px-2 py-3 text-2xs text-muted-foreground">
+                <Spinner className="size-3 text-primary" />
+                正在搜索最新输入...
+              </span>
+            ) : matches.length === 0 ? (
               <span className="px-2 py-3 text-center text-2xs text-muted-foreground">
                 当前已加载的消息中没有匹配项
               </span>
@@ -265,6 +279,14 @@ export function MessageSearch({
                   </Button>
                 );
               })
+            )}
+            {!searching && resultsLimited && (
+              <span
+                data-testid="message-search-results-limited"
+                className="px-2 py-2 text-center text-2xs text-muted-foreground"
+              >
+                仅显示最新 {matches.length} 条匹配，请输入更具体的关键词
+              </span>
             )}
           </div>
         </ScrollArea>

@@ -60,6 +60,18 @@ const EXTEND_PAGE_SIZE = 100;
  * otherwise page forever. Three times the ideal round trips is generous; the user can click again.
  */
 const EXTEND_PAGE_BUDGET_FACTOR = 3;
+const FOREGROUND_POLL_MS = 4_000;
+const HIDDEN_POLL_MS = 30_000;
+const FOREGROUND_CONTACTS_MS = 12_000;
+const HIDDEN_CONTACTS_MS = 60_000;
+const MAX_CACHED_CONVERSATIONS = 8;
+
+/** `fetchedAt` is diagnostic metadata; the UI only changes when reachability/error changes. */
+function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): boolean {
+  return left?.status === right.status &&
+    left?.error?.code === right.error?.code &&
+    left?.error?.message === right.error?.message;
+}
 
 export class ImController {
   private snapshot: ImSnapshot = {
@@ -77,6 +89,8 @@ export class ImController {
   private mentionVersions = new Map<string, number>();
   private acknowledgedLatest = new Map<string, string>();
   private notified = new Set<string>();
+  private conversationAccess = new Map<string, number>();
+  private accessSequence = 0;
 
   constructor(private options: ControllerOptions) {}
 
@@ -87,16 +101,54 @@ export class ImController {
   };
   configure = (options: ControllerOptions) => { this.options = options; };
 
+  private isDocumentHidden() {
+    return typeof document !== "undefined" && document.visibilityState === "hidden";
+  }
+
+  private handleVisibilityChange = () => {
+    if (!this.running) return;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    if (this.contactsTimer) clearTimeout(this.contactsTimer);
+    this.pollTimer = null;
+    this.contactsTimer = null;
+
+    if (this.isDocumentHidden()) {
+      // Background polling remains alive for notifications, just at a battery-friendly cadence.
+      this.schedulePoll();
+      this.scheduleContactsRefresh();
+      return;
+    }
+
+    // A foreground restore should not wait for whichever background deadline happened to be armed.
+    void this.refreshContacts();
+    void this.poll();
+  };
+
   private publish(patch: Partial<ImSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
     this.listeners.forEach(listener => listener());
   }
 
   private patchView(key: string, patch: Partial<ConversationViewState>) {
-    this.publish({ conversations: {
+    const conversations = {
       ...this.snapshot.conversations,
       [key]: { ...(this.snapshot.conversations[key] || EMPTY_VIEW), ...patch },
-    } });
+    };
+    this.conversationAccess.set(key, ++this.accessSequence);
+    const keys = Object.keys(conversations);
+    if (keys.length > MAX_CACHED_CONVERSATIONS) {
+      keys
+        .filter(candidate => candidate !== this.snapshot.selectedKey)
+        .sort((left, right) =>
+          (this.conversationAccess.get(left) ?? 0) - (this.conversationAccess.get(right) ?? 0)
+        )
+        .slice(0, keys.length - MAX_CACHED_CONVERSATIONS)
+        .forEach(candidate => {
+          delete conversations[candidate];
+          this.conversationAccess.delete(candidate);
+        });
+    }
+    this.publish({ conversations });
   }
 
   private updateContact(key: string, update: (contact: WeiboContact) => WeiboContact) {
@@ -125,7 +177,14 @@ export class ImController {
     };
   }
 
-  start = () => { this.running = true; void this.refreshContacts(); };
+  start = () => {
+    if (this.running) return;
+    this.running = true;
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    }
+    void this.refreshContacts();
+  };
 
   stop = () => {
     this.running = false;
@@ -133,6 +192,9 @@ export class ImController {
     this.contactsRequest?.abort();
     if (this.contactsTimer) clearTimeout(this.contactsTimer);
     this.contactsTimer = null;
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    }
   };
 
   private resetAccount(message: string, code: string | null = null) {
@@ -141,6 +203,8 @@ export class ImController {
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
     this.notified.clear();
+    this.conversationAccess.clear();
+    this.accessSequence = 0;
     this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
       contactsLoading: false, contactsError: message, contactsErrorCode: code, upstream: null });
   }
@@ -202,14 +266,25 @@ export class ImController {
       this.publish({ contactsLoading: false, contactsError: message, contactsErrorCode: code });
     } finally {
       if (this.running && this.contactsRequest === request) {
-        this.contactsTimer = setTimeout(() => { void this.refreshContacts(); }, 12000);
+        this.scheduleContactsRefresh();
       }
     }
   };
 
+  private scheduleContactsRefresh() {
+    if (this.contactsTimer) clearTimeout(this.contactsTimer);
+    if (this.running) {
+      this.contactsTimer = setTimeout(
+        () => { void this.refreshContacts(); },
+        this.isDocumentHidden() ? HIDDEN_CONTACTS_MS : FOREGROUND_CONTACTS_MS
+      );
+    }
+  }
+
   selectConversation = (key: string) => {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
     this.cancelSelection();
+    this.conversationAccess.set(key, ++this.accessSequence);
     this.publish({ selectedKey: key });
     void this.loadConversation();
   };
@@ -315,7 +390,12 @@ export class ImController {
 
   private schedulePoll() {
     if (this.pollTimer) clearTimeout(this.pollTimer);
-    if (this.running) this.pollTimer = setTimeout(() => { void this.poll(); }, 4000);
+    if (this.running) {
+      this.pollTimer = setTimeout(
+        () => { void this.poll(); },
+        this.isDocumentHidden() ? HIDDEN_POLL_MS : FOREGROUND_POLL_MS
+      );
+    }
   }
 
   private async poll() {
@@ -331,8 +411,18 @@ export class ImController {
       const knownIds = new Set(before.map(getMessageId));
       const incoming = mergeMessages([], result.newMessages);
       const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
-      this.publish({ upstream: result.upstream });
-      this.patchView(key, { messages: mergeMessages(before, incoming), error: null });
+      const messages = mergeMessages(before, incoming);
+      const activeView = this.snapshot.conversations[key];
+      const upstreamChanged = !sameUpstreamState(this.snapshot.upstream, result.upstream);
+      if (messages !== before || activeView.error !== null || upstreamChanged) {
+        this.publish({
+          upstream: upstreamChanged ? result.upstream : this.snapshot.upstream,
+          conversations: {
+            ...this.snapshot.conversations,
+            [key]: { ...activeView, messages, error: null },
+          },
+        });
+      }
       const received = fresh.filter(message => !message.isSelf);
       if (received.length) {
         const mentioned = received.some(message => isMessageMention(message));

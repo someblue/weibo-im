@@ -1,6 +1,8 @@
 import { getContactConversationKey } from "@/domain/im/conversation";
 import {
   getMessageId,
+  getMessageSenderId,
+  getMessageSenderName,
   getMessageTimestamp,
   isMessageRecalled,
   resolveImageUrl,
@@ -43,8 +45,8 @@ export function projectMessage(message: WeiboMessage): CliMessage {
     id: getMessageId(message),
     time: timestamp,
     timeIso: toIsoTimestamp(timestamp),
-    sender: resolveSenderName(message),
-    senderId: resolveSenderId(message),
+    sender: getMessageSenderName(message),
+    senderId: getMessageSenderId(message),
     isSelf: Boolean(message.isSelf),
     text: message.text ?? message.content ?? "",
     recalled: isMessageRecalled(message),
@@ -66,28 +68,4 @@ export function projectContact(contact: WeiboContact): CliContact {
     pinned: Boolean(contact.is_top),
     lastMessage: lastMessage !== null && lastMessage.id.length > 0 ? lastMessage : null,
   };
-}
-
-function resolveSenderName(message: WeiboMessage): string {
-  return (
-    message.sender_screen_name ||
-    message.from_user?.name ||
-    message.from_user?.screen_name ||
-    message.sender?.name ||
-    message.sender?.screen_name ||
-    ""
-  );
-}
-
-function resolveSenderId(message: WeiboMessage): string | null {
-  if (message.sender_id !== undefined && message.sender_id !== null) {
-    return String(message.sender_id);
-  }
-  if (message.from_uid !== undefined && message.from_uid !== null) {
-    return String(message.from_uid);
-  }
-  if (message.from_user?.id !== undefined && message.from_user?.id !== null) {
-    return String(message.from_user.id);
-  }
-  return null;
 }

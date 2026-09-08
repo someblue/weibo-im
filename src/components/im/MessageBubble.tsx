@@ -3,6 +3,7 @@
 import React, { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { buildMessageBody } from "@/domain/im/message-body";
+import { getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
@@ -101,11 +102,7 @@ export function MessageBubble({
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const isRecalled = presentation.kind === "recalled";
   const timeLabel = formatSmartTime(message.time || message.created_at);
-  const senderName =
-    message.sender_screen_name ||
-    message.from_user?.screen_name ||
-    message.from_user?.name ||
-    "群成员";
+  const senderName = getMessageSenderName(message) || "群成员";
 
   return (
     <div
@@ -129,9 +126,7 @@ export function MessageBubble({
           src={
             isSelf
               ? currentUser?.avatar || DEFAULT_SELF_AVATAR
-              : message.from_user?.avatar_large ||
-                message.from_user?.profile_image_url ||
-                message.sender?.avatar_large
+              : getMessageSenderAvatar(message)
           }
           name={isSelf ? currentUser?.name || "我" : senderName}
           size="sm"

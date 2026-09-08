@@ -1,6 +1,13 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -25,8 +32,18 @@ import {
 } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
-import { getMessageId, isMessageMention } from "@/domain/im/message";
-import { searchLoadedMessages, type SearchMatch } from "@/domain/im/search";
+import {
+  getBoundedMessageWindow,
+  getMessageId,
+  getMessageSenderId,
+  isMessageMention,
+  MESSAGE_RENDER_WINDOW_SIZE,
+} from "@/domain/im/message";
+import {
+  SEARCH_RESULT_LIMIT,
+  searchLoadedMessages,
+  type SearchMatch,
+} from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
@@ -51,6 +68,13 @@ import { messageDomId, resolveMessageKind } from "./message-presentation";
 
 /** How long a jumped-to row stays tinted before the bubble's own transition fades it back. */
 const JUMP_FLASH_MS = 1600;
+const SEARCH_DEBOUNCE_MS = 50;
+
+interface PendingScrollTarget {
+  id: string;
+  block: ScrollLogicalPosition;
+  behavior?: ScrollBehavior;
+}
 
 interface MessagePaneProps {
   contact: WeiboContact | null;
@@ -106,16 +130,28 @@ export function MessagePane({
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
+  const [renderWindowState, setRenderWindowState] = useState<{
+    conversationKey: string | null;
+    endMessageId: string | null;
+  }>({ conversationKey: null, endMessageId: null });
 
   const paneRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const streamContainerRef = useRef<HTMLDivElement>(null);
   const unreadDividerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const previousScrollHeightRef = useRef<number>(0);
   const flashTimerRef = useRef<number | null>(null);
+  const pendingScrollTargetRef = useRef<PendingScrollTarget | null>(null);
+  const pinnedToBottomRef = useRef(true);
+  const positionedConversationRef = useRef<string | null>(null);
+  const historyAdjustmentRef = useRef<{
+    anchorId: string;
+    top: number;
+    previousLength: number;
+  } | null>(null);
 
   const currentUnreadCount = contact?.unread_count || 0;
   const hasUnreadAtOpen = initialUnreadCount > 0;
@@ -127,38 +163,139 @@ export function MessagePane({
     dismissedJumpKey !== conversationKey &&
     messages.length > 0;
 
-  const matches = useMemo(
-    () => (searchOpen ? searchLoadedMessages(messages, searchQuery) : []),
-    [searchOpen, messages, searchQuery]
+  const isSearchPending = searchOpen && searchQuery.trim() !== executedSearchQuery.trim();
+  const candidateMatches = useMemo(
+    () => (searchOpen
+      ? searchLoadedMessages(messages, executedSearchQuery, SEARCH_RESULT_LIMIT + 1)
+      : []),
+    [executedSearchQuery, messages, searchOpen]
   );
+  const searchResultsLimited = candidateMatches.length > SEARCH_RESULT_LIMIT;
+  const matches = isSearchPending ? [] : candidateMatches.slice(0, SEARCH_RESULT_LIMIT);
   // The window can shrink under the cursor (a shorter query, a conversation reload), so the index
   // is clamped on read rather than trusted to have been corrected by whoever last changed it.
   const safeMatchIndex = matches.length === 0 ? 0 : Math.min(activeMatchIndex, matches.length - 1);
-  const highlightQuery = searchOpen ? searchQuery : undefined;
+  const highlightQuery = searchOpen && !isSearchPending ? executedSearchQuery : undefined;
+  const renderEndMessageId = renderWindowState.conversationKey === conversationKey
+    ? renderWindowState.endMessageId
+    : null;
+  const renderedWindow = useMemo(
+    () => getBoundedMessageWindow(messages, renderEndMessageId),
+    [messages, renderEndMessageId]
+  );
 
-  useEffect(() => {
-    if (hasUnreadAtOpen && unreadDividerRef.current) {
-      unreadDividerRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-    } else {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const setWindowEnd = useCallback((endIndex: number) => {
+    if (!conversationKey || messages.length === 0) return;
+    const clampedEnd = Math.max(0, Math.min(messages.length - 1, endIndex));
+    const endMessageId = getMessageId(messages[clampedEnd]);
+    setRenderWindowState(previous =>
+      previous.conversationKey === conversationKey && previous.endMessageId === endMessageId
+        ? previous
+        : { conversationKey, endMessageId }
+    );
+  }, [conversationKey, messages]);
+
+  const focusMessageIndex = useCallback((index: number, target: PendingScrollTarget) => {
+    const existingTarget = document.getElementById(target.id);
+    if (existingTarget) {
+      existingTarget.scrollIntoView({ block: target.block, behavior: target.behavior });
+      pinnedToBottomRef.current = false;
+      return;
     }
-  }, [conversationKey, hasUnreadAtOpen, loading]);
+    const centeredEnd = Math.min(
+      messages.length - 1,
+      Math.max(0, index) + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2)
+    );
+    pendingScrollTargetRef.current = target;
+    pinnedToBottomRef.current = false;
+    setWindowEnd(centeredEnd);
+  }, [messages.length, setWindowEnd]);
 
   useEffect(() => {
-    if (loadingHistory && streamContainerRef.current) {
-      previousScrollHeightRef.current = streamContainerRef.current.scrollHeight;
+    if (!searchOpen || searchQuery.trim().length === 0) return;
+    const timer = window.setTimeout(() => {
+      setExecutedSearchQuery(searchQuery);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchOpen, searchQuery]);
+
+  useEffect(() => {
+    if (!conversationKey || loading || messages.length === 0 ||
+        positionedConversationRef.current === conversationKey) {
+      return;
     }
-  }, [loadingHistory]);
-
-  useEffect(() => {
-    if (!loadingHistory && previousScrollHeightRef.current > 0 && streamContainerRef.current) {
-      const heightDifference = streamContainerRef.current.scrollHeight - previousScrollHeightRef.current;
-      if (heightDifference > 0) {
-        streamContainerRef.current.scrollTop += heightDifference;
+    positionedConversationRef.current = conversationKey;
+    const frame = window.requestAnimationFrame(() => {
+      if (hasUnreadAtOpen && unreadBoundaryIndex >= 0) {
+        focusMessageIndex(unreadBoundaryIndex, {
+          id: "unread-divider",
+          block: "center",
+          behavior: "smooth",
+        });
+      } else {
+        pinnedToBottomRef.current = true;
+        pendingScrollTargetRef.current = { id: "messages-end", block: "end", behavior: "smooth" };
+        setWindowEnd(messages.length - 1);
       }
-      previousScrollHeightRef.current = 0;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    conversationKey,
+    focusMessageIndex,
+    hasUnreadAtOpen,
+    loading,
+    messages.length,
+    setWindowEnd,
+    unreadBoundaryIndex,
+  ]);
+
+  useEffect(() => {
+    if (positionedConversationRef.current !== conversationKey) {
+      pinnedToBottomRef.current = true;
+      historyAdjustmentRef.current = null;
     }
-  }, [messages.length, loadingHistory]);
+  }, [conversationKey]);
+
+  // A poll append follows the reader only while the reader is already at the newest edge. Search
+  // jumps and chunk navigation deliberately clear this flag, so a new arrival cannot yank the pane.
+  useLayoutEffect(() => {
+    if (pinnedToBottomRef.current && messages.length > 0) {
+      setWindowEnd(messages.length - 1);
+    }
+  }, [messages, setWindowEnd]);
+
+  // The window end is stored by message id, so a prepend keeps the same rows mounted once the
+  // window is full. Before it is full, the new rows enter above the old anchor; compensate using
+  // the anchor's measured position, which also works for mixed-height rows.
+  useLayoutEffect(() => {
+    const adjustment = historyAdjustmentRef.current;
+    if (!adjustment || messages.length <= adjustment.previousLength) return;
+    const container = streamContainerRef.current;
+    const anchor = document.getElementById(messageDomId(adjustment.anchorId));
+    if (container && anchor) {
+      const nextTop = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTop += nextTop - adjustment.top;
+    }
+    historyAdjustmentRef.current = null;
+  }, [messages]);
+
+  useEffect(() => {
+    const adjustment = historyAdjustmentRef.current;
+    if (!loadingHistory && adjustment && messages.length <= adjustment.previousLength) {
+      historyAdjustmentRef.current = null;
+    }
+  }, [loadingHistory, messages.length]);
+
+  useLayoutEffect(() => {
+    const target = pendingScrollTargetRef.current;
+    if (!target) return;
+    const element = document.getElementById(target.id);
+    if (!element) return;
+    element.scrollIntoView({ block: target.block, behavior: target.behavior });
+    pendingScrollTargetRef.current = null;
+  }, [conversationKey, renderedWindow.end, renderedWindow.start]);
 
   useEffect(() => {
     return () => {
@@ -217,7 +354,8 @@ export function MessagePane({
     }
     const { scrollTop, scrollHeight, clientHeight } = streamContainerRef.current;
     const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
-    setShowScrollBottom(distanceFromBottom > 240);
+    setShowScrollBottom(renderedWindow.end < messages.length || distanceFromBottom > 240);
+    pinnedToBottomRef.current = renderedWindow.end === messages.length && distanceFromBottom < 100;
 
     if (distanceFromBottom < 100 && conversationKey) {
       setDismissedJumpKey(conversationKey);
@@ -225,26 +363,38 @@ export function MessagePane({
   };
 
   const handleJumpToUnread = () => {
-    if (unreadDividerRef.current) {
-      unreadDividerRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-      if (conversationKey) {
-        setDismissedJumpKey(conversationKey);
-      }
+    if (unreadBoundaryIndex < 0) return;
+    focusMessageIndex(unreadBoundaryIndex, {
+      id: "unread-divider",
+      block: "center",
+      behavior: "smooth",
+    });
+    if (conversationKey) {
+      setDismissedJumpKey(conversationKey);
     }
   };
 
   const handleScrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (messages.length === 0) return;
+    pinnedToBottomRef.current = true;
+    if (renderedWindow.end === messages.length) {
+      messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+      return;
+    }
+    pendingScrollTargetRef.current = { id: "messages-end", block: "end", behavior: "smooth" };
+    setWindowEnd(messages.length - 1);
   };
 
   const handleCloseSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery("");
+    setExecutedSearchQuery("");
     setActiveMatchIndex(0);
   }, []);
 
   const handleQueryChange = useCallback((value: string) => {
     setSearchQuery(value);
+    if (value.trim().length === 0) setExecutedSearchQuery("");
     setActiveMatchIndex(0);
   }, []);
 
@@ -252,9 +402,10 @@ export function MessagePane({
     if (!match.messageId) {
       return;
     }
-    // `getElementById` rather than a selector: message ids come from upstream and are not
-    // guaranteed to be valid CSS identifiers.
-    document.getElementById(messageDomId(match.messageId))?.scrollIntoView({ block: "center" });
+    focusMessageIndex(match.index, {
+      id: messageDomId(match.messageId),
+      block: "center",
+    });
     setFlashedMessageId(match.messageId);
     if (flashTimerRef.current !== null) {
       window.clearTimeout(flashTimerRef.current);
@@ -263,7 +414,51 @@ export function MessagePane({
       setFlashedMessageId(null);
       flashTimerRef.current = null;
     }, JUMP_FLASH_MS);
-  }, []);
+  }, [focusMessageIndex]);
+
+  const handleLoadHistory = useCallback(() => {
+    const container = streamContainerRef.current;
+    const firstRendered = renderedWindow.messages[0];
+    const anchorId = firstRendered ? getMessageId(firstRendered) : "";
+    const anchor = anchorId ? document.getElementById(messageDomId(anchorId)) : null;
+    if (container && anchorId && anchor) {
+      historyAdjustmentRef.current = {
+        anchorId,
+        top: anchor.getBoundingClientRect().top - container.getBoundingClientRect().top,
+        previousLength: messages.length,
+      };
+    }
+    pinnedToBottomRef.current = false;
+    onLoadHistory();
+  }, [messages.length, onLoadHistory, renderedWindow.messages]);
+
+  const handleShowOlderWindow = useCallback(() => {
+    if (renderedWindow.start <= 0) return;
+    const nextEndIndex = renderedWindow.start - 1;
+    pendingScrollTargetRef.current = {
+      id: messageDomId(getMessageId(messages[nextEndIndex])),
+      block: "end",
+      behavior: "smooth",
+    };
+    pinnedToBottomRef.current = false;
+    setWindowEnd(nextEndIndex);
+  }, [messages, renderedWindow.start, setWindowEnd]);
+
+  const handleShowNewerWindow = useCallback(() => {
+    if (renderedWindow.end >= messages.length) return;
+    const firstNewIndex = renderedWindow.end;
+    const nextEndIndex = Math.min(
+      messages.length - 1,
+      renderedWindow.end + MESSAGE_RENDER_WINDOW_SIZE - 1
+    );
+    pendingScrollTargetRef.current = {
+      id: messageDomId(getMessageId(messages[firstNewIndex])),
+      block: "start",
+      behavior: "smooth",
+    };
+    pinnedToBottomRef.current = nextEndIndex === messages.length - 1;
+    setWindowEnd(nextEndIndex);
+  }, [messages, renderedWindow.end, setWindowEnd]);
 
   if (!contact || !conversationKey) {
     return (
@@ -404,6 +599,8 @@ export function MessagePane({
           query={searchQuery}
           matches={matches}
           activeIndex={safeMatchIndex}
+          searching={isSearchPending}
+          resultsLimited={searchResultsLimited}
           hasMoreHistory={hasMoreHistory}
           searchExtending={searchExtending}
           searchExtendError={searchExtendError}
@@ -526,14 +723,14 @@ export function MessagePane({
           // this ref and the element that actually scrolls.
           className="flex-1 overflow-y-auto p-4 select-text sm:p-6"
         >
-          <div className="flex justify-center pb-4">
+          <div className="flex flex-wrap items-center justify-center gap-2 pb-4">
             {hasMoreHistory ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 data-testid="load-history"
-                onClick={onLoadHistory}
+                onClick={handleLoadHistory}
                 disabled={loadingHistory}
                 className="rounded-full text-sm"
               >
@@ -557,23 +754,39 @@ export function MessagePane({
                 已到达最早历史消息起点
               </span>
             )}
+            {renderedWindow.start > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="show-older-window"
+                onClick={handleShowOlderWindow}
+                className="rounded-full text-sm"
+              >
+                <ChevronUp className="h-3 w-3" />
+                <span>显示更早的已加载消息</span>
+              </Button>
+            )}
+            <span
+              data-testid="message-window-summary"
+              className="font-mono text-2xs text-muted-foreground"
+            >
+              当前显示 {renderedWindow.start + (renderedWindow.messages.length > 0 ? 1 : 0)}–{renderedWindow.end}
+              {" / "}{messages.length} 条
+            </span>
           </div>
 
-          {messages.map((messageItem, messageIndex) => {
+          {renderedWindow.messages.map((messageItem, renderedIndex) => {
+            const messageIndex = renderedWindow.start + renderedIndex;
             const messageIdentifier = getMessageId(messageItem) || String(messageIndex);
             const kind = resolveMessageKind(messageItem);
-            const previousMessage = messageIndex > 0 ? messages[messageIndex - 1] : null;
+            const previousMessage = renderedIndex > 0 ? messages[messageIndex - 1] : null;
 
             const isSelf = Boolean(messageItem.isSelf);
-            const currentSenderId =
-              messageItem.sender_id ||
-              messageItem.from_uid ||
-              messageItem.from_user?.id ||
+            const currentSenderId = getMessageSenderId(messageItem) ||
               (isSelf ? "self" : "other");
             const previousSenderId = previousMessage
-              ? previousMessage.sender_id ||
-                previousMessage.from_uid ||
-                previousMessage.from_user?.id ||
+              ? getMessageSenderId(previousMessage) ||
                 (previousMessage.isSelf ? "self" : "other")
               : null;
             const isSameSender =
@@ -637,7 +850,22 @@ export function MessagePane({
               </React.Fragment>
             );
           })}
-          <div ref={messagesEndRef} />
+          {renderedWindow.end < messages.length && (
+            <div className="flex justify-center pt-4">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="show-newer-window"
+                onClick={handleShowNewerWindow}
+                className="rounded-full text-sm"
+              >
+                <ChevronDown className="h-3 w-3" />
+                <span>显示更新的已加载消息</span>
+              </Button>
+            </div>
+          )}
+          <div id="messages-end" ref={messagesEndRef} />
         </div>
       )}
 

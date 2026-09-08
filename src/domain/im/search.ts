@@ -22,6 +22,14 @@ export interface SearchMatch {
   ranges: HighlightRange[];
 }
 
+/** The result panel never mounts more rows than this, even for a one-character query. */
+export const SEARCH_RESULT_LIMIT = 100;
+
+// Merged messages are immutable. `mergeMessages` now preserves an unchanged record's identity, so
+// this cache turns repeated queries over a long loaded window into case folding/indexOf work only;
+// segment construction and plain-text joining are paid once per message revision.
+const searchableTextCache = new WeakMap<WeiboMessage, string>();
+
 /**
  * Lowercase without changing string length. A few code points (U+0130 for one) expand when
  * lowercased, which would shift every offset after them; those are left as-is so the returned
@@ -37,7 +45,13 @@ function foldCase(value: string): string {
 }
 
 function getPlainText(message: WeiboMessage): string {
-  return messageBodyPlainText(buildMessageBody(message));
+  const cached = searchableTextCache.get(message);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const text = messageBodyPlainText(buildMessageBody(message));
+  searchableTextCache.set(message, text);
+  return text;
 }
 
 /**
@@ -63,9 +77,13 @@ export function highlightRanges(text: string, query: string): HighlightRange[] {
  * Matches over the loaded window, newest first — `messages` is expected in merge order
  * (oldest first), the order the controller keeps for a conversation.
  */
-export function searchLoadedMessages(messages: WeiboMessage[], query: string): SearchMatch[] {
+export function searchLoadedMessages(
+  messages: WeiboMessage[],
+  query: string,
+  limit = Number.POSITIVE_INFINITY
+): SearchMatch[] {
   const needle = query.trim();
-  if (needle.length === 0) {
+  if (needle.length === 0 || limit <= 0) {
     return [];
   }
   const matches: SearchMatch[] = [];
@@ -73,6 +91,9 @@ export function searchLoadedMessages(messages: WeiboMessage[], query: string): S
     const ranges = highlightRanges(getPlainText(messages[index]), needle);
     if (ranges.length > 0) {
       matches.push({ messageId: getMessageId(messages[index]), index, ranges });
+      if (matches.length >= limit) {
+        break;
+      }
     }
   }
   return matches;

@@ -24,6 +24,33 @@ export function getMessageTimestamp(message: WeiboMessage): number {
   return 0;
 }
 
+/** Upstream aliases are interpreted once here; presentation and CLI layers consume one contract. */
+export function getMessageSenderId(message: WeiboMessage): string | null {
+  const value = message.sender_id ?? message.from_uid ?? message.from_user?.id ?? message.sender?.id;
+  return value === undefined || value === null ? null : String(value);
+}
+
+export function getMessageSenderName(message: WeiboMessage): string {
+  return (
+    message.sender_screen_name ||
+    message.from_user?.screen_name ||
+    message.from_user?.name ||
+    message.sender?.screen_name ||
+    message.sender?.name ||
+    ""
+  );
+}
+
+export function getMessageSenderAvatar(message: WeiboMessage): string | undefined {
+  return (
+    message.from_user?.avatar_large ||
+    message.from_user?.profile_image_url ||
+    message.sender?.avatar_large ||
+    message.sender?.profile_image_url ||
+    undefined
+  );
+}
+
 /**
  * Kept as a named predicate for the CLI and the render layer, but it no longer owns any rule of
  * its own: recall is one branch of the single classifier (ADR-0004 §I). In particular a system
@@ -45,6 +72,38 @@ export function isMessageMention(message: WeiboMessage, selfScreenName?: string)
     }
   }
   return false;
+}
+
+/** A deliberate first step before dynamic-height virtualization: cap mounted message rows. */
+export const MESSAGE_RENDER_WINDOW_SIZE = 240;
+
+export interface BoundedMessageWindow {
+  start: number;
+  end: number;
+  messages: WeiboMessage[];
+}
+
+/**
+ * Returns an oldest-first slice ending at a stable message identity.
+ *
+ * Keeping the end as an id rather than an array index makes a window stay on the same records when
+ * an older history page is prepended. Callers can move the end id for search jumps or for an
+ * explicit "back to latest" action without changing the controller's complete loaded corpus.
+ */
+export function getBoundedMessageWindow(
+  messages: WeiboMessage[],
+  endMessageId: string | null,
+  maxSize = MESSAGE_RENDER_WINDOW_SIZE
+): BoundedMessageWindow {
+  if (messages.length === 0 || maxSize <= 0) {
+    return { start: 0, end: 0, messages: [] };
+  }
+  const requestedEnd = endMessageId
+    ? messages.findIndex(message => getMessageId(message) === endMessageId)
+    : -1;
+  const end = requestedEnd >= 0 ? requestedEnd + 1 : messages.length;
+  const start = Math.max(0, end - Math.max(1, Math.floor(maxSize)));
+  return { start, end, messages: messages.slice(start, end) };
 }
 
 /** The image-bearing fields of an upstream record; raw and normalized messages both satisfy it. */
@@ -72,7 +131,14 @@ export function mergeMessages(
   existingMessages: WeiboMessage[],
   incomingMessages: WeiboMessage[]
 ): WeiboMessage[] {
+  if (incomingMessages.length === 0) {
+    return existingMessages;
+  }
+
   const messageMap = new Map<string, WeiboMessage>();
+  let changed = false;
+  let orderChanged = false;
+  let added = false;
 
   for (const message of existingMessages) {
     const messageId = getMessageId(message);
@@ -108,19 +174,50 @@ export function mergeMessages(
           resolvedContent = previousMessage.content;
         }
 
-        messageMap.set(messageId, {
+        const resolvedKind = isNowRecalled
+          ? "recalled"
+          : message.kind ??
+            (incomingKind !== "chat" || previousMessage.kind !== undefined
+              ? incomingKind
+              : undefined);
+        const resolvedRecall = isNowRecalled
+          ? true
+          : message.isRecalled !== undefined || previousMessage.isRecalled !== undefined
+            ? false
+            : undefined;
+        const mergedMessage: WeiboMessage = {
           ...previousMessage,
           ...message,
           text: resolvedText,
           content: resolvedContent,
-          kind: isNowRecalled ? "recalled" : message.kind ?? incomingKind,
-          isRecalled: isNowRecalled,
+          kind: resolvedKind,
+          isRecalled: resolvedRecall,
           imageUrl: message.imageUrl || previousMessage.imageUrl,
-        });
+        };
+
+        if (!structurallyEqual(previousMessage, mergedMessage)) {
+          messageMap.set(messageId, mergedMessage);
+          changed = true;
+          orderChanged ||= getMessageTimestamp(previousMessage) !== getMessageTimestamp(mergedMessage);
+        }
       } else {
         messageMap.set(messageId, message);
+        changed = true;
+        added = true;
       }
     }
+  }
+
+  // The overwhelmingly common polling result is an empty page or records that are byte-for-byte
+  // equivalent to records already held. Keeping the exact array (and every message object) means
+  // React subscribers can prove that there is no body work to do. A same-id revision still swaps
+  // only that object below, including the recall transition handled above.
+  if (!changed) {
+    return existingMessages;
+  }
+
+  if (!added && !orderChanged) {
+    return existingMessages.map(message => messageMap.get(getMessageId(message)) ?? message);
   }
 
   const mergedList = Array.from(messageMap.values());
@@ -137,4 +234,37 @@ export function mergeMessages(
   });
 
   return mergedList;
+}
+
+/**
+ * Equality for normalized message records received on separate HTTP polls.
+ *
+ * JSON responses cannot preserve object identity, and the nested sender/card objects are recreated
+ * on every response. A shallow comparison would therefore report a revision every time. This
+ * comparator treats a missing property and an explicitly `undefined` property alike (object spread
+ * commonly creates the latter), while still noticing every serializable field change.
+ */
+function structurallyEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) {
+    return true;
+  }
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((value, index) => structurallyEqual(value, right[index]));
+  }
+
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)]);
+  for (const key of keys) {
+    if (!structurallyEqual(leftRecord[key], rightRecord[key])) {
+      return false;
+    }
+  }
+  return true;
 }

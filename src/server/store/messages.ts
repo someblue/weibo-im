@@ -1,5 +1,6 @@
 import { getDatabase, runInTransaction } from "./db";
 import { asBigInt, asNumber } from "./ord";
+import { searchFileDatabase } from "./search-worker";
 
 export interface StoredMessageRow {
   messageId: string;
@@ -236,4 +237,17 @@ export function searchPreservedText(
     ...toStoredRow(record),
     conversationKey: record.conversation_key ?? "",
   }));
+}
+
+/** File-backed searches run on a dedicated SQLite worker so a large scan cannot stall API/SSE. */
+export async function searchPreservedTextAsync(
+  accountId: string,
+  query: string,
+  conversationKey: string | null,
+  count: number
+): Promise<StoredMessageHit[]> {
+  return (
+    searchFileDatabase({ accountId, query, conversationKey, count }) ??
+    Promise.resolve(searchPreservedText(accountId, query, conversationKey, count))
+  );
 }

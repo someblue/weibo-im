@@ -221,7 +221,18 @@ export default function Home() {
         keeps its own fixed track on purpose: pulling it into the group would put every existing
         IM interaction behind a resizable layout for no gain here.
       */}
-      <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-w-0 flex-1"
+        onLayoutChanged={(layout, metadata) => {
+          // Storage is synchronous. Persist only a completed pointer/keyboard resize instead of
+          // blocking the main thread once for every movement event while the divider is dragged.
+          const completedWidth = layout["agent-side-panel"];
+          if (metadata.isUserInteraction && typeof completedWidth === "number") {
+            writeAgentPanelWidth(completedWidth);
+          }
+        }}
+      >
         <ResizablePanel
           id="im-main-panel"
           className="flex min-w-0"
@@ -271,9 +282,6 @@ export default function Home() {
               defaultSize={`${String(agentPanelWidth)}%`}
               minSize={`${String(AGENT_PANEL_MIN_PERCENT)}%`}
               maxSize={`${String(AGENT_PANEL_MAX_PERCENT)}%`}
-              onResize={(panelSize) => {
-                writeAgentPanelWidth(panelSize.asPercentage);
-              }}
               className="flex min-w-0"
               style={{ overflow: "hidden" }}
             >

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import type { SearchResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
-import { searchMessages } from "@/server/im/read-through";
+import { searchMessagesAsync } from "@/server/im/read-through";
 import {
   parseConversationKeyParam,
   parsePaginationCount,
@@ -12,7 +12,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export function GET(request: NextRequest) {
+export async function GET(request: NextRequest) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
@@ -29,7 +29,7 @@ export function GET(request: NextRequest) {
       ok: true,
       accountId: session.accountId,
       query,
-      hits: searchMessages(session, { query, conversationKey, count }),
+      hits: await searchMessagesAsync(session, { query, conversationKey, count }),
     };
     return jsonResponse(body);
   } catch (error: unknown) {

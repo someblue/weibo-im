@@ -4,6 +4,15 @@ mod runtime;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+fn configured_dev_url(url: Option<tauri::Url>) -> std::io::Result<tauri::Url> {
+    url.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Tauri build.devUrl is required for a debug window",
+        )
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -14,7 +23,10 @@ pub fn run() {
         ])
         .setup(|app| {
             let (url, owner) = if cfg!(debug_assertions) {
-                ("http://localhost:3000".parse()?, None)
+                // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
+                // config here is essential: a hard-coded port can silently display an unrelated
+                // local service while the intended frontend is healthy on a different port.
+                (configured_dev_url(app.config().build.dev_url.clone())?, None)
             } else {
                 let service = runtime::DesktopRuntime::start(app.handle()).map_err(|error| {
                     use std::io::Write;
@@ -50,4 +62,23 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::configured_dev_url;
+
+    #[test]
+    fn debug_window_uses_the_configured_origin() {
+        let expected: tauri::Url = "http://localhost:3108".parse().unwrap();
+        assert_eq!(configured_dev_url(Some(expected.clone())).unwrap(), expected);
+    }
+
+    #[test]
+    fn debug_window_refuses_to_guess_a_local_service() {
+        assert_eq!(
+            configured_dev_url(None).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 }

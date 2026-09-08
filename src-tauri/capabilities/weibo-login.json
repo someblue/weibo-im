@@ -1,14 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "weibo-login",
-  "description": "Lets the app's own loopback UI start and clear a Weibo login, and nothing else. The main window loads http://127.0.0.1:43183 (http://localhost:3000 in development), which Tauri treats as a remote origin and denies IPC to by default, so the two origins have to be named here. The scope is deliberately three-way narrow: only the 'main' window, only our own loopback origins, and only these two commands. The 'weibo-login' window - the one that shows Weibo's real sign-in page - is absent from every capability, so that remote page can reach no Tauri command at all (ADR-0005 section V).",
+  "description": "Lets the app's own loopback UI start and clear a Weibo login, and nothing else. The main window loads http://127.0.0.1:43183 when packaged; development uses the configured localhost origin, including the default 3000 port and the isolated astro 3108 port. Tauri treats these as remote origins and denies IPC by default, so each supported origin is named here. The scope remains narrow: only the 'main' window, only our own loopback origins, and only these two commands. The 'weibo-login' window - the one that shows Weibo's real sign-in page - is absent from every capability, so that remote page can reach no Tauri command at all (ADR-0005 section V).",
   "windows": [
     "main"
   ],
   "remote": {
     "urls": [
       "http://127.0.0.1:43183",
-      "http://localhost:3000"
+      "http://localhost:3000",
+      "http://localhost:3108"
     ]
   },
   "permissions": [

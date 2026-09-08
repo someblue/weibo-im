@@ -92,7 +92,14 @@ after(async () => {
 test("relocated bundled Node serves exact build without system Node, pnpm, port 3000, tokens, or cookies", async () => {
   const response = await fetch(`${origin}/api/desktop/health`);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { service: "weibo-im-desktop", buildId: manifest.buildId, revision: manifest.revision });
+  assert.deepEqual(await response.json(), {
+    service: "weibo-im-desktop",
+    buildId: manifest.buildId,
+    revision: manifest.revision,
+    // The corner stamp reads these; a packaged build must never report them as unknown.
+    builtAt: manifest.builtAt,
+    commitAt: manifest.commitAt,
+  });
   const page = await fetch(origin);
   assert.equal(page.status, 200);
   const html = await page.text();

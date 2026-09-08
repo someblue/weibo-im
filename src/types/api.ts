@@ -79,4 +79,8 @@ export interface HealthResponse {
   service: "weibo-im-desktop";
   buildId: string;
   revision: string;
+  /** ISO packaging time; null when the server is not running from a packaged build. */
+  builtAt?: string | null;
+  /** ISO author/commit time of `revision`; null outside a packaged build. */
+  commitAt?: string | null;
 }

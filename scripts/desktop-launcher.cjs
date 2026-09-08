@@ -20,6 +20,8 @@ process.env.WEIBO_IM_CLI_DIR = path.join(__dirname, "cli");
 process.env.WEIBO_IM_ADAPTER_ROOT = path.join(__dirname, "adapters");
 process.env.WEIBO_BUILD_ID = manifest.buildId;
 process.env.WEIBO_BUILD_REVISION = manifest.revision;
+process.env.WEIBO_BUILD_TIME = manifest.builtAt ?? "";
+process.env.WEIBO_COMMIT_TIME = manifest.commitAt ?? "";
 setInterval(() => {
   try { process.kill(parentPid, 0); } catch { process.exit(0); }
 }, 1000).unref();

@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 
+import { BuildStamp } from "./BuildStamp";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
@@ -459,6 +460,8 @@ export function ConversationList({
           })
         )}
       </div>
+
+      <BuildStamp />
     </aside>
   );
 }

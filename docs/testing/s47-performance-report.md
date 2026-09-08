@@ -1,7 +1,7 @@
 # S-47 架构与性能优化验收报告
 
-日期：2026-09-08。起点为 S-46 审查使用的 `c01da0c1`，验收版本为
-`3702582`。测试机为 macOS arm64；以下数字均来自本轮实际执行，不把静态推断写成收益。
+日期：2026-09-08。起点为 S-46 审查使用的 `c01da0c1`，性能整改验收版本为
+`3702582`，开发窗口串站修复版本为 `e59d5ef`。测试机为 macOS arm64；以下数字均来自本轮实际执行，不把静态推断写成收益。
 
 ## 已落地的边界
 
@@ -43,7 +43,7 @@ SQLite 基准在已同时运行打包 App 与 `astro` 的机器负载下执行 2
 | `pnpm exec tsc --noEmit` | 通过 |
 | `pnpm test` | 26 个文件，339/339 通过 |
 | `pnpm test:e2e` | 40 通过，1 个显式截图用例跳过 |
-| `cargo test --manifest-path src-tauri/Cargo.toml` | Rust 17/17 通过 |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | Rust 19/19 通过（含配置 URL 与缺失配置回归） |
 | `pnpm tauri:build` | release App 构建完成，8,257 个 payload 条目校验通过 |
 | `codesign --verify --deep --strict` | 本地 ad-hoc bundle seal 通过 |
 | `pnpm test:desktop` | 11/11 通过，包括 Chromium 与 WebKit 对生产资源的切会话、已读及后续轮询 |
@@ -58,5 +58,11 @@ SQLite 基准在已同时运行打包 App 与 `astro` 的机器负载下执行 2
 - 现有 `/Applications/Weibo IM.app` 保持运行，服务仍在 `127.0.0.1:43183`，健康信息为 revision `c01da0c1`；本轮未覆盖或重启它。
 - `astro` 是独立 Tauri/WebKit 窗口，服务在 `127.0.0.1:3108`，`/api/desktop/health` 返回 `buildId: astro`。端口 3000 已被另一个工作区占用，因此没有抢占该服务。
 - `astro` 由 launchd label `ai.multica.weibo-im.astro.s47` 托管；stdout/stderr 和当前 launcher PID 记录在 `.local/astro.*`。停止命令为 `launchctl remove ai.multica.weibo-im.astro.s47`。
+
+### 开发窗口串站更正
+
+第一轮验收只确认了 3108 服务健康和 Tauri 窗口存在，没有确认 WebView 的真实导航地址，这是验收缺口。`src-tauri/src/lib.rs` 当时在 debug 分支硬编码 `http://localhost:3000`，因此窗口实际显示了占用 3000 的 Chatexp，尽管 weibo-im 已在 3108 正常运行。
+
+`e59d5ef` 改为从 Tauri 合并后的 `build.devUrl` 读取主窗口地址，缺少配置时明确失败，不再猜测本地端口；同时只为受支持的 3108 开发 origin 增加登录 IPC 权限。重启后的原生窗口已使 3108 服务收到 `GET /`、`GET /api/desktop/health` 和 `GET /api/weibo/contacts`。对比探针确认：3000 响应只含 Chatexp，3108 与 43183 响应均为 weibo-im；`astro` 健康信息仍为 `buildId: astro`。随后重新执行 Tauri release 构建、8,257 项 payload 校验和 ad-hoc 签名，均通过。
 
 自动化全部使用合成会话，未读取真实微博账号内容。真实账号的长时间后台通知、认证图片和持续内存回落仍属于上线前环境验收，不影响本轮可重复回归与双实例交付。

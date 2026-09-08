@@ -15,7 +15,7 @@ import {
   runSubscription,
   setSessionConfig,
 } from "@/server/acp";
-import { retireProcess, waitForExit } from "@/server/acp/process";
+import { emitEvent, retireProcess, waitForExit } from "@/server/acp/process";
 import { resolveAccountId } from "@/server/im/account";
 import {
   getAgentSession,
@@ -469,7 +469,7 @@ describe("ACP runtime against the fake agent", () => {
     expect(end).toMatchObject({ turnId: first.turnId, stopReason: "end_turn" });
 
     const managed = getLiveProcess(session.id)!;
-    expect(managed.events.length).toBe(8);
+    expect(managed.eventLog.length).toBe(8);
     expect(managed.droppedEvents).toBeGreaterThan(0);
     const chatter = live.events.filter((event) => (updateText(event) ?? "").startsWith("chatter-"));
     expect(chatter).toHaveLength(12);
@@ -502,11 +502,37 @@ describe("ACP runtime against the fake agent", () => {
     // The marker leads the replay, and what follows is exactly the window the log still holds.
     expect(late.events.map((event) => event.type).indexOf("session_error")).toBe(1);
     const replayEnd = late.events.findIndex((event) => event.type === "replay_end");
-    expect(late.events.slice(2, replayEnd)).toEqual(managed.events);
+    expect(late.events.slice(2, replayEnd)).toEqual(managed.eventLog.toArray());
 
     const { turnId } = await promptSession(session.id, { text: "after the gap" });
     const end = await late.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
     expect(end).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("forwards an oversized unlogged event live and exposes the replay gap on reconnect", async () => {
+    harness = setupAcpHarness({ maxLogBytes: 256 });
+    const { session } = await createSession({ agentId: "claude" });
+    const managed = getLiveProcess(session.id)!;
+    const live = createMemorySink();
+    void runSubscription(session.id, live.sink);
+    await live.waitFor((event) => event.type === "replay_end");
+
+    const oversized = {
+      type: "session_error" as const,
+      sessionId: session.id,
+      code: "LARGE_LIVE_EVENT",
+      message: "x".repeat(1024),
+    };
+    emitEvent(managed, oversized);
+    await live.waitFor((event) => event === oversized);
+    expect(live.events.filter((event) => event === oversized)).toHaveLength(1);
+    expect(managed.eventLog.byteLength).toBeLessThanOrEqual(256);
+
+    const late = createMemorySink();
+    void runSubscription(session.id, late.sink);
+    await late.waitFor((event) => event.type === "replay_end");
+    expect(late.events).not.toContain(oversized);
+    expect(late.events).toContainEqual(expect.objectContaining({ code: "LOG_TRUNCATED" }));
   });
 
   it("redacts adapter stderr before it reaches the browser or the log", async () => {

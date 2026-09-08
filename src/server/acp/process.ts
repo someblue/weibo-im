@@ -33,6 +33,8 @@ export const CLOSE_TIMEOUT_MS = 5 * 1000;
 const KILL_GRACE_MS = 3 * 1000;
 /** Upper bound of the replay log; a runaway agent must not grow the server heap without limit. */
 export const DEFAULT_MAX_LOGGED_EVENTS = 20_000;
+/** Count alone is insufficient when an adapter emits large tool payloads. */
+export const DEFAULT_MAX_LOGGED_BYTES = 16 * 1024 * 1024;
 const STDERR_TAIL_LINES = 40;
 const STDERR_LINE_LIMIT = 400;
 
@@ -40,7 +42,7 @@ export type ProcessState = "starting" | "ready" | "retiring" | "exited";
 export type RetireReason = "idle" | "closed" | "failed" | "crashed";
 
 export interface ProcessListener {
-  onEvent(event: AgentSessionEvent): void;
+  onEvent(event: AgentSessionEvent, sequence: number, retained: boolean): void;
   onClose(): void;
 }
 
@@ -67,12 +69,13 @@ export interface ManagedProcess {
   acpSessionId: string | null;
   modes: acp.SessionModeState | null;
   configOptions: AcpConfigOption[];
-  /** Bounded replay log; the oldest entries are discarded once it reaches `maxLoggedEvents()`. */
-  events: AgentSessionEvent[];
+  /** Bounded replay log backed by a circular buffer, limited by both event count and bytes. */
+  eventLog: BoundedEventLog;
+  /** Snapshot compatibility for diagnostics; hot-path subscription reads use `eventLog` directly. */
+  readonly events: AgentSessionEvent[];
   /**
-   * How many events were discarded from the front of `events`. Subscribers hold a cursor into
-   * the logical stream (dropped entries included), so the cursor keeps advancing after the log
-   * starts rolling instead of stalling at `events.length`.
+   * How many events were discarded from the front of the log. Subscribers hold a cursor into the
+   * logical stream (dropped entries included), so the cursor keeps advancing after it rolls.
    */
   droppedEvents: number;
   listeners: Set<ProcessListener>;
@@ -106,6 +109,108 @@ export function maxLoggedEvents(): number {
   return Number.isFinite(configured) && configured > 0
     ? Math.floor(configured)
     : DEFAULT_MAX_LOGGED_EVENTS;
+}
+
+export function maxLoggedBytes(): number {
+  const configured = Number(process.env.WEIBO_IM_ACP_MAX_LOG_BYTES);
+  return Number.isFinite(configured) && configured > 0
+    ? Math.floor(configured)
+    : DEFAULT_MAX_LOGGED_BYTES;
+}
+
+interface StoredEvent {
+  event: AgentSessionEvent;
+  bytes: number;
+}
+
+export interface EventLogAppendResult {
+  dropped: number;
+  retained: boolean;
+}
+
+/** A fixed-capacity deque: eviction advances a head index instead of moving the whole array. */
+export class BoundedEventLog {
+  private readonly slots: Array<StoredEvent | undefined> = [];
+  private head = 0;
+  private size = 0;
+  private storedBytes = 0;
+
+  constructor(
+    readonly maxEvents: number,
+    readonly maxBytes: number
+  ) {}
+
+  get length(): number {
+    return this.size;
+  }
+
+  get byteLength(): number {
+    return this.storedBytes;
+  }
+
+  at(index: number): AgentSessionEvent | undefined {
+    if (!Number.isInteger(index) || index < 0 || index >= this.size) {
+      return undefined;
+    }
+    return this.slots[(this.head + index) % this.maxEvents]?.event;
+  }
+
+  toArray(): AgentSessionEvent[] {
+    const events: AgentSessionEvent[] = [];
+    for (let index = 0; index < this.size; index += 1) {
+      const event = this.at(index);
+      if (event) {
+        events.push(event);
+      }
+    }
+    return events;
+  }
+
+  append(event: AgentSessionEvent): EventLogAppendResult {
+    const bytes = Buffer.byteLength(JSON.stringify(event), "utf8");
+    let dropped = 0;
+
+    // An individual event can exceed the entire replay budget. Live listeners still receive it,
+    // but it is deliberately absent from future replay and all older entries are evicted so the
+    // retained logical stream remains a contiguous suffix.
+    if (bytes > this.maxBytes) {
+      dropped = this.size + 1;
+      this.clear();
+      return { dropped, retained: false };
+    }
+
+    while (this.size >= this.maxEvents || this.storedBytes + bytes > this.maxBytes) {
+      this.evictOldest();
+      dropped += 1;
+    }
+
+    const slot = (this.head + this.size) % this.maxEvents;
+    this.slots[slot] = { event, bytes };
+    this.size += 1;
+    this.storedBytes += bytes;
+    return { dropped, retained: true };
+  }
+
+  private evictOldest(): void {
+    const oldest = this.slots[this.head];
+    if (!oldest) {
+      return;
+    }
+    this.storedBytes -= oldest.bytes;
+    this.slots[this.head] = undefined;
+    this.head = (this.head + 1) % this.maxEvents;
+    this.size -= 1;
+    if (this.size === 0) {
+      this.head = 0;
+    }
+  }
+
+  private clear(): void {
+    this.slots.length = 0;
+    this.head = 0;
+    this.size = 0;
+    this.storedBytes = 0;
+  }
 }
 
 function clientInfo(): acp.Implementation {
@@ -151,6 +256,7 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>
   );
 
+  const eventLog = new BoundedEventLog(maxLoggedEvents(), maxLoggedBytes());
   const managed: ManagedProcess = {
     key: options.key,
     sessionId: options.sessionId,
@@ -163,7 +269,10 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     acpSessionId: null,
     modes: null,
     configOptions: [],
-    events: [],
+    eventLog,
+    get events() {
+      return eventLog.toArray();
+    },
     droppedEvents: 0,
     listeners: new Set(),
     turn: null,
@@ -237,16 +346,12 @@ function describeExit(managed: ManagedProcess): string {
 // --- Event log ---------------------------------------------------------------------------
 
 export function emitEvent(managed: ManagedProcess, event: AgentSessionEvent): void {
-  managed.events.push(event);
-  const limit = maxLoggedEvents();
-  if (managed.events.length > limit) {
-    const surplus = managed.events.length - limit;
-    managed.events.splice(0, surplus);
-    managed.droppedEvents += surplus;
-  }
+  const sequence = managed.droppedEvents + managed.eventLog.length;
+  const appended = managed.eventLog.append(event);
+  managed.droppedEvents += appended.dropped;
   for (const listener of managed.listeners) {
     try {
-      listener.onEvent(event);
+      listener.onEvent(event, sequence, appended.retained);
     } catch {
       managed.listeners.delete(listener);
     }

@@ -9,6 +9,7 @@ import {
 import { InvalidParamsError } from "@/server/weibo/errors";
 import type {
   AcpConfigOption,
+  AgentSessionEvent,
   AgentSessionRecord,
   AgentSessionResponse,
   CreateAgentSessionRequest,
@@ -370,33 +371,54 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
     return;
   }
 
-  // Index into the process's logical event stream, dropped entries included: `managed.events`
-  // is a bounded window over it, so a plain array index would stop advancing once the log rolls.
+  // Index into the process's logical event stream, dropped entries included: `eventLog` is a
+  // bounded circular window over it, so a plain array index would stall once the log rolls.
   let cursor = 0;
-  const flush = () => {
-    if (cursor < managed.droppedEvents && !sink.closed) {
-      const missed = managed.droppedEvents - cursor;
-      cursor = managed.droppedEvents;
-      sink.send({
-        type: "session_error",
-        sessionId: id,
-        code: "LOG_TRUNCATED",
-        message: `The event log outgrew its buffer; ${missed} earlier events are missing from this transcript`,
-      });
+  const reportTruncation = (end: number) => {
+    if (cursor >= end || sink.closed) {
+      return;
     }
-    while (cursor - managed.droppedEvents < managed.events.length && !sink.closed) {
-      sink.send(managed.events[cursor - managed.droppedEvents]);
+    const missed = end - cursor;
+    cursor = end;
+    sink.send({
+      type: "session_error",
+      sessionId: id,
+      code: "LOG_TRUNCATED",
+      message: `The event log outgrew its buffer; ${missed} earlier events are missing from this transcript`,
+    });
+  };
+  const flush = () => {
+    reportTruncation(managed.droppedEvents);
+    while (cursor - managed.droppedEvents < managed.eventLog.length && !sink.closed) {
+      const event = managed.eventLog.at(cursor - managed.droppedEvents);
+      if (!event) {
+        break;
+      }
+      sink.send(event);
       cursor += 1;
     }
   };
   const listener = {
-    onEvent: () => {
+    onEvent: (event: AgentSessionEvent, sequence: number, retained: boolean) => {
       // A subscriber that disconnected is dropped on the next event; the sink is already closed.
       if (sink.closed) {
         managed.listeners.delete(listener);
         return;
       }
-      flush();
+      if (retained) {
+        flush();
+      } else {
+        // An event larger than the whole replay byte budget cannot be retained. A live subscriber
+        // still receives it exactly once; only a later reconnect sees LOG_TRUNCATED for this gap.
+        reportTruncation(sequence);
+        if (!sink.closed && cursor === sequence) {
+          sink.send(event);
+          cursor += 1;
+        }
+      }
+      if (sink.closed) {
+        managed.listeners.delete(listener);
+      }
     },
     onClose: () => sink.close(),
   };

@@ -12,10 +12,19 @@ export const SSE_HEADERS = {
 } as const;
 
 export const DEFAULT_PING_MS = 15 * 1000;
+export const DEFAULT_MAX_SSE_QUEUED_BYTES = 1024 * 1024;
+export const SSE_BACKPRESSURE_CODE = "SSE_BACKPRESSURE";
 
 export function pingIntervalMs(): number {
   const configured = Number(process.env.WEIBO_IM_ACP_PING_MS);
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_PING_MS;
+}
+
+export function maxSseQueuedBytes(): number {
+  const configured = Number(process.env.WEIBO_IM_ACP_MAX_SSE_QUEUE_BYTES);
+  return Number.isFinite(configured) && configured >= 1024
+    ? Math.floor(configured)
+    : DEFAULT_MAX_SSE_QUEUED_BYTES;
 }
 
 export function encodeSseEvent(event: AgentSessionEvent): string {
@@ -45,13 +54,34 @@ export function createEventStream(
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
+      const backpressureEvent: AgentSessionEvent = {
+        type: "session_error",
+        sessionId,
+        code: SSE_BACKPRESSURE_CODE,
+        message:
+          "This subscriber fell behind and was disconnected; reconnect to replay the retained event window",
+      };
+      const backpressureFrame = encoder.encode(encodeSseEvent(backpressureEvent));
+
       const sink: EventSink = {
         send(event) {
           if (closed) {
             return;
           }
           try {
-            controller.enqueue(encoder.encode(encodeSseEvent(event)));
+            const frame = encoder.encode(encodeSseEvent(event));
+            const available = controller.desiredSize ?? 0;
+            // Keep enough room for an explicit terminal marker. A clean EOF after the marker
+            // makes EventSource surface the disconnect, while the marker tells the controller
+            // that recovery is a fresh replay rather than a silent loss of token events.
+            if (frame.byteLength > available - backpressureFrame.byteLength) {
+              if (backpressureFrame.byteLength <= available) {
+                controller.enqueue(backpressureFrame);
+              }
+              sink.close();
+              return;
+            }
+            controller.enqueue(frame);
           } catch {
             sink.close();
           }
@@ -101,5 +131,8 @@ export function createEventStream(
       closed = true;
       cleanup?.();
     },
+  }, {
+    highWaterMark: maxSseQueuedBytes(),
+    size: (chunk) => chunk.byteLength,
   });
 }

@@ -27,6 +27,7 @@ const MANAGED_ENV = [
   "WEIBO_IM_ACP_IDLE_MS",
   "WEIBO_IM_ACP_PING_MS",
   "WEIBO_IM_ACP_MAX_EVENTS",
+  "WEIBO_IM_ACP_MAX_LOG_BYTES",
   "WEIBO_IM_AGENTS_TEMPLATE",
   "WEIBO_COOKIE",
   "WEIBO_SESSION_FILE",
@@ -52,6 +53,8 @@ export interface HarnessOptions {
   pingMs?: number;
   /** Replay log ceiling; small values make the truncation path reachable in a test. */
   maxEvents?: number;
+  /** Replay log byte ceiling; independent of the event-count ceiling. */
+  maxLogBytes?: number;
   agentsTemplate?: string;
 }
 
@@ -132,6 +135,11 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
     process.env.WEIBO_IM_ACP_MAX_EVENTS = String(options.maxEvents);
   } else {
     delete process.env.WEIBO_IM_ACP_MAX_EVENTS;
+  }
+  if (options.maxLogBytes !== undefined) {
+    process.env.WEIBO_IM_ACP_MAX_LOG_BYTES = String(options.maxLogBytes);
+  } else {
+    delete process.env.WEIBO_IM_ACP_MAX_LOG_BYTES;
   }
   if (options.agentsTemplate !== undefined) {
     process.env.WEIBO_IM_AGENTS_TEMPLATE = options.agentsTemplate;

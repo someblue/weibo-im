@@ -7,5 +7,8 @@ export function GET() {
     service: "weibo-im-desktop",
     buildId: process.env.WEIBO_BUILD_ID ?? "development",
     revision: process.env.WEIBO_BUILD_REVISION ?? "development",
+    // Absent outside a packaged build; the UI renders that as 开发模式 rather than inventing a date.
+    builtAt: process.env.WEIBO_BUILD_TIME || null,
+    commitAt: process.env.WEIBO_COMMIT_TIME || null,
   }, { headers: { "Cache-Control": "no-store" } });
 }

@@ -42,6 +42,10 @@ const manifest = {
   revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   dirty: execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim().length > 0,
   buildId: readFileSync(".next/BUILD_ID", "utf8").trim(),
+  // Surfaced in the app's corner so a running window can be told apart from an older copy at a
+  // glance — the failure mode that cost a whole review round was two builds looking identical.
+  builtAt: new Date().toISOString(),
+  commitAt: execFileSync("git", ["show", "-s", "--format=%cI", "HEAD"], { encoding: "utf8" }).trim(),
   node: process.version,
   nodeEngines: packageJson.engines.node,
   platform: `${process.platform}-${process.arch}`,

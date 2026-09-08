@@ -830,6 +830,59 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("BUILD-01: the corner names the build this window is actually talking to", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page);
+    // A packaged build: the stamp must show the short revision and the packaging time, because
+    // telling two identical-looking builds apart is the entire point of it existing.
+    await page.route("**/api/desktop/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          service: "weibo-im-desktop",
+          buildId: "test-build-id",
+          revision: "99fbe9d9ce940e6fa42956aab21d46a9e2b753be",
+          builtAt: "2026-09-08T00:12:00.000Z",
+          commitAt: "2026-09-07T23:59:00.000Z",
+        }),
+      });
+    });
+
+    await page.goto("/");
+    const stamp = page.getByTestId("build-stamp");
+    await expect(stamp).toBeVisible();
+    await expect(stamp).toContainText("99fbe9d");
+    await expect(stamp).toContainText("构建");
+    // The full revision stays in the DOM so a screenshot is not the only way to report it.
+    await expect(stamp).toHaveAttribute("data-revision", "99fbe9d9ce940e6fa42956aab21d46a9e2b753be");
+
+    const screenshotPath = testInfo.outputPath("build-01-stamp.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
+  test("BUILD-02: an unpackaged server says so rather than inventing a version", async ({ page }) => {
+    await setupDeterministicMocks(page);
+    await page.route("**/api/desktop/health", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          service: "weibo-im-desktop",
+          buildId: "development",
+          revision: "development",
+          builtAt: null,
+          commitAt: null,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    const stamp = page.getByTestId("build-stamp");
+    await expect(stamp).toBeVisible();
+    await expect(stamp).toContainText("开发模式");
+  });
+
   test("SEARCH-01: a hit is counted, highlighted in the stream and jumped to on click", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page, {
       messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },

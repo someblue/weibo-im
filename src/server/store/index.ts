@@ -22,6 +22,7 @@ export {
   countMessagesInWindow,
   hasMessage,
   searchPreservedText,
+  searchPreservedTextAsync,
   selectMessageWindow,
   upsertMessages,
 } from "./messages";

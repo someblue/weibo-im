@@ -228,7 +228,7 @@ describe("Route Integration Contracts", () => {
       await settleBackfillsForTests();
 
       const upstreamCallsBeforeSearch = vi.mocked(global.fetch).mock.calls.length;
-      const responseItem = getSearch(
+      const responseItem = await getSearch(
         new NextRequest("http://localhost:3107/api/weibo/search?q=" + encodeURIComponent("关键词"))
       );
       const payload = await responseItem.json();
@@ -243,7 +243,7 @@ describe("Route Integration Contracts", () => {
     });
 
     it("rejects a search without a query", async () => {
-      const responseItem = getSearch(new NextRequest("http://localhost:3107/api/weibo/search"));
+      const responseItem = await getSearch(new NextRequest("http://localhost:3107/api/weibo/search"));
       expect(responseItem.status).toBe(400);
       const payload = await responseItem.json();
       expect(payload.ok).toBe(false);

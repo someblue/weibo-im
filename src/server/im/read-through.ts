@@ -35,6 +35,7 @@ import {
   minOrd,
   replaceContactsSnapshot,
   searchPreservedText,
+  searchPreservedTextAsync,
   selectMessageWindow,
   storeGlobals,
   tryMessageOrdFromId,
@@ -599,6 +600,25 @@ export function searchMessages(
   params: SearchMessagesParams
 ): SearchHit[] {
   const hits = searchPreservedText(
+    session.accountId,
+    params.query,
+    params.conversationKey,
+    params.count
+  );
+  return hits
+    .filter((hit) => !isNoticeRow(hit))
+    .map((hit) => ({
+      conversationKey: hit.conversationKey as ConversationKey,
+      message: toWeiboMessage(hit, session.ownUserId),
+    }));
+}
+
+/** API variant that keeps large file-backed SQLite scans off the Node event loop. */
+export async function searchMessagesAsync(
+  session: ServerSession,
+  params: SearchMessagesParams
+): Promise<SearchHit[]> {
+  const hits = await searchPreservedTextAsync(
     session.accountId,
     params.query,
     params.conversationKey,

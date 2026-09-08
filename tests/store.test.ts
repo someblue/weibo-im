@@ -22,6 +22,7 @@ import {
   resetStoreForTests,
   resolveDatabasePath,
   searchPreservedText,
+  searchPreservedTextAsync,
   selectMessageWindow,
   updateAgentSession,
   upsertMessages,
@@ -167,6 +168,22 @@ describe("file backed database", () => {
     } finally {
       reader.close();
     }
+  });
+
+  it("searches a file-backed WAL database through the asynchronous search path", async () => {
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      Array.from({ length: 1_000 }, (_, index) =>
+        record(String(10_000 + index), {
+          bodyText: index === 731 ? "异步搜索专用词" : `普通消息 ${index}`,
+        })
+      ),
+      1700000000
+    );
+
+    const hits = await searchPreservedTextAsync(ACCOUNT, "异步搜索专用词", null, 10);
+    expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
   });
 });
 

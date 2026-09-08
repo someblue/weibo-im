@@ -13,6 +13,7 @@
     "tauri:build": "tauri build --bundles app && node scripts/sign-desktop.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
     "test:desktop": "node --test tests/desktop-runtime.test.mjs",
+    "perf:search": "node scripts/benchmark-search.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "weibo-im": "node dist/cli/cli.cjs --server http://127.0.0.1:3000"
   },

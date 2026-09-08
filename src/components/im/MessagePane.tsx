@@ -102,7 +102,7 @@ interface MessagePaneProps {
   onExtendHistory?: () => void;
 }
 
-export function MessagePane({
+export const MessagePane = React.memo(function MessagePane({
   contact,
   conversationKey,
   messages,
@@ -918,4 +918,4 @@ export function MessagePane({
       />
     </main>
   );
-}
+});

@@ -1,4 +1,5 @@
 import { WeiboContact, IMFilterType } from "@/types/im";
+import { areStructurallyEqual } from "./structural-equality";
 
 export function makeConversationKey(isGroup: boolean, id: string | number): string {
   return isGroup ? ("group:" + String(id)) : ("dm:" + String(id));
@@ -18,6 +19,37 @@ export function getContactConversationKey(contact: WeiboContact): string {
 
 export function getConversationTestId(isGroup: boolean, id: string | number): string {
   return isGroup ? ("conversation-group-" + String(id)) : ("conversation-dm-" + String(id));
+}
+
+/**
+ * Reuse contacts whose serializable content did not change across a refresh.
+ *
+ * HTTP necessarily creates fresh objects. Preserving the old objects (and the whole array when
+ * order and content are unchanged) gives React subscribers a reliable no-op signal, while a real
+ * change still replaces only the affected row.
+ */
+export function reconcileContacts(
+  existingContacts: WeiboContact[],
+  incomingContacts: WeiboContact[]
+): WeiboContact[] {
+  const existingByKey = new Map(
+    existingContacts.map(contact => [getContactConversationKey(contact), contact])
+  );
+  let changed = existingContacts.length !== incomingContacts.length;
+
+  const reconciled = incomingContacts.map((incoming, index) => {
+    const existing = existingByKey.get(getContactConversationKey(incoming));
+    if (existing && areStructurallyEqual(existing, incoming)) {
+      if (existingContacts[index] !== existing) {
+        changed = true;
+      }
+      return existing;
+    }
+    changed = true;
+    return incoming;
+  });
+
+  return changed ? reconciled : existingContacts;
 }
 
 export function filterContacts(

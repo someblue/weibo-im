@@ -1,6 +1,7 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { resolveImageUrl } from "@/domain/im/message";
+import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -70,12 +71,13 @@ export function normalizeUser(rawUser?: RawWeiboUser): WeiboUser | undefined {
   if (!rawUser) {
     return undefined;
   }
+  const profileImageUrl = canonicalizePublicAvatarUrl(rawUser.profile_image_url);
   return {
     id: String(rawUser.id || ""),
     name: rawUser.name || rawUser.screen_name || "用户",
     screen_name: rawUser.screen_name || rawUser.name || "用户",
-    profile_image_url: rawUser.profile_image_url || "",
-    avatar_large: rawUser.avatar_large || rawUser.profile_image_url || "",
+    profile_image_url: profileImageUrl,
+    avatar_large: canonicalizePublicAvatarUrl(rawUser.avatar_large) || profileImageUrl,
     verified: Boolean(rawUser.verified),
     verified_type: rawUser.verified_type,
     type: rawUser.type,
@@ -201,12 +203,13 @@ export function filterAndNormalizeContacts(
 
   return validContacts.map((contact) => {
     const targetUser = contact.user!;
+    const profileImageUrl = canonicalizePublicAvatarUrl(targetUser.profile_image_url);
     const normalizedUser: WeiboUser = {
       id: String(targetUser.id),
       name: targetUser.name || targetUser.screen_name || "未知联系人",
       screen_name: targetUser.screen_name || targetUser.name || "未知联系人",
-      profile_image_url: targetUser.profile_image_url || "",
-      avatar_large: targetUser.avatar_large || targetUser.profile_image_url || "",
+      profile_image_url: profileImageUrl,
+      avatar_large: canonicalizePublicAvatarUrl(targetUser.avatar_large) || profileImageUrl,
       verified: Boolean(targetUser.verified),
       verified_type: targetUser.verified_type,
       type: targetUser.type,

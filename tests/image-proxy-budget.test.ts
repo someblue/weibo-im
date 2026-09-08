@@ -81,6 +81,24 @@ describe("image proxy memory budgets", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("shares one cache entry across rotating Sina avatar signatures", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(imageResponse(new Uint8Array([1, 2, 3])));
+    vi.stubGlobal("fetch", fetchMock);
+    const baseUrl = "https://tvax1.sinaimg.cn/crop.0.0.180.180/avatar.jpg?hash=0";
+
+    await proxyImage(`${baseUrl}&KID=imgbed%2Ctva&Expires=100&ssig=first`);
+    const second = await proxyImage(
+      `${baseUrl}&KID=imgbed%2Ctva&Expires=200&ssig=second`
+    );
+
+    expect(second.headers.get("x-image-cache")).toBe("HIT");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      baseUrl,
+      expect.objectContaining({ method: "GET" })
+    );
+  });
+
   it("evicts least-recently-used avatars to stay within the total byte budget", async () => {
     vi.stubEnv("WEIBO_IM_IMAGE_CACHE_BYTES", "6");
     const fetchMock = vi.fn().mockImplementation(async (input: string) =>

@@ -1,4 +1,5 @@
 import { validateImageUrl, ValidatedImageTarget } from "./validator";
+import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import {
   SessionMissingError,
   UpstreamNetworkError,
@@ -304,7 +305,7 @@ export async function proxyImage(
   rawUrlString: string,
   sessionCookie?: string | null
 ): Promise<Response> {
-  const validatedTarget = validateImageUrl(rawUrlString);
+  const validatedTarget = validateImageUrl(canonicalizePublicAvatarUrl(rawUrlString));
   const targetUrl = validatedTarget.url.toString();
 
   if (

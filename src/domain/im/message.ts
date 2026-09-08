@@ -1,5 +1,6 @@
 import { WeiboMessage } from "@/types/im";
 import { classifyMessage } from "./message-kind";
+import { areStructurallyEqual } from "./structural-equality";
 
 export function getMessageId(message: WeiboMessage): string {
   if (message.id !== undefined && message.id !== null) {
@@ -195,7 +196,7 @@ export function mergeMessages(
           imageUrl: message.imageUrl || previousMessage.imageUrl,
         };
 
-        if (!structurallyEqual(previousMessage, mergedMessage)) {
+        if (!areStructurallyEqual(previousMessage, mergedMessage)) {
           messageMap.set(messageId, mergedMessage);
           changed = true;
           orderChanged ||= getMessageTimestamp(previousMessage) !== getMessageTimestamp(mergedMessage);
@@ -234,37 +235,4 @@ export function mergeMessages(
   });
 
   return mergedList;
-}
-
-/**
- * Equality for normalized message records received on separate HTTP polls.
- *
- * JSON responses cannot preserve object identity, and the nested sender/card objects are recreated
- * on every response. A shallow comparison would therefore report a revision every time. This
- * comparator treats a missing property and an explicitly `undefined` property alike (object spread
- * commonly creates the latter), while still noticing every serializable field change.
- */
-function structurallyEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) {
-    return true;
-  }
-  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
-    return false;
-  }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
-      return false;
-    }
-    return left.every((value, index) => structurallyEqual(value, right[index]));
-  }
-
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const keys = new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)]);
-  for (const key of keys) {
-    if (!structurallyEqual(leftRecord[key], rightRecord[key])) {
-      return false;
-    }
-  }
-  return true;
 }

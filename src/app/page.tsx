@@ -37,6 +37,7 @@ const AGENT_PANEL_MIN_PERCENT = 20;
 const AGENT_PANEL_MAX_PERCENT = 60;
 const AGENT_PANEL_DEFAULT_PERCENT = 30;
 const AGENT_PANEL_WIDTH_STORAGE_KEY = "weibo-im.agent-panel.width-percent";
+const IM_MAIN_PANEL_STYLE = { overflow: "hidden" } as const;
 
 function readAgentPanelWidth(): number {
   if (typeof window === "undefined") {
@@ -101,6 +102,14 @@ export default function Home() {
     setToasts((previousToasts) =>
       previousToasts.filter((existingToast) => existingToast.id !== toastId)
     );
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleOpenFeasibility = useCallback(() => {
+    setFeasibilityOpen(true);
   }, []);
 
   const {
@@ -179,6 +188,9 @@ export default function Home() {
 
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
+  const handleExtendHistory = useCallback(() => {
+    void extendHistory();
+  }, [extendHistory]);
 
   // Rendered inside the panel group when expanded and next to it when collapsed: a collapsed
   // sidebar is a 40px rail, which a percentage-based panel cannot express.
@@ -203,8 +215,8 @@ export default function Home() {
         onSearchChange={setSearchQuery}
         globalDnd={settings.doNotDisturb}
         onToggleGlobalDnd={handleToggleGlobalDnd}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenFeasibility={() => setFeasibilityOpen(true)}
+        onOpenSettings={handleOpenSettings}
+        onOpenFeasibility={handleOpenFeasibility}
         isLive={Boolean(accountId) && !contactsError}
         accountId={accountId}
         contactsLoading={contactsLoading}
@@ -238,7 +250,7 @@ export default function Home() {
           className="flex min-w-0"
           // The panel's own wrapper defaults to `overflow: auto`, which would give the message
           // pane a second scrollbar outside the one it manages itself.
-          style={{ overflow: "hidden" }}
+          style={IM_MAIN_PANEL_STYLE}
         >
           <MessagePane
             key={paneKey}
@@ -258,9 +270,7 @@ export default function Home() {
             onLoadHistory={loadHistory}
             // `extendHistory` takes an optional target count, so the click event must not be
             // forwarded into it as one.
-            onExtendHistory={() => {
-              void extendHistory();
-            }}
+            onExtendHistory={handleExtendHistory}
             onToggleMute={toggleMute}
             onMarkRead={markCurrentConversationAsRead}
             onRetryMessages={retryActiveConversationMessages}

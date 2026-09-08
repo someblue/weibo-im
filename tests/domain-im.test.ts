@@ -7,6 +7,10 @@ import {
 } from "@/domain/im/conversation";
 import {
   mergeMessages,
+  getBoundedMessageWindow,
+  getMessageSenderAvatar,
+  getMessageSenderId,
+  getMessageSenderName,
   isMessageMention,
   isMessageRecalled,
   resolveImageUrl,
@@ -76,6 +80,25 @@ describe("Domain Conversation Rules", () => {
 });
 
 describe("Domain Message Rules", () => {
+  it("normalizes sender aliases for UI and CLI consumers", () => {
+    const aliased: WeiboMessage = {
+      id: "sender-alias",
+      from_uid: 42,
+      from_user: {
+        id: 42,
+        name: "姓名",
+        screen_name: "昵称",
+        profile_image_url: "https://avatar/small.png",
+        avatar_large: "https://avatar/large.png",
+        verified: false,
+      },
+    };
+
+    expect(getMessageSenderId(aliased)).toBe("42");
+    expect(getMessageSenderName(aliased)).toBe("昵称");
+    expect(getMessageSenderAvatar(aliased)).toBe("https://avatar/large.png");
+  });
+
   it("deduplicates messages by id and preserves order", () => {
     const originalMessages: WeiboMessage[] = [
       { id: "1001", time: 1700000010, text: "最初消息" },
@@ -91,6 +114,68 @@ describe("Domain Message Rules", () => {
     expect(mergedResult[0].id).toBe("1001");
     expect(mergedResult[1].id).toBe("1002");
     expect(mergedResult[2].id).toBe("1003");
+  });
+
+  it("preserves array and object identity when an incoming page has no semantic change", () => {
+    const originalMessages: WeiboMessage[] = [
+      {
+        id: "stable-1",
+        time: 1700000010,
+        text: "unchanged",
+        from_user: {
+          id: "sender-1",
+          name: "sender",
+          profile_image_url: "",
+          verified: false,
+        },
+      },
+      { id: "stable-2", time: 1700000020, text: "also unchanged" },
+    ];
+
+    const result = mergeMessages(originalMessages, [structuredClone(originalMessages[0])]);
+
+    expect(result).toBe(originalMessages);
+    expect(result[0]).toBe(originalMessages[0]);
+    expect(mergeMessages(originalMessages, [])).toBe(originalMessages);
+  });
+
+  it("replaces only a revised same-id object without disturbing its neighbours", () => {
+    const originalMessages: WeiboMessage[] = [
+      { id: "revision-1", time: 1, text: "before" },
+      { id: "revision-2", time: 2, text: "stable" },
+    ];
+
+    const result = mergeMessages(originalMessages, [
+      { id: "revision-1", time: 1, text: "after" },
+    ]);
+
+    expect(result).not.toBe(originalMessages);
+    expect(result[0]).not.toBe(originalMessages[0]);
+    expect(result[0].text).toBe("after");
+    expect(result[1]).toBe(originalMessages[1]);
+  });
+
+  it("returns a bounded latest window and keeps an id-anchored window stable across prepends", () => {
+    const messages = Array.from({ length: 500 }, (_, index) => ({
+      id: String(index + 1),
+      time: index + 1,
+      text: `message-${index + 1}`,
+    }));
+
+    const latest = getBoundedMessageWindow(messages, null, 100);
+    expect(latest.messages).toHaveLength(100);
+    expect(latest.messages[0].id).toBe("401");
+    expect(latest.messages.at(-1)?.id).toBe("500");
+
+    const anchored = getBoundedMessageWindow(messages, "300", 100);
+    const prepended = [
+      { id: "older", time: 0, text: "older" },
+      ...messages,
+    ];
+    const afterPrepend = getBoundedMessageWindow(prepended, "300", 100);
+    expect(afterPrepend.messages.map(entry => entry.id)).toEqual(
+      anchored.messages.map(entry => entry.id)
+    );
   });
 
   it("handles same-second messages with tie-break ordering", () => {

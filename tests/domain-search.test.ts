@@ -78,4 +78,20 @@ describe("In-conversation message search", () => {
     expect(searchLoadedMessages(messages, "hello").map(match => match.messageId)).toEqual(["2"]);
     expect(searchLoadedMessages(messages, "absent")).toEqual([]);
   });
+
+  it("bounds high-cardinality results to the requested newest-first window", () => {
+    const messages = Array.from({ length: 1_000 }, (_, index) =>
+      message(String(index), `common term ${index}`, index)
+    );
+
+    const matches = searchLoadedMessages(messages, "common", 101);
+
+    expect(matches).toHaveLength(101);
+    expect(matches[0]).toMatchObject({ messageId: "999", index: 999 });
+    expect(matches.at(-1)).toMatchObject({ messageId: "899", index: 899 });
+  });
+
+  it("treats a non-positive result limit as an empty result window", () => {
+    expect(searchLoadedMessages([message("1", "match")], "match", 0)).toEqual([]);
+  });
 });

@@ -97,12 +97,19 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
               title="点击放大预览"
               className="mt-1.5 h-auto w-full max-w-sm flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
             >
-              {/* eslint-disable-next-line @next/next/no-img-element -- proxied remote image of unknown intrinsic size. */}
-              <img
-                src={toProxiedUrl(segment.url)}
-                alt="消息图片"
-                className="max-h-72 w-full cursor-zoom-in object-contain transition-transform hover:scale-101"
-              />
+              <span
+                className="relative block aspect-4/3 w-full overflow-hidden bg-muted"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- proxied remote image of unknown intrinsic size. */}
+                <img
+                  src={toProxiedUrl(segment.url)}
+                  alt="消息图片"
+                  loading="lazy"
+                  decoding="async"
+                  fetchPriority="low"
+                  className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101"
+                />
+              </span>
               <span className="flex items-center justify-between border-t border-border bg-secondary/90 p-1.5 text-2xs text-muted-foreground">
                 <span className="flex items-center gap-1">
                   <ImageIcon className="h-3 w-3 text-primary" />
@@ -148,6 +155,11 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
               <img
                 src={toProxiedUrl(segment.imageUrl)}
                 alt="缩略图"
+                width={segment.imageWidth ?? 40}
+                height={segment.imageHeight ?? 40}
+                loading="lazy"
+                decoding="async"
+                fetchPriority="low"
                 className="h-10 w-10 flex-shrink-0 rounded object-cover"
               />
             )}

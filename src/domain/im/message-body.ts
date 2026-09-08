@@ -19,7 +19,15 @@ export type MessageSegment =
   | { kind: "image"; url: string }
   /** A non-image attachment. `url` is the upstream `msget` address; we do not fetch it. */
   | { kind: "file"; url: string; label: string }
-  | { kind: "link-card"; url: string; title: string; summary?: string; imageUrl?: string };
+  | {
+      kind: "link-card";
+      url: string;
+      title: string;
+      summary?: string;
+      imageUrl?: string;
+      imageWidth?: number;
+      imageHeight?: number;
+    };
 
 export type TextSegment = Extract<MessageSegment, { kind: "text" }>;
 
@@ -84,6 +92,7 @@ function bodyOf(message: MessageBodySource): string {
 
 function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
   const article = urlObject.object?.object;
+  const image = article?.image;
   const url = article?.target_url || urlObject.url_ori;
   if (!url) {
     return null;
@@ -95,7 +104,9 @@ function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
     // belongs to the render layer, not to the domain.
     title: article?.display_name || urlObject.object?.display_name || "",
     summary: article?.summary,
-    imageUrl: article?.image?.url,
+    imageUrl: image?.url,
+    imageWidth: image?.width,
+    imageHeight: image?.height,
   };
 }
 

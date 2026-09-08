@@ -30,10 +30,15 @@ const page = (id: string, messages: WeiboMessage[] = [message(id + "3")]): trans
 const acknowledgement = (id: string): transport.ReadResponse => ({ ok: true, accountId: "test-account", conversationKey: `group:${id}` });
 let controller: ImController;
 let toasts = vi.fn<(toast: { title: string; body: string; isMention?: boolean }) => void>();
+let visibilityDocument: EventTarget & { visibilityState: DocumentVisibilityState };
 
 beforeEach(async () => {
   vi.useFakeTimers();
-  vi.stubGlobal("document", { visibilityState: "visible" });
+  visibilityDocument = new EventTarget() as EventTarget & {
+    visibilityState: DocumentVisibilityState;
+  };
+  visibilityDocument.visibilityState = "visible";
+  vi.stubGlobal("document", visibilityDocument);
   vi.spyOn(transport, "fetchContacts").mockResolvedValue({ ok: true, accountId: "test-account", contacts, upstream: upstreamOk });
   vi.spyOn(transport, "fetchMessages").mockImplementation(async request => page(String(request.id)));
   vi.spyOn(transport, "postRead").mockImplementation(async request => acknowledgement(String(request.id)));
@@ -118,6 +123,103 @@ describe("Astro state-machine acceptance", () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(controller.getSnapshot().conversations["group:101"].messages.find(entry => entry.id === "1014")?.isRecalled).toBe(true);
     expect(toasts).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the snapshot, message array, and message objects stable for an unchanged poll", async () => {
+    const beforeSnapshot = controller.getSnapshot();
+    const beforeMessages = beforeSnapshot.conversations["group:101"].messages;
+    const beforeMessage = beforeMessages[0];
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({
+      ok: true,
+      accountId: "test-account",
+      conversationKey: "group:101",
+      newMessages: [{ ...beforeMessage }],
+      upstream: { ...upstreamOk, fetchedAt: upstreamOk.fetchedAt! + 4 },
+    });
+
+    await vi.advanceTimersByTimeAsync(4000);
+
+    expect(controller.getSnapshot()).toBe(beforeSnapshot);
+    expect(controller.getSnapshot().conversations["group:101"].messages).toBe(beforeMessages);
+    expect(controller.getSnapshot().conversations["group:101"].messages[0]).toBe(beforeMessage);
+  });
+
+  it("replaces only the revised object when a same-id poll changes its body", async () => {
+    const beforeMessages = controller.getSnapshot().conversations["group:101"].messages;
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({
+      ok: true,
+      accountId: "test-account",
+      conversationKey: "group:101",
+      newMessages: [{ ...beforeMessages[0], content: "revised body" }],
+      upstream: upstreamOk,
+    });
+
+    await vi.advanceTimersByTimeAsync(4000);
+
+    const afterMessages = controller.getSnapshot().conversations["group:101"].messages;
+    expect(afterMessages).not.toBe(beforeMessages);
+    expect(afterMessages[0]).not.toBe(beforeMessages[0]);
+    expect(afterMessages[0].content).toBe("revised body");
+  });
+
+  it("backs off while hidden but keeps polling for notifications", async () => {
+    visibilityDocument.visibilityState = "hidden";
+    visibilityDocument.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(transport.fetchPoll).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes contacts and the active conversation immediately on foreground restore", async () => {
+    visibilityDocument.visibilityState = "hidden";
+    visibilityDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(transport.fetchPoll).not.toHaveBeenCalled();
+
+    visibilityDocument.visibilityState = "visible";
+    visibilityDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(1);
+    expect(transport.fetchContacts).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts the least-recently-used inactive conversation view", async () => {
+    controller.stop();
+    const manyContacts = Array.from({ length: 9 }, (_, index) =>
+      contact(String(1_001 + index), 0)
+    );
+    vi.mocked(transport.fetchContacts).mockResolvedValue({
+      ok: true,
+      accountId: "test-account",
+      contacts: manyContacts,
+      upstream: upstreamOk,
+    });
+    controller = new ImController({ onToast: toasts, settings: {
+      soundEnabled: false,
+      desktopNotification: false,
+      doNotDisturb: false,
+      notifyOnMentionOnly: false,
+    } });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (const entry of manyContacts.slice(1, 8)) {
+      controller.selectConversation(`group:${String(entry.user.id)}`);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    controller.selectConversation("group:1001");
+    await vi.advanceTimersByTimeAsync(0);
+    controller.selectConversation("group:1009");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const conversations = controller.getSnapshot().conversations;
+    expect(Object.keys(conversations)).toHaveLength(8);
+    expect(conversations["group:1001"]).toBeDefined();
+    expect(conversations["group:1002"]).toBeUndefined();
+    expect(conversations["group:1009"]).toBeDefined();
   });
 
   it("publishes upstream reachability from contacts and poll reads", async () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
+import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   Bot,
@@ -14,7 +15,6 @@ import {
 import { useAgentController } from "@/client/agent/useAgentController";
 import { AgentComposer } from "@/components/agent/AgentComposer";
 import { AgentSessionList } from "@/components/agent/AgentSessionList";
-import { AgentTranscript } from "@/components/agent/AgentTranscript";
 import { NewAgentSession } from "@/components/agent/NewAgentSession";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +36,13 @@ import { Spinner } from "@/components/ui/spinner";
 import type { AcpConfigOption } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
 import type { AgentSessionView, SessionPhase } from "@/client/agent/controller";
+
+// Markdown parsing and transcript rendering are the heaviest parts of the sidebar. The panel is
+// collapsed on first load, so fetch that client chunk only if the reader actually opens it.
+const AgentTranscript = dynamic(
+  () => import("@/components/agent/AgentTranscript").then((module) => module.AgentTranscript),
+  { loading: () => <div className="min-h-0 flex-1" /> }
+);
 
 /**
  * Collapsible agent sidebar (ADR-0003 D9). All state and side effects live in the controller;

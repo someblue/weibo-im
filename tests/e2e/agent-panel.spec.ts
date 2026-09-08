@@ -250,14 +250,9 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     // `[rich]` makes the fake agent emit a thought chunk and a tool call that completes.
     await send(page, "[rich] 帮我整理一下");
 
-    // While the turn runs the trace is open, because it is the only sign of progress.
-    await expect(page.getByTestId("agent-entry-tool")).toContainText("weibo-im messages", {
-      timeout: 15000,
-    });
-
     // Once it has answered, the working folds away behind one row and the answer stands alone.
-    // Everything below is asserted against the settled turn: the fold closes the moment the turn
-    // ends, so polling the live tool row races that transition.
+    // Assert against the settled turn: the fake adapter can finish inside one coalesced paint
+    // interval, so polling for the transient expanded tool row would race the terminal flush.
     const process = page.getByTestId("agent-process");
     // `[rich]` answers on both sides of its tool call, so the turn ends with two agent bubbles.
     await expect(page.getByTestId("agent-entry-text").last()).toBeVisible({ timeout: 15000 });

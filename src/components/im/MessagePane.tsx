@@ -259,9 +259,11 @@ export function MessagePane({
   }, [conversationKey]);
 
   // A poll append follows the reader only while the reader is already at the newest edge. Search
-  // jumps and chunk navigation deliberately clear this flag, so a new arrival cannot yank the pane.
+  // jumps and chunk navigation deliberately clear this flag once the corpus needs windowing, so a
+  // new arrival cannot yank the pane. Below the cap there is no off-screen chunk to preserve: keep
+  // the complete corpus mounted even when initial unread positioning cleared the scroll pin.
   useLayoutEffect(() => {
-    if (pinnedToBottomRef.current && messages.length > 0) {
+    if ((pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) && messages.length > 0) {
       setWindowEnd(messages.length - 1);
     }
   }, [messages, setWindowEnd]);

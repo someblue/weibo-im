@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 
+import { isSessionFailureCode } from "@/client/im/controller";
 import { BuildStamp } from "./BuildStamp";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,14 @@ interface ConversationListProps {
   loginPending?: boolean;
   /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
   upstreamOffline?: boolean;
+  /**
+   * The unreachability is an expired session, which the server may report inside a 200 response
+   * (ADR-0003) rather than as an error the client can see. Only a re-login clears it, so it gets
+   * the login prompt rather than the generic "temporarily unreachable" wording (S-52).
+   */
+  upstreamSessionExpired?: boolean;
+  /** Unix seconds of the last successful upstream read; shown so staleness is legible. */
+  lastSyncedAt?: number | null;
   onRetryContacts?: () => void;
 }
 
@@ -77,6 +86,24 @@ const UNREAD_BADGE_CLASSES =
 
 function formatUnreadCount(count: number): string {
   return count > 99 ? "99+" : String(count);
+}
+
+/**
+ * Wall-clock label for the last successful upstream read. Same-day reads show only the time,
+ * because "10:25" is the shape the reader recognises from the message list; anything older gets
+ * the date too, so a week-old sync cannot be mistaken for this morning's.
+ */
+function formatSyncTime(unixSeconds: number): string {
+  const syncedAt = new Date(unixSeconds * 1000);
+  const time = syncedAt.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const now = new Date();
+  const sameDay = syncedAt.getFullYear() === now.getFullYear() &&
+    syncedAt.getMonth() === now.getMonth() &&
+    syncedAt.getDate() === now.getDate();
+  if (sameDay) {
+    return time;
+  }
+  return `${String(syncedAt.getMonth() + 1)}月${String(syncedAt.getDate())}日 ${time}`;
 }
 
 /**
@@ -130,10 +157,6 @@ const listBannerVariants = cva("m-3 flex items-center gap-1.5 rounded-lg border 
 });
 
 /** Session states the reader resolves by logging in, not by retrying. */
-function isSessionFailure(code: string | null): boolean {
-  return code === "SESSION_MISSING" || code === "SESSION_EXPIRED";
-}
-
 function ListBanner({
   className,
   tone,
@@ -252,6 +275,8 @@ export const ConversationList = React.memo(function ConversationList({
   onLogin,
   loginPending = false,
   upstreamOffline = false,
+  upstreamSessionExpired = false,
+  lastSyncedAt = null,
   onRetryContacts,
 }: ConversationListProps) {
   const totalCount = contacts.length;
@@ -262,6 +287,19 @@ export const ConversationList = React.memo(function ConversationList({
 
   const displayedContacts = filterContacts(contacts, filter, searchQuery);
   const displayName = accountName || (accountId ? "账号: " + accountId : "我的微博");
+
+  /*
+   * Two independent routes report the same dead session: a transport error (nothing cached, so
+   * the read failed outright) and `upstreamSessionExpired` (cached rows exist, so the server
+   * answered 200 and hid the failure inside `upstream`). Before S-52 only the first was handled,
+   * which meant the prompt never appeared for anyone who had used the app before.
+   */
+  const sessionFailureCode = isSessionFailureCode(contactsErrorCode)
+    ? contactsErrorCode
+    : upstreamSessionExpired
+      ? "SESSION_EXPIRED"
+      : null;
+  const lastSyncedLabel = lastSyncedAt === null ? null : formatSyncTime(lastSyncedAt);
 
   return (
     <aside className="flex h-full w-80 shrink-0 flex-col border-r border-border bg-secondary select-none md:w-88">
@@ -381,58 +419,66 @@ export const ConversationList = React.memo(function ConversationList({
         ))}
       </ToggleGroup>
 
-      {upstreamOffline && (
-        <ListBanner role="status" data-testid="upstream-offline" tone="warning">
-          <CloudOff className="size-4 shrink-0" />
-          <span className="truncate">微博暂时无法连接，正在显示本地历史</span>
+      {/*
+        A dead session outranks the generic offline notice: both describe the same failed read,
+        but only one of them tells the reader what to do about it.
+      */}
+      {sessionFailureCode !== null && (
+        /*
+         * A missing or expired session is not an error the reader can retry their way out of —
+         * it is a state with exactly one exit. So the banner becomes that exit, and says which
+         * of the two states it is, rather than surfacing the upstream's English sentence.
+         */
+        <ListBanner role="alert" tone="warning" data-testid="session-prompt">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <LogIn className="size-4 shrink-0" />
+            <span className="truncate">
+              {sessionFailureCode === "SESSION_EXPIRED" ? "登录已过期" : "尚未登录微博"}
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            disabled={loginPending}
+            onClick={onLogin}
+            data-testid="session-login"
+            className="shrink-0"
+          >
+            {loginPending ? <Spinner /> : <LogIn />}
+            {loginPending ? "登录中" : "登录微博"}
+          </Button>
         </ListBanner>
       )}
 
-      {contactsError &&
-        (isSessionFailure(contactsErrorCode) ? (
-          /*
-           * A missing or expired session is not an error the reader can retry their way out of —
-           * it is a state with exactly one exit. So the banner becomes that exit, and says which
-           * of the two states it is, rather than surfacing the upstream's English sentence.
-           */
-          <ListBanner role="alert" tone="warning" data-testid="session-prompt">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <LogIn className="size-4 shrink-0" />
-              <span className="truncate">
-                {contactsErrorCode === "SESSION_EXPIRED" ? "登录已过期" : "尚未登录微博"}
-              </span>
-            </span>
+      {upstreamOffline && sessionFailureCode === null && (
+        <ListBanner role="status" data-testid="upstream-offline" tone="warning">
+          <CloudOff className="size-4 shrink-0" />
+          <span className="truncate">
+            微博暂时无法连接，正在显示本地历史
+            {lastSyncedLabel !== null && `（上次同步于 ${lastSyncedLabel}）`}
+          </span>
+        </ListBanner>
+      )}
+
+      {contactsError && !isSessionFailureCode(contactsErrorCode) && (
+        <ListBanner role="alert" tone="error">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertCircle className="size-4 shrink-0" />
+            <span className="truncate">{contactsError}</span>
+          </span>
+          {onRetryContacts && (
             <Button
               type="button"
               size="xs"
-              disabled={loginPending}
-              onClick={onLogin}
-              data-testid="session-login"
-              className="shrink-0"
+              onClick={onRetryContacts}
+              className="shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/80"
             >
-              {loginPending ? <Spinner /> : <LogIn />}
-              {loginPending ? "登录中" : "登录微博"}
+              <RefreshCw />
+              重试
             </Button>
-          </ListBanner>
-        ) : (
-          <ListBanner role="alert" tone="error">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <AlertCircle className="size-4 shrink-0" />
-              <span className="truncate">{contactsError}</span>
-            </span>
-            {onRetryContacts && (
-              <Button
-                type="button"
-                size="xs"
-                onClick={onRetryContacts}
-                className="shrink-0 bg-destructive text-destructive-foreground hover:bg-destructive/80"
-              >
-                <RefreshCw />
-                重试
-              </Button>
-            )}
-          </ListBanner>
-        ))}
+          )}
+        </ListBanner>
+      )}
 
       <div className="flex-1 divide-y divide-border overflow-y-auto">
         {contactsLoading && contacts.length === 0 ? (

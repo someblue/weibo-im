@@ -18,6 +18,7 @@ import {
   listStoredContacts,
   mergeRange,
   messageOrdFromId,
+  recallRepairVersion,
   replaceContactsSnapshot,
   resetStoreForTests,
   resolveDatabasePath,
@@ -75,7 +76,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(3);
+    expect(latestSchemaVersion()).toBe(4);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -316,7 +317,9 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
-    getDatabase().prepare("update schema_version set version = ?").run(latestSchemaVersion() - 1);
+    getDatabase()
+      .prepare("update schema_version set version = ?")
+      .run(recallRepairVersion() - 1);
     resetStoreForTests();
   }
 

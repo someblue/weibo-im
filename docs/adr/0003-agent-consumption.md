@@ -75,6 +75,11 @@ create table message_ranges (
   primary key (account_id, conversation_key, min_ord)
 );
 
+create table sync_state (
+  scope             text primary key,           -- contacts:<accountId> | messages:<accountId>:<key>
+  fetched_at        integer not null            -- unix seconds of the last successful LATEST page
+);
+
 create table agent_sessions (
   id                text primary key,           -- app-side uuid
   agent_id          text not null,              -- claude | codex
@@ -93,6 +98,7 @@ create table agent_sessions (
 约束：
 
 - `message_ord` 只在 SQL 内比较与排序；JS 侧以 `BigInt` 绑定，读取时启用 `readBigInts`；游标一律使用 `message_id` 文本；超过 int64 的 id 以 `INVALID_PARAMS` 拒绝。
+- `sync_state` 是内存 TTL 时钟（`StoreGlobals.lastFetchMs`）的持久孪生，写入点与它完全一致，因此语义相同：**最近一次成功的最新页拉取**，历史页与 backfill 都不刷新它。`upstream.fetchedAt` 先读内存时钟，缺失时回落到本表——重启后仍能回答「上次同步于何时」。缺了这一条，重启后的 App 会一边展示数小时前的消息一边报告 `fetchedAt: null`（S-52）。
 - 所有上游 raw 记录（含系统通知）入库，`isSystemNotice` 过滤在读取时做；`raw_json` 每次 upsert 覆盖为最新记录。
 - `contacts` 镜像最近一次成功快照：快照内不存在的行删除；返回顺序按 `position` 复现上游快照顺序，不按消息时间重排，否则置顶会话会离开原位；`unread_count` 只在 `upstream.status = "ok"` 时可信。
 - `DatabaseSync` 连接、single-flight 表与 TTL 时间戳都挂在 `globalThis` 单例上；TTL 时间戳只在进程内存中，重启后首读必走上游，`upstream.fetchedAt` 与之同源。
@@ -156,6 +162,15 @@ contacts():
 | `DELETE /api/agent/sessions/:id` | `session/close` 并删除索引 |
 
 SSE：响应头 `Content-Type: text/event-stream`、`Cache-Control: no-cache, no-transform`、`Connection: keep-alive`。订阅时若进程存活，先发 `replay_start`、内存事件日志、`replay_end`，再接实时流；若进程不在，则拉起进程并 `session/load { sessionId, cwd, mcpServers: [] }`，回放同样包在 `replay_start` / `replay_end` 之间；`prompt_count = 0` 且进程不在时直接发 `session_error { code: "NEVER_PROMPTED" }`。事件（`event:` 名 → `data:` JSON，类型见 `src/types/agent.ts`）：`replay_start`、`replay_end`、`turn_start`、`update`（ACP `session/update` 的 `update` 对象原样透传，附 `turnId`）、`permission`（自动 allow 的记录）、`turn_end`（`stopReason`、`usage` 可为 null）、`session_error`、`ping`（每 15 秒）。fake agent 测试必须断言首个事件在 1 秒内到达。
+
+### 可观测性
+
+上游可达性是唯一会让 App「看起来正常但停止更新」的状态，因此它必须留下痕迹：
+
+- **会话过期的判定以错误码表为准，不看 HTTP 状态码。** 微博对失效会话返回 HTTP 200 + `error_code`，所以 `checkBusinessError` 的认证码集合（21301/21314/21315/21316/21317/21327/21332）是唯一的判据。21301 是实践中最常见的一个；它一度不在表内，导致会话已死却被当作普通业务错误，`SESSION_EXPIRED` 分支和登录提示全部失效（S-52）。新增码只加入该集合，不在别处重复判断。
+- **每次上游读的结果写一行 JSON 到 stdout**（桌面运行时重定向进 `desktop.log`，见 ADR-0002）。只记录状态跳变：`upstream_down` / `upstream_up` 各记一次，持续失败每 60 秒最多补一条 `upstream_still_down`（携带连续失败次数与已失败时长）。4 秒轮询若逐次记录，一小时约 900 行，真正解释故障的那一行会被淹没。
+- **日志不含账号标识、Cookie 与本机路径**：只写 `kind`（contacts / messages）与 `conversation`，错误文本先过 `sanitizeErrorMessage`。
+- 纯命中本地存储的读不写日志，也不清除失败计数——它没有提供任何关于上游的证据。
 
 ### CLI
 

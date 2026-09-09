@@ -260,14 +260,90 @@ describe("Astro state-machine acceptance", () => {
   });
 
   it("publishes upstream reachability from contacts and poll reads", async () => {
-    expect(controller.getSnapshot().upstream).toEqual(upstreamOk);
+    expect(controller.getSnapshot().upstream).toEqual({
+      offline: false, sessionExpired: false, lastSyncedAt: upstreamOk.fetchedAt,
+    });
     vi.mocked(transport.fetchPoll).mockResolvedValueOnce({
       ok: true, accountId: "test-account", conversationKey: "group:101",
       newMessages: [], upstream: upstreamOffline,
     });
     await vi.advanceTimersByTimeAsync(4000);
-    expect(controller.getSnapshot().upstream).toEqual(upstreamOffline);
+    expect(controller.getSnapshot().upstream.offline).toBe(true);
+    expect(controller.getSnapshot().messagesUpstream).toEqual(upstreamOffline);
     expect(controller.getSnapshot().contactsError).toBeNull();
+  });
+
+  /*
+   * The two channels used to share one field, so the 12s contact refresh kept erasing the 4s
+   * poll's warning and the offline banner blinked instead of staying on (S-52).
+   */
+  it("keeps the offline banner raised while only the message channel is failing", async () => {
+    vi.mocked(transport.fetchPoll).mockResolvedValue({
+      ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [], upstream: upstreamOffline,
+    });
+    const offlineSamples: boolean[] = [];
+    controller.subscribe(() => { offlineSamples.push(controller.getSnapshot().upstream.offline); });
+    // Long enough to span several healthy contact refreshes at 12s.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(offlineSamples.length).toBeGreaterThan(0);
+    expect(offlineSamples.every(offline => offline)).toBe(true);
+  });
+
+  it("surfaces a session expiry the server masked behind cached rows", async () => {
+    const masked = {
+      status: "unreachable" as const, fetchedAt: 1700000000,
+      error: { code: "SESSION_EXPIRED", message: "Weibo session has expired or is invalid" },
+    };
+    vi.mocked(transport.fetchContacts).mockResolvedValue({
+      ok: true, accountId: "test-account", contacts, upstream: masked,
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    // The transport never threw, so the old `contactsErrorCode` route stays empty by design.
+    expect(controller.getSnapshot().contactsErrorCode).toBeNull();
+    expect(controller.getSnapshot().upstream.sessionExpired).toBe(true);
+  });
+
+  /*
+   * S-52: `loadConversation` enters through `cancelSelection`, which clears the poll timer, and
+   * its failure path armed nothing. One failed first page therefore froze that conversation for
+   * good — no polling, no recovery, and no signal beyond a message that stopped updating.
+   */
+  it("keeps recovering after the initial conversation load fails", async () => {
+    vi.mocked(transport.fetchMessages).mockRejectedValueOnce(
+      new transport.ImTransportError("upstream boom", 502, "UPSTREAM_ERROR"));
+    await controller.loadConversation();
+    expect(controller.getSnapshot().conversations["group:101"].error).toBe("upstream boom");
+
+    const callsAfterFailure = vi.mocked(transport.fetchMessages).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4000);
+    // The retry re-runs the full load rather than polling: a conversation whose first page never
+    // arrived has no cursors, so polling alone would leave it half-built.
+    expect(vi.mocked(transport.fetchMessages).mock.calls.length).toBeGreaterThan(callsAfterFailure);
+
+    await vi.advanceTimersByTimeAsync(4000);
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(view.error).toBeNull();
+    expect(view.messages.length).toBeGreaterThan(0);
+    expect(view.nextCursor).toBe("99");
+
+    // ...and once recovered it is the normal poll loop that keeps running, not the load retry.
+    const pollsBefore = vi.mocked(transport.fetchPoll).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(vi.mocked(transport.fetchPoll).mock.calls.length).toBeGreaterThan(pollsBefore);
+  });
+
+  it("does not arm the load retry when the failure cleared the account", async () => {
+    vi.mocked(transport.fetchMessages).mockRejectedValue(
+      new transport.ImTransportError("account changed", 409, "ACCOUNT_MISMATCH"));
+    await controller.loadConversation();
+    expect(controller.getSnapshot().selectedKey).toBeNull();
+
+    // One retry interval, staying clear of the 12s contact refresh — which legitimately
+    // re-selects a conversation and reloads it, and would mask what this asserts.
+    const callsAfterReset = vi.mocked(transport.fetchMessages).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(vi.mocked(transport.fetchMessages).mock.calls.length).toBe(callsAfterReset);
   });
 
   it("clears visible account state on session mismatch", async () => {

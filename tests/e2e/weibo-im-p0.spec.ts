@@ -807,6 +807,51 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  /*
+   * S-52: once anything is cached, the server answers an expired session with 200 plus the local
+   * rows and reports the expiry only inside `upstream.error.code` (ADR-0003). The client saw a
+   * successful response, so it showed the soft "temporarily unreachable" notice and never the one
+   * control that fixes it. In the real incident the app sat like this for hours.
+   */
+  test("AUTH-03: a session expiry masked behind cached rows still offers the login", async ({ page }, testInfo: TestInfo) => {
+    await setupDeterministicMocks(page);
+    const maskedExpiry = {
+      status: "unreachable" as const,
+      fetchedAt: 1700000000,
+      error: { code: "SESSION_EXPIRED", message: "Weibo session has expired or is invalid" },
+    };
+    const masked = (payload: Record<string, unknown>) => async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ...payload, upstream: maskedExpiry }),
+      });
+    };
+    await page.route("**/api/weibo/contacts*", masked(SYNTHETIC_CONTACTS_RESPONSE));
+    await page.route("**/api/weibo/messages*", masked(SYNTHETIC_MESSAGES_GROUP_101));
+    await page.route("**/api/weibo/poll*", masked({
+      ok: true,
+      accountId: SYNTHETIC_ACCOUNT_ID,
+      conversationKey: "group:101",
+      newMessages: [],
+    }));
+
+    await page.goto("/");
+
+    const prompt = page.getByTestId("session-prompt");
+    await expect(prompt).toBeVisible();
+    await expect(prompt).toContainText("登录已过期");
+    await expect(page.getByTestId("session-login")).toContainText("登录微博");
+    // The dead session outranks the generic notice; showing both would be two answers to one question.
+    await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
+    // The cached history is still readable behind the prompt, exactly as ADR-0003 intends.
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+
+    const screenshotPath = testInfo.outputPath("auth-03-masked-expiry-prompt.png");
+    await page.screenshot({ path: screenshotPath, fullPage: true });
+    expect(screenshotPath).toBeDefined();
+  });
+
   test("AUTH-02: settings carry the account controls, and a browser says so instead of failing", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     await page.goto("/");

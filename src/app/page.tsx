@@ -224,7 +224,9 @@ export default function Home() {
         contactsErrorCode={contactsErrorCode}
         onLogin={handleLogin}
         loginPending={loginPending}
-        upstreamOffline={upstream?.status === "unreachable"}
+        upstreamOffline={upstream.offline}
+        upstreamSessionExpired={upstream.sessionExpired}
+        lastSyncedAt={upstream.lastSyncedAt}
         onRetryContacts={retryContacts}
       />
 

@@ -13,6 +13,7 @@ import {
   mergeRange,
   messageOrdFromId,
   resetStoreForTests,
+  storeGlobals,
   upsertMessages,
 } from "@/server/store";
 import type { MessageUpsert } from "@/server/store";
@@ -433,6 +434,37 @@ describe("asynchronous backfill", () => {
   });
 });
 
+describe("sync freshness", () => {
+  /**
+   * The TTL clock is memory-only by design, so a relaunched app reported `fetchedAt: null` while
+   * serving rows that were hours old — the reader had no way to tell how stale the view was, which
+   * is the gap that made S-52 invisible. `sync_state` is the durable answer.
+   */
+  it("still reports when it last synced after a restart", async () => {
+    installUpstream(makeHistory(3));
+    const before = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    expect(before.upstream.fetchedAt).not.toBeNull();
+
+    // Exactly what a restart does: the process-wide clock is gone, the database file is not.
+    storeGlobals().lastFetchMs.clear();
+
+    const after = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    expect(after.upstream.fetchedAt).toBe(before.upstream.fetchedAt);
+  });
+
+  it("keeps reporting the last sync while upstream is failing", async () => {
+    installUpstream(makeHistory(3));
+    const healthy = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    advanceClock(5000);
+    installUpstream(makeHistory(3), { status: 503 });
+
+    const degraded = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    expect(degraded.upstream.status).toBe("unreachable");
+    // The staleness the banner renders: still the last success, not the failed attempt.
+    expect(degraded.upstream.fetchedAt).toBe(healthy.upstream.fetchedAt);
+  });
+});
+
 describe("upstream failure branches", () => {
   it("returns 401-shaped errors when nothing is stored locally", async () => {
     installUpstream(makeHistory(3), { status: 401 });
@@ -448,6 +480,38 @@ describe("upstream failure branches", () => {
 
     const result = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
     expect(ids(result.messages)).toEqual(["1001", "1002"]);
+    expect(result.upstream.status).toBe("unreachable");
+    expect(result.upstream.error?.code).toBe("SESSION_EXPIRED");
+  });
+
+  /*
+   * S-52: Weibo answers an expired web session with HTTP 200 and `error_code: 21301`, so the
+   * status code says nothing. The code table is the only place that distinction can be made, and
+   * 21301 was missing from it — a dead session was reported as a generic business error, which
+   * suppressed the re-login prompt and made the app look merely offline for hours.
+   */
+  it("classifies a 21301 business error as an expired session", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error_code: 21301, error: "auth failed" }))
+    );
+    await expect(
+      readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 })
+    ).rejects.toMatchObject({ errorCode: "SESSION_EXPIRED", statusCode: 401 });
+  });
+
+  it("surfaces a masked 21301 as SESSION_EXPIRED once local rows exist", async () => {
+    seed(["1001"]);
+    mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1001), reachedStart: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error_code: 21301, error: "auth failed" }))
+    );
+
+    const result = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    // Served from the store, exactly as ADR-0003 requires — but now saying *why*, which is what
+    // lets the client offer a login button instead of "temporarily unreachable".
+    expect(ids(result.messages)).toEqual(["1001"]);
     expect(result.upstream.status).toBe("unreachable");
     expect(result.upstream.error?.code).toBe("SESSION_EXPIRED");
   });

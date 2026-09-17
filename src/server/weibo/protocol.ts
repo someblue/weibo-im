@@ -51,6 +51,8 @@ export function checkBusinessError(payload: unknown): void {
   if (record.error_code !== undefined || record.error !== undefined) {
     const errorCodeString = String(record.error_code || "UPSTREAM_ERROR");
     if (
+      // WebIM returns HTTP 200 with 21301 for an expired/invalid Cookie.
+      errorCodeString === "21301" ||
       errorCodeString === "21315" ||
       errorCodeString === "21327" ||
       errorCodeString === "21332"

@@ -36,6 +36,7 @@ import {
 } from "@/domain/im/conversation";
 import { cn, formatSmartTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
+import type { UpstreamStatus } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 
 interface ConversationListProps {
@@ -60,7 +61,7 @@ interface ConversationListProps {
   onLogin?: () => void;
   loginPending?: boolean;
   /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
-  upstreamOffline?: boolean;
+  upstream?: UpstreamStatus | null;
   onRetryContacts?: () => void;
 }
 
@@ -251,9 +252,19 @@ export const ConversationList = React.memo(function ConversationList({
   contactsErrorCode = null,
   onLogin,
   loginPending = false,
-  upstreamOffline = false,
+  upstream = null,
   onRetryContacts,
 }: ConversationListProps) {
+  const upstreamOffline = upstream?.status === "unreachable";
+  // A successful local-history envelope can still require reauthentication.
+  // Preserve the error category instead of reducing all degraded reads to "offline".
+  const upstreamErrorCode = upstreamOffline ? upstream.error?.code ?? null : null;
+  const sessionFailureCode = isSessionFailure(contactsErrorCode)
+    ? contactsErrorCode
+    : isSessionFailure(upstreamErrorCode) ? upstreamErrorCode : null;
+  const offlineMessage = upstreamErrorCode === "UPSTREAM_TIMEOUT" || upstreamErrorCode === "UPSTREAM_ERROR"
+    ? "微博暂时无法连接，正在显示本地历史"
+    : "微博请求未成功，正在显示本地历史";
   const totalCount = contacts.length;
   const unreadCount = contacts.reduce(
     (accumulator, contactItem) => accumulator + (contactItem.unread_count || 0),
@@ -381,15 +392,15 @@ export const ConversationList = React.memo(function ConversationList({
         ))}
       </ToggleGroup>
 
-      {upstreamOffline && (
+      {upstreamOffline && !sessionFailureCode && (
         <ListBanner role="status" data-testid="upstream-offline" tone="warning">
           <CloudOff className="size-4 shrink-0" />
-          <span className="truncate">微博暂时无法连接，正在显示本地历史</span>
+          <span className="truncate">{offlineMessage}</span>
         </ListBanner>
       )}
 
-      {contactsError &&
-        (isSessionFailure(contactsErrorCode) ? (
+      {(contactsError || sessionFailureCode) &&
+        (sessionFailureCode ? (
           /*
            * A missing or expired session is not an error the reader can retry their way out of —
            * it is a state with exactly one exit. So the banner becomes that exit, and says which
@@ -399,7 +410,7 @@ export const ConversationList = React.memo(function ConversationList({
             <span className="flex min-w-0 items-center gap-1.5">
               <LogIn className="size-4 shrink-0" />
               <span className="truncate">
-                {contactsErrorCode === "SESSION_EXPIRED" ? "登录已过期" : "尚未登录微博"}
+                {sessionFailureCode === "SESSION_EXPIRED" ? "登录已过期" : "尚未登录微博"}
               </span>
             </span>
             <Button

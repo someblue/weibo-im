@@ -542,6 +542,24 @@ describe("contacts read-through", () => {
     }
   });
 
+  it("classifies WebIM HTTP-200 error 21301 as expired with and without a local mirror", async () => {
+    const expiredResponse = () => new Response(JSON.stringify({
+      error_code: 21301, error: "Auth failed, Cookie expires or invalid.",
+    }), { status: 200 });
+    vi.stubGlobal("fetch", vi.fn(async () => expiredResponse()));
+    await expect(readContacts(SESSION)).rejects.toMatchObject({ errorCode: "SESSION_EXPIRED", statusCode: 401 });
+    useFrozenClock();
+    try {
+      installUpstream([], { contacts: [contactRecord("101", 2, 3)] });
+      await readContacts(SESSION);
+      advanceClock(4000);
+      vi.stubGlobal("fetch", vi.fn(async () => expiredResponse()));
+      const result = await readContacts(SESSION);
+      expect(result.contacts).toHaveLength(1);
+      expect(result.upstream).toMatchObject({ status: "unreachable", error: { code: "SESSION_EXPIRED" } });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("propagates the failure when the mirror is still empty", async () => {
     installUpstream([], { status: 503 });
     await expect(readContacts(SESSION)).rejects.toMatchObject({ errorCode: "UPSTREAM_ERROR" });

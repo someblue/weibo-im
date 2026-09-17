@@ -807,6 +807,36 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("AUTH-03: cached history still offers re-login and recovers after authentication", async ({ page }) => {
+    await setupDeterministicMocks(page);
+    let expired = true;
+    const respond = (payload: Record<string, unknown>) => async (route: Route) => {
+      await route.fulfill({ json: { ...payload, upstream: expired
+        ? { status: "unreachable", fetchedAt: null, error: { code: "SESSION_EXPIRED", message: "expired" } }
+        : SYNTHETIC_UPSTREAM_OK } });
+    };
+    await page.route("**/api/weibo/contacts*", respond(SYNTHETIC_CONTACTS_RESPONSE));
+    await page.route("**/api/weibo/messages*", respond(SYNTHETIC_MESSAGES_GROUP_101));
+    await page.route("**/api/weibo/poll*", respond({
+      ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages: [],
+    }));
+    // Simulate the IPC boundary only; native login has its separate window/HTTP regression gate.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+        invoke: async () => ({ has_session: true, cookie_count: 2 }),
+      } });
+    });
+    await page.goto("/");
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+    await expect(page.getByTestId("session-prompt")).toContainText("登录已过期");
+    await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
+    expired = false;
+    await page.getByTestId("session-login").click();
+    await expect(page.getByTestId("session-prompt")).toHaveCount(0);
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+    await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
+  });
+
   test("AUTH-02: settings carry the account controls, and a browser says so instead of failing", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     await page.goto("/");

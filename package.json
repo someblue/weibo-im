@@ -12,6 +12,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --bundles app && node scripts/sign-desktop.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
+    "test:login": "node scripts/test-login.mjs",
     "test:desktop": "node --test tests/desktop-runtime.test.mjs",
     "perf:search": "node scripts/benchmark-search.mjs",
     "build:cli": "node scripts/build-cli.mjs",

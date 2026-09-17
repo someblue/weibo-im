@@ -22,6 +22,21 @@
 | PKG-09 | 以任意继承环境启动 launcher | 服务进程收到的 `WEIBO_IM_CLI_DIR` / `WEIBO_IM_ADAPTER_ROOT` 指向 payload 内的 `cli` / `adapters`，继承值被覆盖 | `pnpm test:desktop` |
 | APP-AGENT | 安装到应用程序目录后冷启动，侧边栏探测 Claude / Codex | 两个 adapter 由随包 Node 从 `runtime/adapters` 拉起，探测返回 `available`；会话内 `weibo-im whoami` 走的是 `runtime/cli` 的 shim。本项依赖阶段 2 的 acp 服务与阶段 3 的侧边栏，阶段 3 打包子任务只交付 PKG-07 到 PKG-09 | 原生 UI + 真实 Agent |
 
+### 登录质量门禁（S-35）
+
+每次修改登录/会话生命周期，先执行 `pnpm test:login`；macOS 桌面验收另执行 `pnpm test:login --native`。不能用浏览器 AUTH 提示测试代替原生窗口验证。
+
+| ID | 场景 | 必须证明 |
+| --- | --- | --- |
+| LOGIN-STALE | 非空 SUB 被上游拒绝 | 不保存、不报告成功，窗口等待重新认证 |
+| LOGIN-RECOVER | 校验超时/断网后恢复 | 同一窗口自动重试，验证有效后才保存 |
+| LOGIN-CANCEL | 校验期间关闭/退出/开始新尝试 | 迟到成功不能写回或清除新尝试 |
+| LOGIN-STORAGE | 保存失败或退出删除失败 | 返回明确失败，不伪报成功 |
+| LOGIN-ISOLATION | 两个原生窗口持有不同合成 SUB，再开第三个 | Cookie 互不污染，新窗口无旧凭证 |
+| LOGIN-ACCOUNT | 退出或切换账号时有旧请求未返回 | 立即清空旧显示，旧响应不能恢复它 |
+| LOGIN-LIVE | 实际交付 bundle 上完成首次登录及过期后重登 | 记录构建身份、日期、联系人请求恢复；需真实账号，未测单独列出 |
+
+
 `pnpm test:desktop` 必须搬移到系统临时目录，而不是仓库的 artifacts 子目录：后者会让 Node 沿父目录找到开发 node_modules，掩盖包内漏依赖。同样的理由，`runtime/adapters` 在系统临时目录里用 npm 装出后再复制进 payload，不在仓库内安装。最终构建会重新复制保留相对软链接的 runtime、逐条验证清单后签名，因为 Tauri resources 的目录复制会遗漏软链接（standalone 里的 pnpm 软链接与 adapter 树里的 npm `.bin` 软链接都在此列）。
 
 adapter 树带 Codex 与 Claude Code 的 darwin-arm64 原生二进制（各约 200 MB），payload 随之增大约 540 MB；这是 ADR-0003 D10 已接受的代价，验收时以 `manifest.adapters` 与包内清单核对 adapter 身份，不以体积判断。

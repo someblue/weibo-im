@@ -128,6 +128,7 @@ export default function Home() {
     markCurrentConversationAsRead,
     retryActiveConversationMessages,
     retryContacts,
+    sessionChanged,
     toggleMute,
   } = useImController({
     settings,
@@ -153,9 +154,8 @@ export default function Home() {
     void startWeiboLogin()
       .then((outcome) => {
         if (outcome.status === "ok") {
-          // The server re-reads the session file per request, so refreshing the list is the whole
-          // of "apply the new login" — there is nothing to restart and nothing to hand over.
-          retryContacts();
+          // Discard old account requests before loading the newly verified session.
+          sessionChanged();
           return;
         }
         if (outcome.status === "unsupported") {
@@ -169,7 +169,7 @@ export default function Home() {
       .finally(() => {
         setLoginPending(false);
       });
-  }, [addToast, retryContacts]);
+  }, [addToast, sessionChanged]);
 
   const handleLogout = useCallback(() => {
     void weiboLogout().then((outcome) => {
@@ -181,10 +181,10 @@ export default function Home() {
         addToast({ title: "退出登录", body: "请在桌面版应用中操作。" });
         return;
       }
-      // The credential is gone; the next read turns the list into the login prompt by itself.
-      retryContacts();
+      // Clear visible account data now, even if the next request is offline.
+      sessionChanged(true);
     });
-  }, [addToast, retryContacts]);
+  }, [addToast, sessionChanged]);
 
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);

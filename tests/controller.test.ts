@@ -401,3 +401,44 @@ describe("Search-scoped history extension", () => {
     expect(controller.getSnapshot().conversations["group:101"].messages).toHaveLength(11);
   });
 });
+
+describe("desktop session replacement", () => {
+  it("logout clears visible data immediately and ignores late old-account responses", async () => {
+    const pendingContacts = deferred<transport.ContactsResponse>();
+    const pendingMessages = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pendingContacts.promise);
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(pendingMessages.promise);
+    const refreshing = controller.refreshContacts();
+    const loading = controller.loadConversation();
+    controller.sessionChanged(true);
+    expect(controller.getSnapshot()).toMatchObject({
+      accountId: "", contacts: [], conversations: {}, selectedKey: null, contactsErrorCode: "SESSION_MISSING",
+    });
+    pendingContacts.resolve({ ok: true, accountId: "test-account", contacts, upstream: upstreamOk });
+    pendingMessages.resolve(page("101"));
+    await Promise.all([refreshing, loading]);
+    expect(controller.getSnapshot().accountId).toBe("");
+    expect(controller.getSnapshot().conversations).toEqual({});
+  });
+
+  it("verified re-login drops cached account state even when refreshing the new session fails", async () => {
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(new Error("offline"));
+    controller.sessionChanged();
+    expect(controller.getSnapshot().contacts).toEqual([]);
+    expect(controller.getSnapshot().conversations).toEqual({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().accountId).toBe("");
+    expect(controller.getSnapshot().contactsError).toBe("offline");
+  });
+
+  it("switching accounts loads only the newly verified account", async () => {
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true, accountId: "new-account", contacts: [], upstream: upstreamOk,
+    });
+    controller.sessionChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({
+      accountId: "new-account", contacts: [], conversations: {}, selectedKey: null,
+    });
+  });
+});

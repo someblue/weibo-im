@@ -32,6 +32,7 @@ export function useImController(options: ControllerOptions) {
     markCurrentConversationAsRead: controller.markCurrentConversationAsRead,
     retryActiveConversationMessages: controller.loadConversation,
     retryContacts: controller.refreshContacts,
+    sessionChanged: controller.sessionChanged,
     toggleMute: controller.toggleMute,
   };
 }

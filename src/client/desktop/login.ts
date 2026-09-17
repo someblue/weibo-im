@@ -31,34 +31,59 @@ async function invokeCommand<Result>(command: string, args?: Record<string, unkn
  * Resolves rather than throwing: "the user closed the window" is an ordinary outcome, not an
  * error, and the caller renders all four cases the same way — as a state, not as a stack trace.
  */
-export async function startWeiboLogin(options?: { fresh?: boolean }): Promise<LoginOutcome> {
+let activeLogin: Promise<LoginOutcome> | null = null;
+let sessionRevision = 0;
+
+const LOGIN_ERRORS: Record<string, string> = {
+  timeout: "登录超时，请重新打开登录窗口重试。",
+  already_running: "登录窗口已打开，请在该窗口完成登录。",
+  window_failed: "无法打开登录窗口，请重试。",
+  cookie_read_failed: "无法读取登录结果，请重新登录。",
+  validation_setup_failed: "无法启动登录验证，请重试。",
+  save_failed: "无法保存登录状态，请检查应用数据目录是否可写后重试。",
+  state_failed: "登录状态异常，请重启应用后重试。",
+};
+
+/** Coalesce double clicks; logout makes any late login response obsolete. */
+export function startWeiboLogin(): Promise<LoginOutcome> {
+  if (activeLogin) return activeLogin;
+  const revision = sessionRevision;
+  activeLogin = performLogin(revision).finally(() => { activeLogin = null; });
+  return activeLogin;
+}
+
+async function performLogin(revision: number): Promise<LoginOutcome> {
   if (!isDesktopApp()) {
     return { status: "unsupported" };
   }
   try {
     const summary = await invokeCommand<{ cookie_count: number; has_session: boolean }>(
-      "start_weibo_login",
-      { fresh: options?.fresh ?? false }
+      "start_weibo_login"
     );
+    if (revision !== sessionRevision) return { status: "cancelled" };
+    if (!summary?.has_session || !Number.isInteger(summary.cookie_count) || summary.cookie_count < 1) {
+      return { status: "failed", message: "登录尚未验证成功，请重试。" };
+    }
     return { status: "ok", cookieCount: summary.cookie_count };
   } catch (error) {
     const message = typeof error === "string" ? error : String(error);
-    if (message === "cancelled") {
+    if (message === "cancelled" || revision !== sessionRevision) {
       return { status: "cancelled" };
     }
-    return { status: "failed", message: message === "timeout" ? "登录超时，请重试" : message };
+    return { status: "failed", message: LOGIN_ERRORS[message] ?? "登录未完成，请重试。" };
   }
 }
 
-/** Drops the stored credential. Local history is kept; the same account reconnects to it. */
+/** Cancels pending login and drops the credential. Local history remains on disk. */
 export async function weiboLogout(): Promise<LoginOutcome> {
   if (!isDesktopApp()) {
     return { status: "unsupported" };
   }
+  sessionRevision += 1;
   try {
     await invokeCommand<null>("weibo_logout");
     return { status: "ok", cookieCount: 0 };
-  } catch (error) {
-    return { status: "failed", message: typeof error === "string" ? error : String(error) };
+  } catch {
+    return { status: "failed", message: "退出登录失败，登录状态可能仍被保留，请重试。" };
   }
 }

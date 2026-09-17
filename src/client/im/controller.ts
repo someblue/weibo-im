@@ -213,6 +213,17 @@ export class ImController {
       contactsLoading: false, contactsError: message, contactsErrorCode: code, upstream: null });
   }
 
+  /** A desktop credential change invalidates every outstanding response immediately. */
+  sessionChanged = (loggedOut = false) => {
+    this.contactsRequest?.abort();
+    this.contactsRequest = null;
+    if (this.contactsTimer) clearTimeout(this.contactsTimer);
+    this.contactsTimer = null;
+    this.resetAccount(loggedOut ? "尚未登录微博" : "", loggedOut ? "SESSION_MISSING" : null);
+    if (!loggedOut) void this.refreshContacts();
+    else this.scheduleContactsRefresh();
+  };
+
   private handleFailure(error: unknown): string {
     const message = error instanceof Error ? error.message : "请求失败，请重试";
     if (error instanceof transport.ImTransportError &&

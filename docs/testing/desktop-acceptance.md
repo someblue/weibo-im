@@ -24,10 +24,11 @@
 
 ### 登录质量门禁（S-35）
 
-每次修改登录/会话生命周期，先执行 `pnpm test:login`；macOS 桌面验收另执行 `pnpm test:login --native`。不能用浏览器 AUTH 提示测试代替原生窗口验证。
+每次修改登录/会话生命周期，先执行 `pnpm test:login`；macOS 桌面验收另执行 `pnpm test:login --native`。另运行 `pnpm exec playwright test tests/e2e/weibo-im-p0.spec.ts --grep 'AUTH-0|UX-02'` 覆盖无缓存、有缓存及网络失败的界面分支。浏览器测试不能替代原生窗口验证。
 
 | ID | 场景 | 必须证明 |
 | --- | --- | --- |
+| LOGIN-CACHED-AUTH | 上游 HTTP 200 / error_code=21301，有或无本地历史 | 均归类登录失效；有历史继续显示内容并提供登录按钮，不能提示断网；浏览器 AUTH-03 覆盖恢复闭环 |
 | LOGIN-STALE | 非空 SUB 被上游拒绝 | 不保存、不报告成功，窗口等待重新认证 |
 | LOGIN-RECOVER | 校验超时/断网后恢复 | 同一窗口自动重试，验证有效后才保存 |
 | LOGIN-CANCEL | 校验期间关闭/退出/开始新尝试 | 迟到成功不能写回或清除新尝试 |

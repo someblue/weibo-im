@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { buildMessageBody } from "@/domain/im/message-body";
 import { getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
-import { cn, formatSmartTime } from "@/lib/utils";
+import { cn, formatClockTime, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { MessageSegments } from "./MessageSegments";
 import { WeiboAvatar } from "./WeiboAvatar";
@@ -32,7 +32,11 @@ export interface MessagePresentation {
   domId: string;
   isSelf: boolean;
   isMentioned: boolean;
-  /** Same sender, same minute as the row above: the avatar and the sender line are suppressed. */
+  /**
+   * This row continues the run above it — same sender, same calendar day, nothing (a notice, the
+   * unread divider, a day separator) in between. The avatar and the sender line are drawn once per
+   * run, on its first row; every later row keeps only its own timestamp.
+   */
   isGroupContinued: boolean;
   /** Momentarily tinted because a search result just jumped here. */
   isFlashed: boolean;
@@ -120,8 +124,32 @@ export const MessageBubble = React.memo(function MessageBubble({
   const segments = useMemo(() => buildMessageBody(message), [message]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const isRecalled = presentation.kind === "recalled";
-  const timeLabel = formatSmartTime(message.time || message.created_at);
+  const rawTime = message.time || message.created_at;
+  const clockLabel = formatClockTime(rawTime);
+  const fullTimeLabel = formatSmartTime(rawTime);
   const senderName = getMessageSenderName(message) || "群成员";
+
+  /*
+   * The clock rides in the bottom-right corner of the bubble, on every row.
+   *
+   * When the body ends in text it is floated into that last paragraph, so a short message keeps
+   * the clock on its own line and a long one gets it tucked under the final words — either way it
+   * costs no extra row. A body that ends in an image or a card has no paragraph to join, so it
+   * falls back to a right-aligned line of its own.
+   */
+  const endsInText = segments.length > 0 && segments[segments.length - 1].kind === "text";
+  const timestamp = clockLabel ? (
+    <span
+      data-slot="message-time"
+      title={fullTimeLabel}
+      className={cn(
+        "font-mono text-3xs text-muted-foreground select-none",
+        endsInText ? "float-right ml-2 translate-y-1" : "mt-0.5 block text-right"
+      )}
+    >
+      {clockLabel}
+    </span>
+  ) : null;
 
   return (
     <div
@@ -129,17 +157,17 @@ export const MessageBubble = React.memo(function MessageBubble({
       data-message-kind={presentation.kind}
       id={presentation.domId}
       className={cn(
-        "group flex max-w-[85%] items-start gap-2.5 sm:max-w-[75%]",
-        isGroupContinued ? "mt-1" : "mt-3",
+        // Wider than the old 85/75 split: a long paragraph used to stop well short of the pane and
+        // leave a column of unused paper down the right-hand side.
+        "group flex max-w-[92%] items-start gap-2 sm:max-w-[88%]",
+        isGroupContinued ? "mt-0.5" : "mt-2.5",
         isSelf ? "ml-auto flex-row-reverse" : "mr-auto"
       )}
     >
       {isGroupContinued ? (
-        <div className="flex w-8 flex-shrink-0 items-center justify-center">
-          <span className="font-mono text-3xs text-muted-foreground opacity-0 transition-opacity select-none group-hover:opacity-100">
-            {timeLabel}
-          </span>
-        </div>
+        // A spacer, not a hover-revealed clock: the clock is in the bubble now, and the column has
+        // to stay reserved so a continued row lines up with the first row of its run.
+        <div className="w-8 flex-shrink-0" aria-hidden />
       ) : (
         <WeiboAvatar
           src={
@@ -155,16 +183,15 @@ export const MessageBubble = React.memo(function MessageBubble({
 
       <div className="flex min-w-0 flex-col">
         {!isSelf && !isGroupContinued && (
-          <div className="mb-1 flex items-center gap-1.5 px-1">
+          <div className="mb-0.5 flex items-center gap-1.5 px-1">
             <span className="text-xs font-semibold text-foreground">{senderName}</span>
-            <span className="font-mono text-2xs text-muted-foreground">{timeLabel}</span>
           </div>
         )}
 
         <div
           data-slot="message-bubble"
           className={cn(
-            "rounded-2xl border px-3.5 py-2 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+            "rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
             isSelf
               ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
               : isMentioned
@@ -199,7 +226,9 @@ export const MessageBubble = React.memo(function MessageBubble({
             segments={segments}
             highlightQuery={highlightQuery}
             onOpenImage={onOpenImage}
+            trailing={endsInText ? timestamp : undefined}
           />
+          {!endsInText && timestamp}
         </div>
       </div>
     </div>

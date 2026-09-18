@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ExternalLink, FileArchive, Image as ImageIcon } from "lucide-react";
+import { ExternalLink, FileArchive } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { MessageSegment } from "@/domain/im/message-body";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
@@ -59,10 +59,25 @@ interface MessageSegmentsProps {
    */
   highlightQuery?: string;
   onOpenImage: (url: string) => void;
+  /**
+   * Rendered as the last thing inside the last text segment — the bubble's timestamp.
+   *
+   * It has to be *inside* that paragraph, not after it: a floated span at the end of the flow
+   * shares the final line when that line has room and drops to its own line only when it does
+   * not, which is the whole point of putting the clock in the corner instead of on a row of its
+   * own. The caller passes it only when the last segment is text; see `MessageBubble`.
+   */
+  trailing?: React.ReactNode;
 }
 
-export function MessageSegments({ segments, highlightQuery, onOpenImage }: MessageSegmentsProps) {
+export function MessageSegments({
+  segments,
+  highlightQuery,
+  onOpenImage,
+  trailing,
+}: MessageSegmentsProps) {
   const query = highlightQuery?.trim() ?? "";
+  const lastIndex = segments.length - 1;
 
   return (
     <>
@@ -80,6 +95,7 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
                 text={segment.text}
                 ranges={query.length > 0 ? highlightRanges(segment.text, query) : []}
               />
+              {segmentIndex === lastIndex && trailing}
             </p>
           );
         }
@@ -95,7 +111,10 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
                 onOpenImage(segment.url);
               }}
               title="点击放大预览"
-              className="mt-1.5 h-auto w-full max-w-sm flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
+              // Half the previous edge (`max-w-sm` → `max-w-48`), and no caption strip: the strip
+              // repeated on every attachment what the cursor and the viewer already say, and cost
+              // a row of chrome per image in a stream that is being compacted.
+              className="mt-1.5 h-auto w-full max-w-48 flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
             >
               <span
                 className="relative block aspect-4/3 w-full overflow-hidden bg-muted"
@@ -109,13 +128,6 @@ export function MessageSegments({ segments, highlightQuery, onOpenImage }: Messa
                   fetchPriority="low"
                   className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101"
                 />
-              </span>
-              <span className="flex items-center justify-between border-t border-border bg-secondary/90 p-1.5 text-2xs text-muted-foreground">
-                <span className="flex items-center gap-1">
-                  <ImageIcon className="h-3 w-3 text-primary" />
-                  <span>微博图片</span>
-                </span>
-                <span>点击放大预览</span>
               </span>
             </Button>
           );

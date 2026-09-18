@@ -44,7 +44,7 @@ import {
   searchLoadedMessages,
   type SearchMatch,
 } from "@/domain/im/search";
-import { cn, formatSmartTime } from "@/lib/utils";
+import { cn, dayKeyOf, formatDayLabel, formatSmartTime } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
 import {
@@ -794,17 +794,28 @@ export const MessagePane = React.memo(function MessagePane({
             const isSameSender =
               previousMessage && String(currentSenderId) === String(previousSenderId);
 
-            const currentMinute = messageItem.time
-              ? Math.floor(messageItem.time / 60)
-              : messageItem.created_at;
-            const previousMinute = previousMessage
-              ? previousMessage.time
-                ? Math.floor(previousMessage.time / 60)
-                : previousMessage.created_at
+            /*
+             * A run is "same sender, same calendar day, uninterrupted".
+             *
+             * The boundary used to be the same *minute*, which meant the avatar and the sender
+             * line came back every time someone paused to think — the stream was mostly repeated
+             * identity. The day is the coarse boundary (and the one the separator below draws),
+             * and anything that visually breaks the column — a centred notice, the unread divider,
+             * the separator itself — ends the run too, so a resumed run re-introduces its sender.
+             */
+            const currentDayKey = dayKeyOf(messageItem.time || messageItem.created_at);
+            const previousDayKey = previousMessage
+              ? dayKeyOf(previousMessage.time || previousMessage.created_at)
               : "";
-            const isSameMinute = previousMessage && currentMinute === previousMinute;
+            const isSameDay = Boolean(
+              previousMessage && currentDayKey !== "" && currentDayKey === previousDayKey
+            );
+            const isDayStart = !isSameDay && currentDayKey !== "";
 
             const isUnreadFirst = hasUnreadAtOpen && messageIndex === unreadBoundaryIndex;
+            const previousKind = previousMessage ? resolveMessageKind(previousMessage) : null;
+            const isPreviousNotice =
+              previousKind === "system-notice" || previousKind === "join-notice";
 
             const presentation: MessagePresentation = {
               kind,
@@ -812,13 +823,29 @@ export const MessagePane = React.memo(function MessagePane({
               domId: messageDomId(messageIdentifier),
               isSelf,
               isMentioned: isMessageMention(messageItem, currentUser?.screen_name),
-              isGroupContinued: Boolean(isSameSender && isSameMinute && !isUnreadFirst),
+              isGroupContinued: Boolean(
+                isSameSender && isSameDay && !isUnreadFirst && !isDayStart && !isPreviousNotice
+              ),
               isFlashed: flashedMessageId === messageIdentifier,
             };
             const isNotice = kind === "system-notice" || kind === "join-notice";
 
             return (
               <React.Fragment key={messageIdentifier}>
+                {isDayStart && (
+                  <div
+                    data-testid={"day-separator-" + currentDayKey}
+                    data-slot="day-separator"
+                    className="my-3 flex items-center gap-3 select-none"
+                  >
+                    <div className="h-px flex-1 bg-border" />
+                    <span className="rounded-full border border-border bg-surface-raised px-2.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                      {formatDayLabel(messageItem.time || messageItem.created_at)}
+                    </span>
+                    <div className="h-px flex-1 bg-border" />
+                  </div>
+                )}
+
                 {isUnreadFirst && (
                   <div
                     ref={unreadDividerRef}

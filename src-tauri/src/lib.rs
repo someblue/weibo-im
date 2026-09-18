@@ -19,6 +19,10 @@ fn configured_dev_url(url: Option<tauri::Url>) -> std::io::Result<tauri::Url> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // The WebView has no usable Web Notification API of its own (WKWebView omits it
+        // entirely), so new-message banners reach the notification centre through this plugin.
+        // `capabilities/notification.json` is what lets the loopback page call it.
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             login::start_weibo_login,
             login::weibo_logout

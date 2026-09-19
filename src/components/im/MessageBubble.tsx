@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { buildMessageBody } from "@/domain/im/message-body";
 import { getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
-import { cn, formatClockTime, formatSmartTime } from "@/lib/utils";
+import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { MessageSegments } from "./MessageSegments";
 import { WeiboAvatar } from "./WeiboAvatar";
@@ -125,8 +125,9 @@ export const MessageBubble = React.memo(function MessageBubble({
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const isRecalled = presentation.kind === "recalled";
   const rawTime = message.time || message.created_at;
-  const clockLabel = formatClockTime(rawTime);
-  const fullTimeLabel = formatSmartTime(rawTime);
+  // `formatSmartTime` and not a bare clock: a message from another day has to say which day, the
+  // same way it did before the timestamp moved into the corner. Today's rows stay at `17:28`.
+  const timeLabel = formatSmartTime(rawTime);
   const senderName = getMessageSenderName(message) || "群成员";
 
   /*
@@ -138,16 +139,15 @@ export const MessageBubble = React.memo(function MessageBubble({
    * falls back to a right-aligned line of its own.
    */
   const endsInText = segments.length > 0 && segments[segments.length - 1].kind === "text";
-  const timestamp = clockLabel ? (
+  const timestamp = timeLabel ? (
     <span
       data-slot="message-time"
-      title={fullTimeLabel}
       className={cn(
         "font-mono text-3xs text-muted-foreground select-none",
         endsInText ? "float-right ml-2 translate-y-1" : "mt-0.5 block text-right"
       )}
     >
-      {clockLabel}
+      {timeLabel}
     </span>
   ) : null;
 

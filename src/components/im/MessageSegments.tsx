@@ -111,10 +111,20 @@ export function MessageSegments({
                 onOpenImage(segment.url);
               }}
               title="点击放大预览"
-              // Half the previous edge (`max-w-sm` → `max-w-48`), and no caption strip: the strip
-              // repeated on every attachment what the cursor and the viewer already say, and cost
-              // a row of chrome per image in a stream that is being compacted.
-              className="mt-1.5 h-auto w-full max-w-48 flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
+              /*
+               * A fixed edge, not `w-full max-w-48`.
+               *
+               * The bubble is shrink-to-fit, so a percentage width on its only child has nothing
+               * to resolve against and the card collapsed to whatever the image contributed —
+               * roughly 33px while the lazy image was still undecoded, snapping to full size only
+               * once something (opening the viewer) forced the decode. A fixed width is the same
+               * box in both states. `max-w-full` keeps it from overflowing a narrow pane.
+               *
+               * Half the previous edge, and no caption strip: the strip repeated on every
+               * attachment what the cursor and the viewer already say, and cost a row of chrome
+               * per image in a stream that is being compacted.
+               */
+              className="mt-1.5 h-auto w-48 max-w-full flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
             >
               <span
                 className="relative block aspect-4/3 w-full overflow-hidden bg-muted"

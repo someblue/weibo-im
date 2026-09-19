@@ -65,23 +65,6 @@ export function formatSmartTime(timeInput?: number | string): string {
 }
 
 /**
- * Just the clock, `17:28`, for the timestamp that now rides in the corner of every bubble.
- *
- * The date is deliberately absent: the day a message belongs to is carried once by the day
- * separator above its run, so repeating it on every row would spend the width the dense layout is
- * trying to reclaim. An unparseable value falls back to whatever upstream sent, same as
- * `formatSmartTime`, rather than printing an empty corner.
- */
-export function formatClockTime(timeInput?: number | string): string {
-  if (!timeInput) return "";
-  const date = parseTimeInput(timeInput);
-  if (!date) {
-    return String(timeInput);
-  }
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
-/**
  * The local calendar day a timestamp falls on, `2026-09-17`.
  *
  * Grouping compares these strings rather than raw offsets: "the same day" is a local-calendar

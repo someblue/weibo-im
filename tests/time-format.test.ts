@@ -1,16 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  dayKeyOf,
-  formatClockTime,
-  formatDayLabel,
-  formatSmartTime,
-  parseTimeInput,
-} from "@/lib/utils";
+import { dayKeyOf, formatDayLabel, formatSmartTime, parseTimeInput } from "@/lib/utils";
 
 /**
- * The dense message layout reads one instant three ways — the clock in the bubble corner, the day
- * label on the separator, and the day key that decides where a run of messages ends. They are only
- * consistent because they share `parseTimeInput`, and the parts that are actually easy to get
+ * The dense message layout reads one instant three ways — the timestamp in the bubble corner, the
+ * day label on the separator, and the day key that decides where a run of messages ends. They are
+ * only consistent because they share `parseTimeInput`, and the parts that are actually easy to get
  * wrong (seconds vs milliseconds, a local midnight boundary) are exercised here.
  *
  * Every timestamp is built with `new Date(y, m, d, ...)` and handed over in milliseconds, so the
@@ -52,19 +46,6 @@ describe("parseTimeInput", () => {
     expect(parseTimeInput("13:24")).toBeNull();
     expect(parseTimeInput("")).toBeNull();
     expect(parseTimeInput(undefined)).toBeNull();
-  });
-});
-
-describe("formatClockTime", () => {
-  it("prints a zero-padded local clock and nothing else, whatever the day", () => {
-    expect(formatClockTime(localTime(2026, 9, 17, 9, 5))).toBe("09:05");
-    // Two years back: still just the clock — the day is the separator's job, not the bubble's.
-    expect(formatClockTime(localTime(2024, 1, 2, 23, 59))).toBe("23:59");
-  });
-
-  it("echoes an unparseable value rather than leaving the corner blank", () => {
-    expect(formatClockTime("13:24")).toBe("13:24");
-    expect(formatClockTime(undefined)).toBe("");
   });
 });
 

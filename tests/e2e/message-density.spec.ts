@@ -117,7 +117,7 @@ async function openDenseConversation(page: Page) {
 }
 
 test.describe("S-43 dense message stream", () => {
-  test("DENSE-01: every bubble carries its own clock, in the corner", async ({ page }) => {
+  test("DENSE-01: every bubble carries its own timestamp, in the corner", async ({ page }) => {
     await openDenseConversation(page);
 
     for (const message of DENSITY_MESSAGES) {
@@ -127,7 +127,10 @@ test.describe("S-43 dense message stream", () => {
       }
       const clock = getClock(page, message.id);
       await expect(clock).toHaveCount(1);
-      await expect(clock).toHaveText(/^\d{2}:\d{2}$/);
+      // Today is bare clock; any other day says which day, as it did before the move to the
+      // corner. A row from yesterday showing only `13:13` is the regression this pins.
+      const isToday = message.time >= localSeconds(TODAY, 0, 0);
+      await expect(clock).toHaveText(isToday ? /^\d{2}:\d{2}$/ : /^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
     }
 
     /*
@@ -199,6 +202,7 @@ test.describe("S-43 dense message stream", () => {
       .locator('[data-slot="message-image"]')
       .boundingBox();
     expect(card).not.toBeNull();
+    expect(card!.width).toBeGreaterThan(180);
     expect(card!.width).toBeLessThanOrEqual(200);
     await expect(getMessageItem(page, "7009")).not.toContainText("微博图片");
     await expect(getMessageItem(page, "7009")).not.toContainText("点击放大预览");
@@ -207,5 +211,63 @@ test.describe("S-43 dense message stream", () => {
     const screenshotPath = testInfo.outputPath("dense-04-stream.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });
     expect(screenshotPath).toBeDefined();
+  });
+
+  test("DENSE-05: the image card is full size before its bytes arrive, not after", async ({ page }) => {
+    /*
+     * The card used to be `w-full max-w-48` inside a shrink-to-fit bubble, so its width came from
+     * whatever the image contributed: about 33px while a lazy image was still undecoded, snapping
+     * to full size only once something forced the decode — which is what opening the viewer did.
+     * The reader saw a thumbnail the size of a favicon until they clicked it.
+     */
+    let releaseImage: () => void = () => {};
+    const imageGate = new Promise<void>((resolve) => {
+      releaseImage = resolve;
+    });
+
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": DENSITY_GROUP_101 },
+      contactsResponse: {
+        ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: [
+          { ...SYNTHETIC_CONTACT_GROUP_101, unread_count: 0 },
+          ...SYNTHETIC_CONTACTS_RESPONSE.contacts.slice(1),
+        ],
+      },
+    });
+
+    // Held back after the mocks are installed, so this route wins for the attachment only.
+    await page.route("**/api/avatar*", async (route, requestItem) => {
+      const target = new URL(requestItem.url()).searchParams.get("url") ?? "";
+      if (!target.includes("density-sample")) {
+        await route.fallback();
+        return;
+      }
+      await imageGate;
+      // A portrait phone screenshot: the shape whose intrinsic width used to decide the card.
+      await route.fulfill({
+        status: 200,
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1624"><rect width="750" height="1624" fill="#7c8ea8"/></svg>',
+      });
+    });
+
+    await page.goto("/");
+    const card = getMessageItem(page, "7009").locator('[data-slot="message-image"]');
+    await expect(card).toBeVisible();
+
+    const undecided = await card.boundingBox();
+    expect(undecided).not.toBeNull();
+    expect(undecided!.width).toBeGreaterThan(180);
+
+    releaseImage();
+    await expect
+      .poll(() => card.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth))
+      .toBeGreaterThan(0);
+
+    // And the decode does not move it either: one box in both states.
+    const decoded = await card.boundingBox();
+    expect(decoded!.width).toBeCloseTo(undecided!.width, 0);
+    expect(decoded!.height).toBeCloseTo(undecided!.height, 0);
   });
 });

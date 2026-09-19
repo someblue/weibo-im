@@ -18,7 +18,9 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
+  NotificationPermissionState,
   playMessageSound,
+  readNotificationPermission,
   requestNotificationPermission,
   sendDesktopNotification,
 } from "@/client/im/notifications";
@@ -40,7 +42,10 @@ interface SettingsModalProps {
 /** Every block in this dialog is the same inset card; only its contents differ. */
 const SETTING_CARD_CLASSES = "rounded-xl border border-border bg-background p-3.5";
 
-const PERMISSION_BADGES: Record<NotificationPermission, { label: string; className: string }> = {
+const PERMISSION_BADGES: Record<
+  NotificationPermissionState,
+  { label: string; className: string }
+> = {
   granted: {
     label: "已授权 (Granted)",
     className: "border-success/40 bg-success/10 text-success",
@@ -53,14 +58,17 @@ const PERMISSION_BADGES: Record<NotificationPermission, { label: string; classNa
     label: "待授权 (Default)",
     className: "border-warning-border bg-warning-surface text-warning",
   },
+  "system-managed": {
+    label: "系统管理 (System)",
+    className: "border-primary/40 bg-primary/10 text-primary",
+  },
 };
 
-function readNotificationPermission(): NotificationPermission {
-  if (typeof window !== "undefined" && "Notification" in window) {
-    return Notification.permission;
-  }
-  return "default";
-}
+const DELIVERY_MESSAGES = {
+  delivered: "已发送，请查看系统通知中心。",
+  unsupported: "当前浏览器不支持系统通知，只能使用应用内提醒。",
+  denied: "浏览器尚未授予通知权限。",
+} as const;
 
 function SettingRow({
   id,
@@ -106,26 +114,42 @@ export function SettingsModal({
   onLogout,
   loginPending = false,
 }: SettingsModalProps) {
-  const [permission, setPermission] = useState<NotificationPermission>(readNotificationPermission);
+  const [permission, setPermission] = useState<NotificationPermissionState>(
+    readNotificationPermission
+  );
+  const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
   const permissionBadge = PERMISSION_BADGES[permission];
+  // On the desktop the plugin answers every permission request with "granted"; the switch that
+  // decides whether a banner appears is in the operating system, so there is nothing to request.
+  const canSendNotifications = permission === "granted" || permission === "system-managed";
 
   const handleRequestPermission = async () => {
     const result = await requestNotificationPermission();
     setPermission(result);
     if (result === "granted") {
-      sendDesktopNotification("微博私信桌面端", {
+      await sendDesktopNotification("微博私信桌面端", {
         body: "系统桌面通知已成功开启！新消息将实时推送提醒。",
       });
     }
   };
 
-  const handleTestNotification = () => {
+  /*
+   * The only place a delivery failure can be seen. Everywhere else the in-app toast covers for it,
+   * which is exactly how a broken notification channel stayed invisible before.
+   */
+  const handleTestNotification = async () => {
     if (settings.soundEnabled) {
       playMessageSound();
     }
-    sendDesktopNotification("微博即时通知", {
+    setDeliveryNote(null);
+    const outcome = await sendDesktopNotification("微博即时通知", {
       body: "【测试通知】收到一条测试即时消息！",
     });
+    setDeliveryNote(
+      outcome.status === "failed"
+        ? `发送失败：${outcome.message}`
+        : DELIVERY_MESSAGES[outcome.status]
+    );
   };
 
   return (
@@ -195,11 +219,21 @@ export function SettingsModal({
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              在后台或窗口失焦时，通过操作系统通知中心弹出新消息横幅。
+              {permission === "system-managed"
+                ? "在后台或窗口失焦时，通过系统通知中心弹出新消息横幅；是否允许由操作系统的通知设置决定。"
+                : "在后台或窗口失焦时，通过操作系统通知中心弹出新消息横幅。"}
             </p>
 
-            {permission === "granted" ? (
-              <Button type="button" size="sm" variant="outline" onClick={handleTestNotification}>
+            {canSendNotifications ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  void handleTestNotification();
+                }}
+                data-testid="settings-test-notification"
+              >
                 <Bell className="size-3 text-primary" />
                 发送测试通知
               </Button>
@@ -213,6 +247,12 @@ export function SettingsModal({
               >
                 授予系统通知权限
               </Button>
+            )}
+
+            {deliveryNote && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {deliveryNote}
+              </p>
             )}
           </div>
         </div>

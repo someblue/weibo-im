@@ -7,7 +7,7 @@ import {
 } from "@/domain/im/conversation";
 import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import * as transport from "@/client/im/transport";
-import { playMessageSound, sendDesktopNotification } from "@/client/im/notifications";
+import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 
 export interface ConversationViewState {
   messages: WeiboMessage[];
@@ -512,7 +512,7 @@ export class ImController {
     if ((settings.notifyOnMentionOnly && !mention) || ((settings.doNotDisturb || contact.isMuted) && !mention)) return;
     const body = `${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();
-    if (settings.desktopNotification) sendDesktopNotification(contact.user.name, { body, tag: identity });
+    if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });
     this.options.onToast({ title: contact.user.name, body, isMention: mention });
   }
 }

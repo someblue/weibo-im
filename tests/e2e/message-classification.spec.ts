@@ -1,0 +1,107 @@
+import { expect, test } from "@playwright/test";
+import { setupDeterministicMocks } from "./helpers/mock-network";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
+
+const CLASSIFICATION_MESSAGES = {
+  ok: true,
+  accountId: SYNTHETIC_ACCOUNT_ID,
+  conversationKey: "group:101",
+  messages: [
+    {
+      id: "9101",
+      mid: "9101",
+      type: 321,
+      text: "本周不再接受新人入群，麻烦不要转发邀请",
+      content: "本周不再接受新人入群，麻烦不要转发邀请",
+      time: 1700000510,
+      sender_id: "9001",
+      from_uid: "9001",
+      sender_screen_name: "群主甲",
+      recall_status: 0,
+      isSelf: false,
+    },
+    {
+      id: "9102",
+      mid: "9102",
+      type: 321,
+      text: "我想加入群聊，应该联系谁？",
+      content: "我想加入群聊，应该联系谁？",
+      time: 1700000520,
+      sender_id: "9002",
+      from_uid: "9002",
+      sender_screen_name: "成员乙",
+      recall_status: 0,
+      isSelf: false,
+    },
+    {
+      id: "9103",
+      mid: "9103",
+      type: 322,
+      text: "新成员加入群聊",
+      content: "新成员加入群聊",
+      time: 1700000530,
+      sender_id: "0",
+      from_uid: "0",
+      sender_screen_name: "",
+      isSelf: false,
+    },
+    {
+      id: "9104",
+      mid: "9104",
+      type: 344,
+      text: "成员乙撤回了一条消息",
+      content: "成员乙撤回了一条消息",
+      time: 1700000540,
+      sender_id: "9002",
+      from_uid: "9002",
+      sender_screen_name: "成员乙",
+      recall_status: 1,
+      isSelf: false,
+    },
+    {
+      id: "9105",
+      mid: "9105",
+      sub_type: 101,
+      text: "涉及资金问题请务必提高警惕",
+      content: "涉及资金问题请务必提高警惕",
+      time: 1700000550,
+      sender_id: "0",
+      from_uid: "0",
+      sender_screen_name: "系统通知",
+      isSelf: false,
+    },
+  ],
+  upstream: SYNTHETIC_UPSTREAM_OK,
+  hasMore: false,
+  nextCursor: null,
+};
+
+test("phrase-matching chat stays an authored bubble while typed notices keep their shapes", async ({
+  page,
+}) => {
+  await setupDeterministicMocks(page, {
+    messagesMap: { "101": CLASSIFICATION_MESSAGES },
+  });
+
+  await page.goto("/");
+
+  for (const messageId of ["9101", "9102"]) {
+    const row = page.getByTestId("message-" + messageId);
+    await expect(row).toHaveAttribute("data-message-kind", "chat");
+    await expect(row.locator('[data-slot="message-bubble"]')).toBeVisible();
+  }
+  await expect(page.getByTestId("message-9101")).toContainText("群主甲");
+  await expect(page.getByTestId("message-9102")).toContainText("成员乙");
+
+  const joinNotice = page.getByTestId("message-9103");
+  await expect(joinNotice).toHaveAttribute("data-message-kind", "join-notice");
+  await expect(joinNotice.locator('[data-slot="message-bubble"]')).toHaveCount(0);
+
+  const recall = page.getByTestId("message-9104");
+  await expect(recall).toHaveAttribute("data-message-kind", "recalled");
+  await expect(recall).toContainText("已撤回");
+
+  const systemNotice = page.getByTestId("message-9105");
+  await expect(systemNotice).toHaveAttribute("data-message-kind", "system-notice");
+  await expect(systemNotice.locator('[data-slot="message-bubble"]')).toHaveCount(0);
+});

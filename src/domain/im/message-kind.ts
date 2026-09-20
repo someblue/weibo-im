@@ -64,16 +64,15 @@ const SYSTEM_SENDER_NAMES = new Set<string>([
   "微博管理员",
 ]);
 
-/*
- * Join announcements upstream sends without a dedicated envelope type.
+/**
+ * Upstream envelope type dedicated to join announcements.
  *
- * Substring matching here is a known imprecision carried over unchanged: a member writing
- * "谁能拉我入群" is read as a join notice and rendered as a centred line rather than as their
- * message. Tightening it needs real upstream samples to avoid trading this false positive for a
- * false negative, and this issue reported neither — so it is recorded rather than guessed at.
- * `type === 322` is the reliable signal and is checked first.
+ * Message bodies are not evidence here. Ordinary group messages legitimately discuss whether
+ * someone may "入群" or how to "加入群聊", and the official client renders those records with
+ * their author as regular chat. Inferring a platform event from those words discards that author
+ * and body presentation. Keep the decision on the typed envelope instead.
  */
-const JOIN_NOTICE_PHRASES = ["加入群聊", "加入了群聊", "入群"];
+const JOIN_NOTICE_TYPE = 322;
 
 /** Upstream envelope type dedicated to recall tombstones. */
 const RECALL_TYPE = 344;
@@ -130,11 +129,7 @@ function hasSystemNoticeEvidence(message: ClassifiableMessage): boolean {
 }
 
 function hasJoinNoticeEvidence(message: ClassifiableMessage): boolean {
-  if (message.type === 322) {
-    return true;
-  }
-  const body = bodyOf(message);
-  return JOIN_NOTICE_PHRASES.some((phrase) => body.includes(phrase));
+  return message.type === JOIN_NOTICE_TYPE;
 }
 
 /**

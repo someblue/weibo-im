@@ -70,13 +70,40 @@ describe("classifyMessage", () => {
     ).toBe("system-notice");
   });
 
-  it("ranks join notices above recall evidence and below system notices", () => {
+  it("recognizes typed join notices and ranks them below system notices", () => {
     expect(classifyMessage({ type: 322, content: "新成员加入群聊" })).toBe("join-notice");
-    expect(classifyMessage({ content: "小明加入了群聊", from_uid: 9001 })).toBe("join-notice");
     // Join phrase plus a system sender: the system notice wins.
     expect(
-      classifyMessage({ content: "小明加入了群聊", from_user: { name: "微博群助手" } })
+      classifyMessage({ type: 322, content: "新成员加入群聊", from_user: { name: "微博群助手" } })
     ).toBe("system-notice");
+  });
+
+  it("does not infer a join notice from words inside ordinary chat", () => {
+    for (const content of [
+      "本周不再接受新人入群，麻烦不要转发邀请",
+      "我想加入群聊，应该联系谁？",
+      "我已经加入了群聊，晚点发资料",
+      "谁能拉我入群",
+    ]) {
+      expect(classifyMessage({ type: 321, content, from_uid: 9001 })).toBe("chat");
+    }
+    expect(classifyMessage({ content: "小明加入了群聊", from_uid: 9001 })).toBe("chat");
+  });
+
+  it("keeps the sender and chat kind when normalizing a phrase-matching group message", () => {
+    const normalized = normalizeMessage({
+      id: "7003",
+      type: 321,
+      content: "暂不安排新人入群，请把合适的候选发来看看",
+      time: 1700000300,
+      from_uid: 9001,
+      from_user: { id: 9001, screen_name: "群主" },
+      recall_status: 0,
+    });
+
+    expect(normalized.kind).toBe("chat");
+    expect(normalized.isJoinNotice).toBe(false);
+    expect(normalized.from_user?.screen_name).toBe("群主");
   });
 
   it("classifies an ordinary chat message as chat", () => {

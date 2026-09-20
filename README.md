@@ -56,6 +56,8 @@ UI (src/components/im)
 
 ## 开发与检查
 
+开发前阅读 [AGENTS.md](AGENTS.md) 和 [协作与交付流程](docs/development-workflow.md)：统一在 `main` 开发，由主 agent 创建并分发 Multica 任务、协调依赖与冲突；执行 agent 交接后，经主 agent computer use 验收通过，才以独立 commit 提交。
+
 ```bash
 pnpm dev
 pnpm test

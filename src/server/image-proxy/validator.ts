@@ -8,6 +8,11 @@ export interface ValidatedImageTarget {
 }
 
 const SINAIMG_HOST_PATTERN = /^([a-z0-9-]+\.)?sinaimg\.cn$/i;
+// Expression assets live on `sinajs.cn`, outside the existing Sina image-host allowlist. Admit
+// only the exact public directory and filename grammar used by official IM, not the whole host.
+const WEIBO_EMOTICON_HOST = "img.t.sinajs.cn";
+const WEIBO_EMOTICON_PATH_PATTERN =
+  /^\/t4\/appstyle\/expression\/emimage\/[0-9A-Za-z]+\.png$/;
 const IPV4_PATTERN = /^\d+\.\d+\.\d+\.\d+$/;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
@@ -54,6 +59,20 @@ export function validateImageUrl(rawUrlString: string): ValidatedImageTarget {
       category: "public-avatar",
       url: parsedUrl,
     };
+  }
+
+  if (hostname === WEIBO_EMOTICON_HOST) {
+    if (
+      WEIBO_EMOTICON_PATH_PATTERN.test(parsedUrl.pathname) &&
+      parsedUrl.search.length === 0 &&
+      parsedUrl.hash.length === 0
+    ) {
+      return {
+        category: "public-avatar",
+        url: parsedUrl,
+      };
+    }
+    throw new InvalidParamsError("Unsupported Weibo emoticon image path");
   }
 
   if (hostname === "upload.api.weibo.com" || hostname === "api.weibo.com") {

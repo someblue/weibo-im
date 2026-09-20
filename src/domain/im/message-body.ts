@@ -12,10 +12,11 @@
  */
 
 import type { WeiboUrlObject } from "@/types/im";
+import { parseWeiboEmoticons, type MessageTextRun } from "./emoticon";
 import { MessageImageSource, resolveImageUrl } from "./message";
 
 export type MessageSegment =
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; runs?: MessageTextRun[] }
   | { kind: "image"; url: string }
   /** A non-image attachment. `url` is the upstream `msget` address; we do not fetch it. */
   | { kind: "file"; url: string; label: string }
@@ -90,6 +91,13 @@ function bodyOf(message: MessageBodySource): string {
   return (message.content || message.text || "").trim();
 }
 
+function toTextSegment(text: string): TextSegment {
+  const runs = parseWeiboEmoticons(text);
+  return runs.some((run) => run.kind === "emoticon")
+    ? { kind: "text", text, runs }
+    : { kind: "text", text };
+}
+
 function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
   const article = urlObject.object?.object;
   const image = article?.image;
@@ -124,7 +132,7 @@ export function buildMessageBody(message: MessageBodySource): MessageSegment[] {
   const bodyIsPlaceholder = IMAGE_PLACEHOLDER_BODIES.has(body);
 
   if (body.length > 0 && !(bodyIsPlaceholder && attachmentUrl && isImage)) {
-    segments.push({ kind: "text", text: body });
+    segments.push(toTextSegment(body));
   }
   if (attachmentUrl) {
     segments.push(

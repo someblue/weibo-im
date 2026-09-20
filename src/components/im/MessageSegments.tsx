@@ -3,7 +3,8 @@
 import React from "react";
 import { ExternalLink, FileArchive } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { MessageSegment } from "@/domain/im/message-body";
+import type { MessageSegment, TextSegment } from "@/domain/im/message-body";
+import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
 
@@ -50,6 +51,61 @@ function toProxiedUrl(rawUrl: string): string {
   return "/api/avatar?url=" + encodeURIComponent(rawUrl);
 }
 
+interface MessageEmoticonProps {
+  run: Extract<MessageTextRun, { kind: "emoticon" }>;
+}
+
+/** A missing/retired CDN asset falls back to the source token instead of a broken image. */
+function MessageEmoticon({ run }: MessageEmoticonProps) {
+  const [failed, setFailed] = React.useState(false);
+
+  if (failed) {
+    return <>{run.marker}</>;
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- proxied upstream emoticon.
+    <img
+      src={toProxiedUrl(run.url)}
+      alt=""
+      data-slot="message-emoticon"
+      loading="lazy"
+      decoding="async"
+      className="inline-block h-[18px] w-[18px] object-contain align-[-3px]"
+      onError={() => {
+        setFailed(true);
+      }}
+    />
+  );
+}
+
+function TextSegmentContent({ segment, query }: { segment: TextSegment; query: string }) {
+  if (!segment.runs) {
+    return (
+      <HighlightedText
+        text={segment.text}
+        ranges={query.length > 0 ? highlightRanges(segment.text, query) : []}
+      />
+    );
+  }
+
+  return (
+    <>
+      {segment.runs.map((run, runIndex) =>
+        run.kind === "emoticon" ? (
+          <MessageEmoticon key={`${run.marker}-${runIndex}`} run={run} />
+        ) : (
+          <HighlightedText
+            key={runIndex}
+            text={run.text}
+            ranges={query.length > 0 ? highlightRanges(run.text, query) : []}
+          />
+        )
+      )}
+    </>
+  );
+}
+
 interface MessageSegmentsProps {
   segments: MessageSegment[];
   /**
@@ -91,10 +147,7 @@ export function MessageSegments({
               // authored with newlines and HTML collapses them by default.
               className="break-words whitespace-pre-wrap"
             >
-              <HighlightedText
-                text={segment.text}
-                ranges={query.length > 0 ? highlightRanges(segment.text, query) : []}
-              />
+              <TextSegmentContent segment={segment} query={query} />
               {segmentIndex === lastIndex && trailing}
             </p>
           );

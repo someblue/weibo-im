@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
+import {
+  fileManagerCommand,
+  revealRecordedAttachment,
+  runFileManager,
+} from "@/server/file-download/download-records";
 import { MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
+import { resetStoreForTests } from "@/server/store";
 
 const attachment = "https://upload.api.weibo.com/2/mss/msget?fid=known_file_42&source=209678993";
 const temporaryDirectories: string[] = [];
@@ -21,11 +28,15 @@ function saveRequest({
   host = "localhost",
   origin = "http://localhost",
   requestUrl = "http://localhost/api/file",
+  action = "download",
+  messageId = "9201",
   url = attachment,
 }: {
   host?: string;
   origin?: string | null;
   requestUrl?: string;
+  action?: string;
+  messageId?: string;
   url?: string;
 } = {}): NextRequest {
   const headers: Record<string, string> = { "Content-Type": "application/json", Host: host };
@@ -33,15 +44,17 @@ function saveRequest({
   return new NextRequest(requestUrl, {
     method: "POST",
     headers,
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ action, messageId, url }),
   });
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  resetStoreForTests();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -98,25 +111,174 @@ describe("file attachment download boundary", () => {
 
     // Packaged Next may synthesize nextUrl from an internal localhost base while the real request
     // authority and WebView Origin are both the desktop address. This exact shape failed natively.
-    const packagedRequest = () => saveRequest({
+    const packagedRequest = (messageId: string) => saveRequest({
       host: "127.0.0.1:43183",
       origin: "http://127.0.0.1:43183",
       requestUrl: "http://localhost:3000/api/file",
+      messageId,
     });
-    const first = await saveRoute(packagedRequest());
+    const first = await saveRoute(packagedRequest("9201"));
     expect(first.status).toBe(200);
-    expect(await first.json()).toEqual({
+    expect(await first.json()).toMatchObject({
       ok: true,
       file: { byteLength: 15, filename: "九月操作心得.docx" },
+      download: { status: "saved" },
     });
     expect(readFileSync(path.join(directory, "九月操作心得.docx"), "utf8")).toBe("real file bytes");
 
-    const second = await saveRoute(packagedRequest());
-    expect(await second.json()).toEqual({
+    const second = await saveRoute(packagedRequest("9202"));
+    expect(await second.json()).toMatchObject({
       ok: true,
       file: { byteLength: 15, filename: "九月操作心得 (1).docx" },
+      download: { status: "saved" },
     });
     expect(readdirSync(directory).sort()).toEqual(["九月操作心得 (1).docx", "九月操作心得.docx"]);
+  });
+
+  it("coalesces duplicate clicks for one attachment before writing a second file", async () => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
+    const directory = temporaryDownloadDirectory();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetchMock = vi.fn(async () => {
+      await gate;
+      return new Response("one saved body", {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-disposition": "attachment; filename=duplicate.bin",
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = saveRoute(saveRequest());
+    const second = saveRoute(saveRequest());
+    release();
+    const responses = await Promise.all([first, second]);
+    const payloads = await Promise.all(responses.map((response) => response.clone().json()));
+
+    expect(payloads).toEqual([
+      expect.objectContaining({ ok: true }),
+      expect.objectContaining({ ok: true }),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readdirSync(directory)).toEqual(["duplicate.bin"]);
+    expect(await responses[0].json()).toEqual(await responses[1].json());
+  });
+
+  it("restores the real collision path after restart, then forgets a moved file", async () => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
+    const directory = temporaryDownloadDirectory();
+    vi.stubEnv("WEIBO_IM_DB", path.join(directory, "records.sqlite"));
+    resetStoreForTests();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("saved bytes", {
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87%20%E6%8A%A5%E5%91%8A%20%28%E6%9C%80%E7%BB%88%29%231.bin",
+      },
+    })));
+
+    const saved = await saveRoute(saveRequest());
+    expect((await saved.json()).file.filename).toBe("中文 报告 (最终)#1.bin");
+    resetStoreForTests();
+
+    const statusUrl = "http://localhost/api/file?statusOnly=1&messageId=9201&url=" +
+      encodeURIComponent(attachment);
+    const restored = await metadataRoute(new NextRequest(statusUrl));
+    expect(await restored.json()).toMatchObject({
+      ok: true,
+      file: { filename: "中文 报告 (最终)#1.bin", byteLength: 11 },
+      download: { status: "saved" },
+    });
+
+    renameSync(
+      path.join(directory, "中文 报告 (最终)#1.bin"),
+      path.join(directory, "moved.bin")
+    );
+    const stale = await metadataRoute(new NextRequest(statusUrl));
+    expect(await stale.json()).toEqual({ ok: true, file: null, download: null });
+  });
+
+  it("uses fixed Finder and Explorer selection commands without a shell or client path", async () => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
+    const specialPath = "/Users/test/Downloads/中文 report & final (1).zip";
+    expect(fileManagerCommand(specialPath, "darwin")).toEqual({
+      command: "open",
+      args: ["-R", specialPath],
+    });
+    expect(fileManagerCommand("C:\\Users\\test\\Downloads\\中文 report, & final (1).zip", "win32"))
+      .toEqual({
+        command: "explorer.exe",
+        args: ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      });
+
+    const directory = temporaryDownloadDirectory();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("reveal bytes", {
+      headers: {
+        "content-type": "application/zip",
+        "content-disposition": "attachment; filename=reveal.zip",
+      },
+    })));
+    await saveRoute(saveRequest());
+    const run = vi.fn().mockResolvedValue(undefined);
+    await expect(revealRecordedAttachment(
+      { messageId: "9201", attachmentUrl: attachment },
+      { directory, platform: "win32", run }
+    )).resolves.toMatchObject({ filename: "reveal.zip" });
+    expect(run).toHaveBeenCalledWith(
+      "explorer.exe",
+      [`/select,${path.join(directory, "reveal.zip")}`]
+    );
+  });
+
+  it("hands a long-lived Explorer process off within a bounded startup window", async () => {
+    vi.useFakeTimers();
+    class FakeChild extends EventEmitter {
+      kill = vi.fn(() => true);
+      unref = vi.fn();
+    }
+    const child = new FakeChild();
+    const start = vi.fn(() => child);
+    const outcome = runFileManager(
+      "explorer.exe",
+      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      { handoffMs: 50, start: start as never }
+    );
+    child.emit("spawn");
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(outcome).resolves.toBeUndefined();
+    expect(start).toHaveBeenCalledWith(
+      "explorer.exe",
+      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      { shell: false, stdio: "ignore", windowsHide: true }
+    );
+    expect(child.unref).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("invalidates a deletion that races the file-manager launch", async () => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
+    const directory = temporaryDownloadDirectory();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("race bytes", {
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": "attachment; filename=race.bin",
+      },
+    })));
+    await saveRoute(saveRequest());
+
+    const reveal = revealRecordedAttachment(
+      { messageId: "9201", attachmentUrl: attachment },
+      {
+        directory,
+        platform: "darwin",
+        run: async () => {
+          renameSync(path.join(directory, "race.bin"), path.join(directory, "race-moved.bin"));
+        },
+      }
+    );
+    await expect(reveal).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND" });
   });
 
   it("gives callers an explicit error for expired links, unsafe redirects, and empty bodies", async () => {

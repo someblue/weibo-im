@@ -24,6 +24,7 @@ import {
   searchPreservedText,
   searchPreservedTextAsync,
   selectMessageWindow,
+  storeGlobals,
   updateAgentSession,
   upsertMessages,
 } from "@/server/store";
@@ -65,6 +66,7 @@ describe("store schema", () => {
     expect(names).toContain("messages");
     expect(names).toContain("message_ranges");
     expect(names).toContain("agent_sessions");
+    expect(names).toContain("downloaded_files");
     expect(names).toContain("schema_version");
 
     // A second connection over the same schema must be a no-op, not a re-apply.
@@ -75,7 +77,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(3);
+    expect(latestSchemaVersion()).toBe(5);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -184,6 +186,66 @@ describe("file backed database", () => {
 
     const hits = await searchPreservedTextAsync(ACCOUNT, "异步搜索专用词", null, 10);
     expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
+  });
+
+  it("upgrades a legacy version-4 database whose fourth migration was sync_state", () => {
+    const databasePath = resolveDatabasePath();
+    const globals = storeGlobals();
+    globals.db?.close();
+    globals.db = null;
+    globals.dbPath = null;
+    globals.migrationVersion = 0;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${databasePath}${suffix}`, { force: true });
+    }
+
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec(`
+      create table schema_version (version integer not null);
+      insert into schema_version (version) values (4);
+      create table sync_state (scope text primary key, fetched_at integer not null);
+      insert into sync_state (scope, fetched_at) values ('account:legacy', 1700000000);
+    `);
+    legacy.close();
+
+    resetStoreForTests();
+
+    expect(currentSchemaVersion()).toBe(5);
+    const downloadedTable = getDatabase()
+      .prepare("select name from sqlite_master where type = 'table' and name = 'downloaded_files'")
+      .get() as { name: string } | undefined;
+    expect(downloadedTable?.name).toBe("downloaded_files");
+    expect(getDatabase().prepare("select * from sync_state").get()).toEqual({
+      scope: "account:legacy",
+      fetched_at: 1700000000,
+    });
+  });
+
+  it("migrates a shared database handle opened by another route bundle", () => {
+    const databasePath = resolveDatabasePath();
+    const globals = storeGlobals();
+    globals.db?.close();
+    globals.db = null;
+    globals.dbPath = null;
+    globals.migrationVersion = 0;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${databasePath}${suffix}`, { force: true });
+    }
+
+    const legacy = new DatabaseSync(databasePath);
+    legacy.exec(`
+      create table schema_version (version integer not null);
+      insert into schema_version (version) values (4);
+    `);
+    globals.db = legacy;
+    globals.dbPath = databasePath;
+    delete globals.migrationVersion;
+
+    expect(getDatabase()).toBe(legacy);
+    expect(currentSchemaVersion()).toBe(5);
+    expect(legacy.prepare(
+      "select count(*) as total from sqlite_master where type = 'table' and name = 'downloaded_files'"
+    ).get()).toEqual({ total: 1 });
   });
 });
 
@@ -316,7 +378,9 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
-    getDatabase().prepare("update schema_version set version = ?").run(latestSchemaVersion() - 1);
+    // Version 2 is the state immediately before the recall repair. Later unrelated migrations
+    // may follow it and must remain safe to replay in this focused migration test.
+    getDatabase().prepare("update schema_version set version = ?").run(2);
     resetStoreForTests();
   }
 

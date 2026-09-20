@@ -6,6 +6,19 @@ import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
 
 const MEMORY_DATABASE = ":memory:";
 
+const CREATE_DOWNLOADED_FILES_TABLE = `
+  create table if not exists downloaded_files (
+    message_id       text not null,
+    attachment_url   text not null,
+    local_path       text not null,
+    filename         text not null,
+    byte_length      integer not null,
+    content_type     text not null,
+    saved_at         integer not null,
+    primary key (message_id, attachment_url)
+  );
+`;
+
 /**
  * A migration step: DDL that SQL can express, or a function for a repair that it cannot
  * (ADR-0004 §III). Both run inside the same per-version transaction.
@@ -76,6 +89,15 @@ const MIGRATIONS: Migration[] = [
   // Repairs rows the old recall rule misjudged. A misjudgement was sticky and permanently
   // suppressed the stored body and image, so refetching could not fix it (ADR-0004 §III).
   reclassifyStoredRecalls,
+  // A file card must recover its real collision-resolved destination after a conversation switch
+  // or app restart. The URL is attachment identity only; the local path is never returned to the
+  // WebView and is consumed solely by the controlled file-manager action.
+  CREATE_DOWNLOADED_FILES_TABLE,
+  // Compatibility repair for databases created by the previously distributed S-52 candidate.
+  // That build used schema version 4 for `sync_state`; reusing version 4 here meant it skipped
+  // the table above. Keep the original step for version-3 databases and append an idempotent
+  // version-5 repair so both schema histories converge without touching existing rows.
+  CREATE_DOWNLOADED_FILES_TABLE,
 ];
 
 export function resolveDatabasePath(): string {
@@ -98,7 +120,7 @@ function readSchemaVersion(database: DatabaseSync): number {
   return row ? Number(row.version) : 0;
 }
 
-function migrate(database: DatabaseSync): void {
+function migrate(database: DatabaseSync): number {
   database.exec("create table if not exists schema_version (version integer not null)");
   let appliedVersion = readSchemaVersion(database);
   const hasVersionRow = database.prepare("select count(*) as total from schema_version").get() as {
@@ -119,15 +141,17 @@ function migrate(database: DatabaseSync): void {
         migration(database);
       }
       database.prepare("update schema_version set version = ?").run(version + 1);
+      appliedVersion = version + 1;
       database.exec("commit");
     } catch (migrationError: unknown) {
       database.exec("rollback");
       throw migrationError;
     }
   }
+  return appliedVersion;
 }
 
-function openDatabase(databasePath: string): DatabaseSync {
+function openDatabase(databasePath: string): { database: DatabaseSync; migrationVersion: number } {
   if (databasePath !== MEMORY_DATABASE) {
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   }
@@ -136,22 +160,30 @@ function openDatabase(databasePath: string): DatabaseSync {
   database.exec("pragma journal_mode = WAL");
   database.exec("pragma busy_timeout = 5000");
   database.exec("pragma synchronous = NORMAL");
-  migrate(database);
-  return database;
+  return { database, migrationVersion: migrate(database) };
 }
 
 export function getDatabase(): DatabaseSync {
   const globals = storeGlobals();
   const databasePath = resolveDatabasePath();
   if (globals.db && globals.dbPath === databasePath) {
+    // Next standalone bundles route graphs independently but shares this handle through
+    // `globalThis`. A route loaded from a newer graph must still apply migrations missed by the
+    // graph that opened the handle first; older global objects do not have `migrationVersion`.
+    if ((globals.migrationVersion ?? 0) < MIGRATIONS.length) {
+      globals.migrationVersion = migrate(globals.db);
+    }
     return globals.db;
   }
   if (globals.db) {
     globals.db.close();
     globals.db = null;
   }
-  globals.db = openDatabase(databasePath);
+  globals.migrationVersion = 0;
+  const opened = openDatabase(databasePath);
+  globals.db = opened.database;
   globals.dbPath = databasePath;
+  globals.migrationVersion = opened.migrationVersion;
   return globals.db;
 }
 
@@ -191,6 +223,7 @@ export function resetStoreForTests(): void {
   }
   globals.db = null;
   globals.dbPath = null;
+  globals.migrationVersion = 0;
   globals.transactionDepth = 0;
   globals.lastFetchMs.clear();
   globals.inflight.clear();

@@ -39,3 +39,9 @@ export {
   updateAgentSession,
 } from "./agent-sessions";
 export type { AgentSessionPatch } from "./agent-sessions";
+export {
+  deleteDownloadedFile,
+  getDownloadedFile,
+  upsertDownloadedFile,
+} from "./downloads";
+export type { DownloadedFileRecord } from "./downloads";

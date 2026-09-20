@@ -106,8 +106,10 @@ function TextSegmentContent({ segment, query }: { segment: TextSegment; query: s
   );
 }
 
-function downloadUrl(rawUrl: string): string {
-  return "/api/file?url=" + encodeURIComponent(rawUrl);
+function downloadUrl(rawUrl: string, messageId: string, statusOnly = false): string {
+  const parameters = new URLSearchParams({ url: rawUrl, messageId });
+  if (statusOnly) parameters.set("statusOnly", "1");
+  return "/api/file?" + parameters.toString();
 }
 
 function downloadErrorMessage(payload: unknown): string {
@@ -121,6 +123,17 @@ function downloadErrorMessage(payload: unknown): string {
   return "文件下载失败，请稍后重试";
 }
 
+function downloadErrorCode(payload: unknown): string | null {
+  if (
+    payload && typeof payload === "object" &&
+    "error" in payload && payload.error && typeof payload.error === "object" &&
+    "code" in payload.error && typeof payload.error.code === "string"
+  ) {
+    return payload.error.code;
+  }
+  return null;
+}
+
 function formatFileSize(byteLength: number): string {
   if (byteLength < 1024) return `${byteLength} B`;
   if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`;
@@ -132,6 +145,9 @@ interface FileResponsePayload {
     byteLength?: number | null;
     filename?: string;
   };
+  download?: {
+    status?: string;
+  } | null;
 }
 
 function fileDetails(payload: unknown): { byteLength: number | null; filename: string } | null {
@@ -144,43 +160,102 @@ function fileDetails(payload: unknown): { byteLength: number | null; filename: s
   };
 }
 
-function FileSegment({ label, url }: Extract<MessageSegment, { kind: "file" }>) {
-  const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "failed">("idle");
+function isSavedDownload(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object" || !("download" in payload)) return false;
+  return (payload as FileResponsePayload).download?.status === "saved";
+}
+
+function FileSegment({
+  label,
+  messageId,
+  url,
+}: Extract<MessageSegment, { kind: "file" }> & { messageId: string }) {
+  const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
   const [details, setDetails] = React.useState<{ byteLength: number | null; filename: string } | null>(null);
+  const stateRef = React.useRef(state);
+  const busyRef = React.useRef(false);
+  const requestRevisionRef = React.useRef(0);
+
+  const transition = React.useCallback((next: typeof state) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const refreshStatus = React.useCallback(async (
+    statusOnly: boolean,
+    signal?: AbortSignal
+  ) => {
+    const revision = ++requestRevisionRef.current;
+    try {
+      const response = await fetch(downloadUrl(url, messageId, statusOnly), {
+        credentials: "same-origin",
+        signal,
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok) throw new Error(downloadErrorMessage(payload));
+      if (revision !== requestRevisionRef.current) return;
+
+      const nextDetails = fileDetails(payload);
+      if (nextDetails) {
+        setDetails(nextDetails);
+        setMetadataState("ready");
+      } else if (!statusOnly) {
+        throw new Error("文件信息不可用");
+      }
+      if (isSavedDownload(payload)) {
+        setError("");
+        transition("saved");
+      } else if (stateRef.current === "saved" || stateRef.current === "opening") {
+        setError("文件已被移动或删除，请重新下载");
+        transition("idle");
+      }
+    } catch (cause: unknown) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (!statusOnly && revision === requestRevisionRef.current) {
+        setMetadataState("failed");
+      }
+    }
+  }, [messageId, transition, url]);
 
   React.useEffect(() => {
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const response = await fetch(downloadUrl(url), {
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
-        const payload: unknown = await response.json();
-        if (!response.ok) throw new Error(downloadErrorMessage(payload));
-        const nextDetails = fileDetails(payload);
-        if (!nextDetails) throw new Error("文件信息不可用");
-        setDetails(nextDetails);
-        setMetadataState("ready");
-      } catch (cause: unknown) {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
-        setMetadataState("failed");
+    const initialCheck = window.setTimeout(() => {
+      void refreshStatus(false, controller.signal);
+    }, 0);
+
+    const revalidateWhenVisible = () => {
+      if (
+        document.visibilityState === "visible" &&
+        stateRef.current === "saved" &&
+        !busyRef.current
+      ) {
+        void refreshStatus(true, controller.signal);
       }
-    })();
-    return () => controller.abort();
-  }, [url]);
+    };
+    window.addEventListener("focus", revalidateWhenVisible);
+    document.addEventListener("visibilitychange", revalidateWhenVisible);
+    return () => {
+      window.clearTimeout(initialCheck);
+      controller.abort();
+      window.removeEventListener("focus", revalidateWhenVisible);
+      document.removeEventListener("visibilitychange", revalidateWhenVisible);
+    };
+  }, [refreshStatus]);
 
   async function saveFile() {
-    setState("downloading");
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const revision = ++requestRevisionRef.current;
+    transition("downloading");
     setError("");
     try {
       const response = await fetch("/api/file", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ action: "download", messageId, url }),
       });
       let payload: unknown = null;
       try {
@@ -195,14 +270,68 @@ function FileSegment({ label, url }: Extract<MessageSegment, { kind: "file" }>) 
       if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
         throw new Error("文件未能保存，请重试");
       }
+      if (revision !== requestRevisionRef.current) return;
       setDetails(saved);
       setMetadataState("ready");
-      setState("saved");
+      transition("saved");
     } catch (cause: unknown) {
+      if (revision !== requestRevisionRef.current) return;
       setError(cause instanceof Error ? cause.message : "文件下载失败，请稍后重试");
-      setState("failed");
+      transition("idle");
+    } finally {
+      busyRef.current = false;
     }
   }
+
+  async function openFile() {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const revision = ++requestRevisionRef.current;
+    transition("opening");
+    setError("");
+    try {
+      const response = await fetch("/api/file", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reveal", messageId, url }),
+      });
+      let payload: unknown = null;
+      try {
+        payload = await response.json();
+      } catch {
+        // The generic fallback below covers an intermediary that returned no JSON body.
+      }
+      if (!response.ok) {
+        const failure = new Error(downloadErrorMessage(payload)) as Error & { code?: string };
+        failure.code = downloadErrorCode(payload) ?? undefined;
+        throw failure;
+      }
+      if (revision !== requestRevisionRef.current) return;
+      transition("saved");
+    } catch (cause: unknown) {
+      if (revision !== requestRevisionRef.current) return;
+      const failure = cause as Error & { code?: string };
+      setError(failure.message || "无法在系统文件管理器中定位该文件，请稍后重试");
+      transition(failure.code === "FILE_NOT_FOUND" ? "idle" : "saved");
+    } finally {
+      busyRef.current = false;
+    }
+  }
+
+  const statusText = error || (state === "downloading"
+    ? "正在下载并保存…"
+    : state === "opening"
+      ? "正在系统文件管理器中定位…"
+      : state === "saved"
+        ? `已保存到下载文件夹 · ${formatFileSize(details?.byteLength || 0)}`
+        : metadataState === "loading"
+          ? "正在读取文件信息…"
+          : metadataState === "failed"
+            ? "文件信息暂不可用，可直接重试下载"
+            : details?.byteLength == null
+              ? "文件附件"
+              : formatFileSize(details.byteLength));
 
   return (
     <span
@@ -214,20 +343,12 @@ function FileSegment({ label, url }: Extract<MessageSegment, { kind: "file" }>) 
         <span className="block truncate text-xs font-medium text-foreground">
           {details?.filename || label}
         </span>
-        <span aria-live="polite" className="block text-2xs text-muted-foreground">
-          {state === "downloading"
-            ? "正在下载并保存…"
-            : state === "saved"
-              ? `已保存到下载文件夹 · ${formatFileSize(details?.byteLength || 0)}`
-              : state === "failed"
-                ? error
-                : metadataState === "loading"
-                  ? "正在读取文件信息…"
-                  : metadataState === "failed"
-                    ? "文件信息暂不可用，可直接重试下载"
-                    : details?.byteLength == null
-                      ? "文件附件"
-                      : formatFileSize(details.byteLength)}
+        <span
+          aria-live="polite"
+          className="block min-h-4 truncate text-2xs text-muted-foreground"
+          title={statusText}
+        >
+          {statusText}
         </span>
       </span>
       <Button
@@ -235,17 +356,20 @@ function FileSegment({ label, url }: Extract<MessageSegment, { kind: "file" }>) 
         size="xs"
         variant="outline"
         data-slot="message-file-download"
-        disabled={state === "downloading"}
-        onClick={() => { void saveFile(); }}
+        disabled={state === "downloading" || state === "opening"}
+        onClick={() => { void (state === "saved" ? openFile() : saveFile()); }}
       >
-        {state === "downloading" ? <LoaderCircle className="animate-spin" /> : <Download />}
-        下载
+        {state === "downloading" || state === "opening"
+          ? <LoaderCircle className="animate-spin" />
+          : state === "saved" ? <ExternalLink /> : <Download />}
+        {state === "saved" ? "打开" : "下载"}
       </Button>
     </span>
   );
 }
 
 interface MessageSegmentsProps {
+  messageId: string;
   segments: MessageSegment[];
   /**
    * The live search query, if any. Ranges are recomputed per text segment rather than reusing the
@@ -266,6 +390,7 @@ interface MessageSegmentsProps {
 }
 
 export function MessageSegments({
+  messageId,
   segments,
   highlightQuery,
   onOpenImage,
@@ -336,7 +461,13 @@ export function MessageSegments({
         }
 
         if (segment.kind === "file") {
-          return <FileSegment key={`${segmentIndex}-${segment.url}`} {...segment} />;
+          return (
+            <FileSegment
+              key={`${segmentIndex}-${segment.url}`}
+              {...segment}
+              messageId={messageId}
+            />
+          );
         }
 
         return (

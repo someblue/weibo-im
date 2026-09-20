@@ -11,6 +11,8 @@ import type { DatabaseSync } from "node:sqlite";
 export interface StoreGlobals {
   db: DatabaseSync | null;
   dbPath: string | null;
+  /** Highest migration version this process has confirmed on the shared handle. */
+  migrationVersion?: number;
   /** Depth of the transaction this module opened; `DatabaseSync.isTransaction` needs Node 22.20. */
   transactionDepth: number;
   /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
@@ -33,6 +35,7 @@ export function storeGlobals(): StoreGlobals {
     holder.__weiboImStoreGlobals__ = {
       db: null,
       dbPath: null,
+      migrationVersion: 0,
       transactionDepth: 0,
       lastFetchMs: new Map(),
       inflight: new Map(),

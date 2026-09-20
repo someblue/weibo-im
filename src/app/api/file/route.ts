@@ -1,5 +1,12 @@
 import { NextRequest } from "next/server";
-import { downloadFile, inspectFile, saveDownloadedFile } from "@/server/file-download/service";
+import {
+  downloadRecordedAttachment,
+  findValidDownload,
+  revealRecordedAttachment,
+  toDownloadedAttachment,
+  type DownloadIdentity,
+} from "@/server/file-download/download-records";
+import { inspectFile } from "@/server/file-download/service";
 import { getServerSession } from "@/server/weibo/session";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -36,8 +43,26 @@ export async function GET(request: NextRequest) {
   if (!targetUrl) return toErrorResponse(new InvalidParamsError("Missing url query parameter"));
 
   try {
+    const messageId = request.nextUrl.searchParams.get("messageId");
+    if (messageId) {
+      const identity = { messageId, attachmentUrl: targetUrl };
+      const saved = await findValidDownload(identity);
+      if (saved) {
+        return jsonResponse({
+          ok: true,
+          file: toDownloadedAttachment(saved),
+          download: { status: "saved" as const },
+        });
+      }
+      if (request.nextUrl.searchParams.get("statusOnly") === "1") {
+        return jsonResponse({ ok: true, file: null, download: null });
+      }
+    } else if (request.nextUrl.searchParams.get("statusOnly") === "1") {
+      throw new InvalidParamsError("Missing messageId query parameter");
+    }
+
     const file = await inspectFile(targetUrl, getServerSession()?.cookie);
-    return jsonResponse({ ok: true, file });
+    return jsonResponse({ ok: true, file, download: null });
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
@@ -51,20 +76,39 @@ export async function POST(request: NextRequest) {
     return toErrorResponse(new InvalidParamsError("File save body must be JSON"));
   }
 
-  let targetUrl: unknown;
+  let body: unknown;
   try {
-    targetUrl = (await request.json() as { url?: unknown }).url;
+    body = await request.json();
   } catch {
     return toErrorResponse(new InvalidParamsError("Invalid JSON body"));
   }
+  if (!body || typeof body !== "object") {
+    return toErrorResponse(new InvalidParamsError("File action body must be an object"));
+  }
+  const { action = "download", messageId, url: targetUrl } = body as {
+    action?: unknown;
+    messageId?: unknown;
+    url?: unknown;
+  };
   if (typeof targetUrl !== "string" || targetUrl.length === 0) {
     return toErrorResponse(new InvalidParamsError("Missing url field"));
   }
+  if (typeof messageId !== "string" || messageId.length === 0) {
+    return toErrorResponse(new InvalidParamsError("Missing messageId field"));
+  }
+  if (action !== "download" && action !== "reveal") {
+    return toErrorResponse(new InvalidParamsError("Unknown file action"));
+  }
 
   try {
-    const file = await downloadFile(targetUrl, getServerSession()?.cookie);
-    const saved = await saveDownloadedFile(file);
-    return jsonResponse({ ok: true, file: saved });
+    const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl };
+    const file = action === "reveal"
+      ? await revealRecordedAttachment(identity)
+      : toDownloadedAttachment(await downloadRecordedAttachment(
+        identity,
+        getServerSession()?.cookie
+      ));
+    return jsonResponse({ ok: true, file, download: { status: "saved" as const } });
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

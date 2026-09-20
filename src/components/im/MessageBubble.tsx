@@ -3,7 +3,7 @@
 import React, { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { buildMessageBody } from "@/domain/im/message-body";
-import { getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
+import { getMessageId, getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
@@ -94,6 +94,7 @@ export const MessageNotice = React.memo(function MessageNotice({
         )}
       >
         <MessageSegments
+          messageId={getMessageId(message)}
           segments={segments}
           highlightQuery={highlightQuery}
           onOpenImage={ignoreOpenedNoticeImage}
@@ -223,6 +224,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           )}
 
           <MessageSegments
+            messageId={getMessageId(message)}
             segments={segments}
             highlightQuery={highlightQuery}
             onOpenImage={onOpenImage}

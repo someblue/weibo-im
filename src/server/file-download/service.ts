@@ -29,6 +29,8 @@ export interface FileMetadata {
 export interface SavedFile {
   byteLength: number;
   filename: string;
+  /** Server-only destination. Route responses deliberately omit it. */
+  localPath: string;
 }
 
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -249,7 +251,7 @@ export async function downloadFile(
   };
 }
 
-function downloadDirectory(): string {
+export function downloadDirectory(): string {
   return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() || path.join(homedir(), "Downloads");
 }
 
@@ -291,7 +293,7 @@ export async function saveDownloadedFile(
       throw new WeiboApiError("文件写入失败，请重试", 500, "FILE_SAVE_ERROR");
     }
     await handle.close();
-    return { byteLength: file.bytes.byteLength, filename };
+    return { byteLength: file.bytes.byteLength, filename, localPath: destination };
   }
 
   throw new WeiboApiError("下载文件夹中同名文件过多", 500, "FILE_SAVE_ERROR");

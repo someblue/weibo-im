@@ -6,7 +6,7 @@ import {
   filterAndNormalizeContacts,
   normalizeMessage,
 } from "@/server/weibo/normalize";
-import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { buildMessageBody, isImageAttachment, messageBodyPlainText } from "@/domain/im/message-body";
 import { classifyMessage } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
 import {
@@ -163,7 +163,9 @@ function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
     message.text = row.preservedText;
     message.content = row.preservedText;
   }
-  if (row.preservedImage) {
+  // Older versions persisted every fid as an image URL. Never resurrect that stale value for a
+  // typed file: it would bypass the segment classifier and recreate the broken-image regression.
+  if (row.preservedImage && isImageAttachment(message)) {
     message.imageUrl = row.preservedImage;
   }
   return message;

@@ -239,6 +239,33 @@ describe("latest page read-through", () => {
   });
 });
 
+describe("stored attachment rehydration", () => {
+  it("does not resurrect an old generated image URL for a typed file attachment", async () => {
+    const messageId = "4101";
+    seed([messageId], {
+      rawJson: JSON.stringify({
+        id: messageId,
+        mid: messageId,
+        content: "文件消息",
+        media_type: 5,
+        fids: ["synthetic_file_fid"],
+        time: 1700000000,
+        from_uid: 9001,
+      }),
+      // This is the legacy stored shape, not a real attachment or session value.
+      imageUrl: "https://upload.api.weibo.com/2/mss/msget?fid=synthetic_file_fid&source=209678993",
+    });
+    mergeRange(SESSION.accountId, KEY, {
+      minOrd: BigInt(messageId), maxOrd: BigInt(messageId), reachedStart: true,
+    });
+
+    const result = await readMessages(SESSION, { id: "101", isGroup: true, before: "4102", count: 1 });
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0].imageUrl).toBeUndefined();
+    expect(result.messages[0].media_type).toBe(5);
+  });
+});
+
 describe("older page coverage", () => {
   it("serves from the store when the covering interval already holds enough rows below the cursor", async () => {
     const upstream = installUpstream(makeHistory(10));

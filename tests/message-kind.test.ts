@@ -155,6 +155,24 @@ describe("buildMessageBody", () => {
     expect(segments.some((segment) => segment.kind === "image")).toBe(false);
   });
 
+  it("keeps an upstream typed file on the file path after normalization", () => {
+    const raw: RawWeiboMsg = {
+      id: "synthetic-file-message",
+      content: "文件消息",
+      media_type: 5,
+      fids: ["synthetic_file_fid"],
+      from_uid: 9001,
+      time: 1700000000,
+    };
+    const normalized = normalizeMessage(raw);
+
+    expect(normalized.imageUrl).toBeUndefined();
+    expect(buildMessageBody(normalized)).toEqual([
+      { kind: "text", text: "文件消息" },
+      { kind: "file", label: "文件消息", url: expect.stringContaining("synthetic_file_fid") },
+    ]);
+  });
+
   it("still renders a real picture attachment as an image", () => {
     const segments = buildMessageBody({
       content: "分享图片",

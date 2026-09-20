@@ -120,7 +120,16 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     rawSenderUser?.name ||
     "群成员";
 
-  const imageUrl = resolveImageUrl(rawMessage);
+  /*
+   * `fids` are generic attachments, so materializing every fid as `imageUrl` erases the one
+   * discriminator `buildMessageBody` needs for files: a normalized `media_type: 5` record then
+   * looks exactly like an explicit picture URL and is rendered through the image proxy. Keep the
+   * convenience URL for pictures, but leave typed non-images to resolve their own attachment URL.
+   */
+  const imageUrl = rawMessage.imageUrl ||
+    (rawMessage.media_type === undefined || rawMessage.media_type === 1
+      ? resolveImageUrl(rawMessage)
+      : undefined);
 
   // One classification, projected into the two legacy booleans the CLI and the existing UI still
   // read. They can never contradict each other again, because they are two views of one value.

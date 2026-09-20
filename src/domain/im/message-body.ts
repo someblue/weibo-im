@@ -71,7 +71,7 @@ const ATTACHMENT_MEDIA_TYPE = {
  * evidence. Every explicitly-typed non-image (5 = file, and whatever upstream adds next) stops
  * being rendered as an `<img>`, which is the defect being fixed.
  */
-function isImageAttachment(message: MessageBodySource): boolean {
+export function isImageAttachment(message: MessageBodySource): boolean {
   if (message.imageUrl) {
     return true;
   }

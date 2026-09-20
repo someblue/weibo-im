@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ExternalLink, FileArchive } from "lucide-react";
+import { Download, ExternalLink, FileArchive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { MessageSegment, TextSegment } from "@/domain/im/message-body";
 import type { MessageTextRun } from "@/domain/im/emoticon";
@@ -106,6 +106,145 @@ function TextSegmentContent({ segment, query }: { segment: TextSegment; query: s
   );
 }
 
+function downloadUrl(rawUrl: string): string {
+  return "/api/file?url=" + encodeURIComponent(rawUrl);
+}
+
+function downloadErrorMessage(payload: unknown): string {
+  if (
+    payload && typeof payload === "object" &&
+    "error" in payload && payload.error && typeof payload.error === "object" &&
+    "message" in payload.error && typeof payload.error.message === "string"
+  ) {
+    return payload.error.message;
+  }
+  return "文件下载失败，请稍后重试";
+}
+
+function formatFileSize(byteLength: number): string {
+  if (byteLength < 1024) return `${byteLength} B`;
+  if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`;
+  return `${(byteLength / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface FileResponsePayload {
+  file?: {
+    byteLength?: number | null;
+    filename?: string;
+  };
+}
+
+function fileDetails(payload: unknown): { byteLength: number | null; filename: string } | null {
+  if (!payload || typeof payload !== "object" || !("file" in payload)) return null;
+  const file = (payload as FileResponsePayload).file;
+  if (!file || typeof file.filename !== "string" || file.filename.length === 0) return null;
+  return {
+    byteLength: typeof file.byteLength === "number" ? file.byteLength : null,
+    filename: file.filename,
+  };
+}
+
+function FileSegment({ label, url }: Extract<MessageSegment, { kind: "file" }>) {
+  const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "failed">("idle");
+  const [error, setError] = React.useState("");
+  const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
+  const [details, setDetails] = React.useState<{ byteLength: number | null; filename: string } | null>(null);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(downloadUrl(url), {
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        const payload: unknown = await response.json();
+        if (!response.ok) throw new Error(downloadErrorMessage(payload));
+        const nextDetails = fileDetails(payload);
+        if (!nextDetails) throw new Error("文件信息不可用");
+        setDetails(nextDetails);
+        setMetadataState("ready");
+      } catch (cause: unknown) {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        setMetadataState("failed");
+      }
+    })();
+    return () => controller.abort();
+  }, [url]);
+
+  async function saveFile() {
+    setState("downloading");
+    setError("");
+    try {
+      const response = await fetch("/api/file", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      let payload: unknown = null;
+      try {
+        payload = await response.json();
+      } catch {
+        // The status still gives a useful failure when an intermediary returned no JSON body.
+      }
+      if (!response.ok) {
+        throw new Error(downloadErrorMessage(payload));
+      }
+      const saved = fileDetails(payload);
+      if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
+        throw new Error("文件未能保存，请重试");
+      }
+      setDetails(saved);
+      setMetadataState("ready");
+      setState("saved");
+    } catch (cause: unknown) {
+      setError(cause instanceof Error ? cause.message : "文件下载失败，请稍后重试");
+      setState("failed");
+    }
+  }
+
+  return (
+    <span
+      data-slot="message-file"
+      className="mt-1.5 flex w-full max-w-sm items-center gap-2 rounded-lg border border-border bg-secondary px-2.5 py-2"
+    >
+      <FileArchive className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-medium text-foreground">
+          {details?.filename || label}
+        </span>
+        <span aria-live="polite" className="block text-2xs text-muted-foreground">
+          {state === "downloading"
+            ? "正在下载并保存…"
+            : state === "saved"
+              ? `已保存到下载文件夹 · ${formatFileSize(details?.byteLength || 0)}`
+              : state === "failed"
+                ? error
+                : metadataState === "loading"
+                  ? "正在读取文件信息…"
+                  : metadataState === "failed"
+                    ? "文件信息暂不可用，可直接重试下载"
+                    : details?.byteLength == null
+                      ? "文件附件"
+                      : formatFileSize(details.byteLength)}
+        </span>
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-slot="message-file-download"
+        disabled={state === "downloading"}
+        onClick={() => { void saveFile(); }}
+      >
+        {state === "downloading" ? <LoaderCircle className="animate-spin" /> : <Download />}
+        下载
+      </Button>
+    </span>
+  );
+}
+
 interface MessageSegmentsProps {
   segments: MessageSegment[];
   /**
@@ -197,23 +336,7 @@ export function MessageSegments({
         }
 
         if (segment.kind === "file") {
-          return (
-            <span
-              key={segmentIndex}
-              data-slot="message-file"
-              className="mt-1.5 flex w-full max-w-sm items-center gap-2 rounded-lg border border-border bg-secondary px-2.5 py-2"
-            >
-              <FileArchive className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium text-foreground">
-                  {segment.label}
-                </span>
-                <span className="block text-2xs text-muted-foreground">
-                  文件附件 · 暂不支持在客户端下载
-                </span>
-              </span>
-            </span>
-          );
+          return <FileSegment key={`${segmentIndex}-${segment.url}`} {...segment} />;
         }
 
         return (

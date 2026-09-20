@@ -570,3 +570,130 @@ test.describe("automatic older-message pagination", () => {
     await expect(page.getByTestId("message-937")).toHaveCount(0);
   });
 });
+
+// Regression: a fixed end id used to exclude every newly fetched row after 240 messages.
+for (const viewport of [{ width: 1280, height: 800 }, { width: 960, height: 640 }, { width: 1680, height: 1000 }]) {
+  test(`continues through 200 and 240 to 320 at ${viewport.width} without losing the reading anchor`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const initial = messagePage(1001, 20, true, "1001");
+    const requests: string[] = [];
+    let releasePage: (() => void) | null = null;
+    await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
+      messagesMap: { "101": initial },
+    });
+    await page.route("**/api/weibo/messages*", async (route, request) => {
+      const url = new URL(request.url());
+      const cursor = url.searchParams.get("maxMid");
+      if (url.searchParams.get("id") !== "101" || !cursor || cursor === "0") return route.fallback();
+      requests.push(cursor);
+      await new Promise<void>(resolve => { releasePage = resolve; });
+      const first = Number(cursor) - 20;
+      const next = messagePage(first, 20, true, String(first));
+      for (const message of next.messages) {
+        message.text = (`深层历史 ${message.id}，长文本布局测试。\n`).repeat(8);
+        message.content = message.text;
+      }
+      await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...next } });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1020")).toBeVisible();
+    for (let step = 1; step <= 15; step++) {
+      const anchor = String(1001 - (step - 1) * 20);
+      await scrollIntoHistoryThreshold(page);
+      await expect.poll(() => requests.length).toBe(step);
+      const before = await anchorOffset(page, anchor);
+      releasePage!();
+      await expect(page.getByTestId(`message-${Number(anchor) - 20}`)).toBeAttached();
+      expect(Math.abs(await anchorOffset(page, anchor) - before)).toBeLessThan(3);
+      expect(await page.locator('[data-message-kind]').count()).toBeLessThanOrEqual(240);
+    }
+    await testInfo.attach("deep-history-320", { body: await page.screenshot(), contentType: "image/png" });
+    expect(new Set(requests).size).toBe(15);
+    await expect(page.getByTestId("message-window-summary")).toContainText("/ 320 条");
+    await page.getByRole("button", { name: "回到最新", exact: true }).click();
+    await expect(page.getByTestId("message-1020")).toBeInViewport();
+    // Re-enter already loaded history from the latest window: do not fetch another page.
+    await scrollIntoHistoryThreshold(page);
+    await expect(page.getByTestId("message-701")).toBeAttached();
+    expect(requests).toHaveLength(15);
+  });
+
+}
+
+for (const navigation of ["unread", "search"] as const) {
+  test(`preserves the new ${navigation} anchor when an older request finishes`, async ({ page }) => {
+    let release: () => void = () => {};
+    let requested = false;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
+          contact.user.id === "101" ? { ...contact, unread_count: 32 } : contact) },
+      messagesMap: { "101": messagePage(1001, 64, true, "1001") },
+    });
+    await page.route("**/api/weibo/messages*", async (route, request) => {
+      if (new URL(request.url()).searchParams.get("maxMid") !== "1001") return route.fallback();
+      requested = true;
+      await ready;
+      await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK,
+        ...messagePage(937, 64, false, null) } });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1064")).toBeVisible();
+    await stream(page).evaluate(element => {
+      element.scrollTop = 160;
+      element.dispatchEvent(new Event("scroll"));
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => requested).toBe(true);
+    const anchor = navigation === "unread" ? "1033" : "1032";
+    if (navigation === "unread") {
+      await page.getByRole("button", { name: /打开时有 32 条未读/ }).click();
+    } else {
+      await page.getByRole("button", { name: "搜索本会话消息", exact: true }).click();
+      await page.getByRole("textbox", { name: "搜索本会话消息", exact: true }).fill("历史消息 1032");
+      await expect(page.getByTestId("message-search-result")).toBeVisible();
+      await page.getByTestId("message-search-result").click();
+    }
+    await expect(page.getByTestId(`message-${anchor}`)).toBeInViewport();
+    const before = await anchorOffset(page, anchor);
+    release();
+    await expect(page.getByTestId("message-937")).toBeAttached();
+    expect(Math.abs(await anchorOffset(page, anchor) - before)).toBeLessThan(3);
+  });
+}
+
+test("a poll append cannot consume an in-flight history anchor", async ({ page }) => {
+  await page.clock.install();
+  let releaseHistory: () => void = () => {};
+  let requested = false;
+  const historyReady = new Promise<void>(resolve => { releaseHistory = resolve; });
+  await setupDeterministicMocks(page, {
+    contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+      contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
+    messagesMap: { "101": messagePage(1001, 64, true, "1001") },
+    pollResponseMap: { "101": { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
+      newMessages: messagePage(1065, 1, false, null).messages } },
+  });
+  await page.route("**/api/weibo/messages*", async (route, request) => {
+    if (new URL(request.url()).searchParams.get("maxMid") !== "1001") return route.fallback();
+    requested = true;
+    await historyReady;
+    await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK,
+      ...messagePage(937, 64, false, null) } });
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("message-1064")).toBeVisible();
+  await scrollIntoHistoryThreshold(page);
+  await expect.poll(() => requested).toBe(true);
+  const before = await anchorOffset(page, "1001");
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-1065")).toBeAttached();
+  expect(Math.abs(await anchorOffset(page, "1001") - before)).toBeLessThan(3);
+  releaseHistory();
+  await expect(page.getByTestId("message-937")).toBeAttached();
+  expect(Math.abs(await anchorOffset(page, "1001") - before)).toBeLessThan(3);
+});

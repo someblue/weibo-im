@@ -2,6 +2,7 @@ mod login;
 mod login_env;
 mod login_flow;
 mod login_validation;
+mod notification_diagnostics;
 mod runtime;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -25,9 +26,15 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             login::start_weibo_login,
-            login::weibo_logout
+            login::weibo_logout,
+            notification_diagnostics::record_notification_diagnostic
         ])
         .setup(|app| {
+            // The notification plugin's NSUserNotificationCenter delegate omits the optional
+            // foreground-presentation callback. macOS therefore records notifications while the
+            // app is frontmost but suppresses their banners. Install that one callback before the
+            // main window can send anything; failure leaves the plugin's original behavior intact.
+            let _ = notification_diagnostics::enable_foreground_notification_presentation();
             let (url, owner) = if cfg!(debug_assertions) {
                 // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
                 // config here is essential: a hard-coded port can silently display an unrelated

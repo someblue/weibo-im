@@ -1,8 +1,9 @@
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
@@ -13,6 +14,16 @@ use tauri::Manager;
 use crate::login_env;
 
 const PORT: u16 = 43183;
+
+fn open_desktop_log(data: &Path) -> std::io::Result<File> {
+    let path = data.join("desktop.log");
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&path)?;
+    OpenOptions::new().create(true).append(true).open(path)
+}
 
 pub struct DesktopRuntime {
     child: Mutex<Child>,
@@ -29,11 +40,7 @@ impl DesktopRuntime {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
         }
-        let mut log = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(data.join("desktop.log"))?;
+        let mut log = open_desktop_log(&data)?;
         let address = format!("127.0.0.1:{PORT}");
         // Fail fast on a port conflict before spending the environment capture budget.
         let reservation = TcpListener::bind(&address)?;
@@ -126,5 +133,43 @@ impl DesktopRuntime {
 impl Drop for DesktopRuntime {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_log_truncates_previous_run_and_preserves_interleaved_writes() {
+        let directory = std::env::temp_dir().join(format!(
+            "weibo-runtime-log-interleaved-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("desktop.log"), "previous run\n").unwrap();
+
+        let mut runtime_writer = open_desktop_log(&directory).unwrap();
+        writeln!(runtime_writer, "startup").unwrap();
+        runtime_writer.flush().unwrap();
+
+        let mut diagnostic_writer = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join("desktop.log"))
+            .unwrap();
+        writeln!(diagnostic_writer, "diagnostic").unwrap();
+        diagnostic_writer.flush().unwrap();
+
+        writeln!(runtime_writer, "runtime").unwrap();
+        runtime_writer.flush().unwrap();
+
+        assert_eq!(
+            fs::read_to_string(directory.join("desktop.log")).unwrap(),
+            "startup\ndiagnostic\nruntime\n"
+        );
+
+        let _ = fs::remove_dir_all(directory);
     }
 }

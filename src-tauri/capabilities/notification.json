@@ -13,6 +13,7 @@
     ]
   },
   "permissions": [
+    "allow-record-notification-diagnostic",
     "notification:allow-notify",
     "notification:allow-is-permission-granted"
   ]

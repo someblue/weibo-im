@@ -58,12 +58,37 @@ export type NotificationPermissionState = NotificationPermission | "system-manag
 
 /** Resolved rather than thrown: a notification that did not appear is a state, not a crash. */
 export type NotificationOutcome =
+  /** The browser constructor accepted the notification synchronously. */
   | { status: "delivered" }
+  /**
+   * The desktop bridge accepted the request. macOS does not tell this plugin whether the banner
+   * was visible, so this must never be presented as proof that the user saw it.
+   */
+  | { status: "submitted" }
   /** No notification channel at all: a browser whose WebView lacks the Web Notification API. */
   | { status: "unsupported" }
   /** A browser that has the API but was refused permission. */
   | { status: "denied" }
-  | { status: "failed"; message: string };
+  | {
+      status: "failed";
+      reason: "bridge-timeout" | "not-allowed" | "native-error" | "web-error";
+      message: string;
+    };
+
+type NativeFailureReason = "bridge-timeout" | "not-allowed" | "native-error";
+type NativeNotificationFailure = {
+  status: "failed";
+  reason: NativeFailureReason;
+  message: string;
+};
+type NativeDiagnosticResult = "submitted" | "bridge_timeout" | "not_allowed" | "native_error";
+
+const MAX_DIAGNOSTIC_ELAPSED_MS = 60_000;
+const DIAGNOSTIC_RESULT_BY_FAILURE: Record<NativeFailureReason, NativeDiagnosticResult> = {
+  "bridge-timeout": "bridge_timeout",
+  "not-allowed": "not_allowed",
+  "native-error": "native_error",
+};
 
 export interface NotificationContent {
   body: string;
@@ -123,17 +148,90 @@ async function sendNativeNotification(
   title: string,
   content: NotificationContent
 ): Promise<NotificationOutcome> {
+  const startedAt = Date.now();
+  let nativeInvoke: typeof import("@tauri-apps/api/core").invoke | undefined;
   try {
     // Imported lazily so this module still loads in a plain browser, as desktop login does.
     const { invoke } = await import("@tauri-apps/api/core");
+    nativeInvoke = invoke;
     // The plugin's own JS wrapper is `new window.Notification(...)` over a polyfill it injects:
-    // fire-and-forget, so a rejected delivery would vanish. Calling the command directly is what
-    // keeps "the banner never appeared" distinguishable from "the banner was posted".
-    await invoke("plugin:notification|notify", { options: { title, body: content.body } });
-    return { status: "delivered" };
+    // fire-and-forget, so a rejected command would vanish. Calling the command directly lets us
+    // distinguish a bridge failure from a request macOS accepted (but may still suppress).
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        invoke("plugin:notification|notify", { options: { title, body: content.body } }),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new NotificationBridgeTimeout()), 5_000);
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+    recordNativeDiagnostic(invoke, "submitted", elapsedSince(startedAt));
+    return { status: "submitted" };
   } catch (error) {
-    return { status: "failed", message: describeFailure(error) };
+    const failure = describeNativeFailure(error);
+    if (nativeInvoke) {
+      recordNativeDiagnostic(
+        nativeInvoke,
+        DIAGNOSTIC_RESULT_BY_FAILURE[failure.reason],
+        elapsedSince(startedAt)
+      );
+    }
+    return failure;
   }
+}
+
+class NotificationBridgeTimeout extends Error {}
+
+/**
+ * Deliberately sends no title, body, account, URL, or raw exception. Rust accepts only this fixed
+ * result enum and a bounded duration, then appends the breadcrumb to desktop.log. Logging stays
+ * fire-and-forget so a full or unavailable log cannot turn a successful notification into a
+ * visible failure.
+ */
+function recordNativeDiagnostic(
+  invoke: typeof import("@tauri-apps/api/core").invoke,
+  result: NativeDiagnosticResult,
+  elapsedMs: number
+): void {
+  void invoke("record_notification_diagnostic", {
+    event: "notification_delivery",
+    result,
+    elapsedMs,
+  }).catch(() => {});
+}
+
+function elapsedSince(startedAt: number): number {
+  const elapsedMs = Math.round(Date.now() - startedAt);
+  if (!Number.isFinite(elapsedMs)) return 0;
+  return Math.min(MAX_DIAGNOSTIC_ELAPSED_MS, Math.max(0, elapsedMs));
+}
+
+function describeNativeFailure(error: unknown): NativeNotificationFailure {
+  if (error instanceof NotificationBridgeTimeout) {
+    return {
+      status: "failed",
+      reason: "bridge-timeout",
+      message: "系统通知请求超时，桌面桥接未确认接收。请重试；若仍失败，请重启应用。",
+    };
+  }
+
+  const rawMessage = describeFailure(error).toLowerCase();
+  if (rawMessage.includes("not allowed") || rawMessage.includes("permission")) {
+    return {
+      status: "failed",
+      reason: "not-allowed",
+      message: "应用没有调用系统通知的权限，请更新或重新安装当前版本后重试。",
+    };
+  }
+
+  return {
+    status: "failed",
+    reason: "native-error",
+    message: "macOS 未接受这次通知请求，请重试并检查系统通知设置。",
+  };
 }
 
 function sendWebNotification(title: string, content: NotificationContent): NotificationOutcome {
@@ -147,7 +245,7 @@ function sendWebNotification(title: string, content: NotificationContent): Notif
     new Notification(title, { body: content.body, icon: content.icon, tag: content.tag });
     return { status: "delivered" };
   } catch (error) {
-    return { status: "failed", message: describeFailure(error) };
+    return { status: "failed", reason: "web-error", message: describeFailure(error) };
   }
 }
 

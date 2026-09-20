@@ -33,7 +33,10 @@ beforeEach(() => {
   invoke.mockResolvedValue(null);
   FakeNotification.created = [];
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("operating-system notifications", () => {
   it("posts through the native plugin in the desktop shell, where the Web API does not exist", async () => {
@@ -41,10 +44,15 @@ describe("operating-system notifications", () => {
     const { sendDesktopNotification } = await import("@/client/im/notifications");
 
     expect(await sendDesktopNotification("张三", { body: "张三: 在吗", tag: "user:1:1014" }))
-      .toEqual({ status: "delivered" });
-    expect(invoke).toHaveBeenCalledWith("plugin:notification|notify", {
+      .toEqual({ status: "submitted" });
+    expect(invoke).toHaveBeenNthCalledWith(1, "plugin:notification|notify", {
       // `tag` has no counterpart in the plugin's payload; sending it would be silently dropped.
       options: { title: "张三", body: "张三: 在吗" },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
+      event: "notification_delivery",
+      result: "submitted",
+      elapsedMs: expect.any(Number),
     });
     expect(FakeNotification.created).toHaveLength(0);
   });
@@ -56,7 +64,48 @@ describe("operating-system notifications", () => {
 
     expect(await sendDesktopNotification("张三", { body: "张三: 在吗" })).toEqual({
       status: "failed",
-      message: "notification.notify not allowed",
+      reason: "not-allowed",
+      message: "应用没有调用系统通知的权限，请更新或重新安装当前版本后重试。",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
+      event: "notification_delivery",
+      result: "not_allowed",
+      elapsedMs: expect.any(Number),
+    });
+  });
+
+  it("bounds a native bridge that never answers, so the test button cannot wait forever", async () => {
+    vi.useFakeTimers();
+    runInDesktopShell();
+    invoke.mockImplementationOnce(() => new Promise(() => {}));
+    const { sendDesktopNotification } = await import("@/client/im/notifications");
+
+    const outcome = sendDesktopNotification("测试", { body: "合成通知" });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await expect(outcome).resolves.toEqual({
+      status: "failed",
+      reason: "bridge-timeout",
+      message: "系统通知请求超时，桌面桥接未确认接收。请重试；若仍失败，请重启应用。",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
+      event: "notification_delivery",
+      result: "bridge_timeout",
+      elapsedMs: 5_000,
+    });
+  });
+
+  it("does not let a desktop.log failure change a submitted notification result", async () => {
+    runInDesktopShell();
+    invoke.mockResolvedValueOnce(null).mockRejectedValueOnce("diagnostic_unavailable");
+    const { sendDesktopNotification } = await import("@/client/im/notifications");
+
+    await expect(sendDesktopNotification("测试", { body: "合成通知" }))
+      .resolves.toEqual({ status: "submitted" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
+      event: "notification_delivery",
+      result: "submitted",
+      elapsedMs: expect.any(Number),
     });
   });
 
@@ -108,7 +157,7 @@ describe("operating-system notifications", () => {
 
     expect(() => notifyDesktop("张三", { body: "在吗" })).not.toThrow();
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-      "Desktop notification failed: state_failed"
+      "Desktop notification failed: macOS 未接受这次通知请求，请重试并检查系统通知设置。"
     ));
     warn.mockRestore();
   });

@@ -66,6 +66,8 @@ const PERMISSION_BADGES: Record<
 
 const DELIVERY_MESSAGES = {
   delivered: "已发送，请查看系统通知中心。",
+  submitted:
+    "请求已提交给 macOS，请查看通知中心。应用无法确认横幅是否显示；若没有记录，请在“系统设置 → 通知 → Weibo IM”中允许通知。",
   unsupported: "当前浏览器不支持系统通知，只能使用应用内提醒。",
   denied: "浏览器尚未授予通知权限。",
 } as const;
@@ -118,6 +120,7 @@ export function SettingsModal({
     readNotificationPermission
   );
   const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
+  const [testPending, setTestPending] = useState(false);
   const permissionBadge = PERMISSION_BADGES[permission];
   // On the desktop the plugin answers every permission request with "granted"; the switch that
   // decides whether a banner appears is in the operating system, so there is nothing to request.
@@ -138,18 +141,24 @@ export function SettingsModal({
    * which is exactly how a broken notification channel stayed invisible before.
    */
   const handleTestNotification = async () => {
+    if (testPending) return;
     if (settings.soundEnabled) {
       playMessageSound();
     }
-    setDeliveryNote(null);
-    const outcome = await sendDesktopNotification("微博即时通知", {
-      body: "【测试通知】收到一条测试即时消息！",
-    });
-    setDeliveryNote(
-      outcome.status === "failed"
-        ? `发送失败：${outcome.message}`
-        : DELIVERY_MESSAGES[outcome.status]
-    );
+    setTestPending(true);
+    setDeliveryNote("正在请求系统发送测试通知…");
+    try {
+      const outcome = await sendDesktopNotification("微博即时通知", {
+        body: "【测试通知】收到一条测试即时消息！",
+      });
+      setDeliveryNote(
+        outcome.status === "failed"
+          ? `发送失败：${outcome.message}`
+          : DELIVERY_MESSAGES[outcome.status]
+      );
+    } finally {
+      setTestPending(false);
+    }
   };
 
   return (
@@ -229,13 +238,14 @@ export function SettingsModal({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={testPending}
                 onClick={() => {
                   void handleTestNotification();
                 }}
                 data-testid="settings-test-notification"
               >
-                <Bell className="size-3 text-primary" />
-                发送测试通知
+                {testPending ? <Spinner /> : <Bell className="size-3 text-primary" />}
+                {testPending ? "正在发送…" : "发送测试通知"}
               </Button>
             ) : (
               <Button
@@ -250,7 +260,12 @@ export function SettingsModal({
             )}
 
             {deliveryNote && (
-              <p className="text-xs text-muted-foreground" role="status">
+              <p
+                className="text-xs text-muted-foreground"
+                role="status"
+                aria-live="polite"
+                data-testid="settings-test-notification-status"
+              >
                 {deliveryNote}
               </p>
             )}

@@ -69,11 +69,48 @@ import { messageDomId, resolveMessageKind } from "./message-presentation";
 /** How long a jumped-to row stays tinted before the bubble's own transition fades it back. */
 const JUMP_FLASH_MS = 1600;
 const SEARCH_DEBOUNCE_MS = 50;
+/** A small lead time prevents a reader from visibly hitting the hard edge before the next page starts. */
+const HISTORY_LOAD_THRESHOLD_PX = 96;
+const HISTORY_SCROLL_DIAGNOSTIC_FLAG = "weibo-im:history-scroll-diagnostic";
+const HISTORY_SCROLL_DIAGNOSTIC_LIMIT = 500;
 
-interface PendingScrollTarget {
+type HistoryScrollDiagnosticValue = string | number | boolean | null;
+
+interface HistoryScrollDiagnosticEntry {
+  sequence: number;
+  elapsedMs: number;
+  event: string;
+  messagesLength: number;
+  renderedStart: number;
+  renderedEnd: number;
+  loading: boolean;
+  loadingHistory: boolean;
+  pinnedToBottom: boolean;
+  historyAdjustmentPending: boolean;
+  scrollTop: number | null;
+  scrollHeight: number | null;
+  clientHeight: number | null;
+  details?: Record<string, HistoryScrollDiagnosticValue>;
+}
+
+interface HistoryScrollDiagnosticContext {
+  messagesLength: number;
+  renderedStart: number;
+  renderedEnd: number;
+  loading: boolean;
+  loadingHistory: boolean;
+}
+
+interface ScrollTarget {
   id: string;
   block: ScrollLogicalPosition;
   behavior?: ScrollBehavior;
+  reason: string;
+}
+
+interface PendingScrollTarget extends ScrollTarget {
+  conversationKey: string;
+  generation: number;
 }
 
 interface MessagePaneProps {
@@ -133,6 +170,9 @@ export const MessagePane = React.memo(function MessagePane({
   const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
+  const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
+  const [historyDiagnosticExport, setHistoryDiagnosticExport] = useState("");
+  const [historyDiagnosticStatus, setHistoryDiagnosticStatus] = useState("");
   const [renderWindowState, setRenderWindowState] = useState<{
     conversationKey: string | null;
     endMessageId: string | null;
@@ -152,6 +192,33 @@ export const MessagePane = React.memo(function MessagePane({
     top: number;
     previousLength: number;
   } | null>(null);
+  const historyWheelFrameRef = useRef<number | null>(null);
+  // A page is requested once per trip into the top zone. Leaving it rearms the trigger, which makes
+  // a failed page retryable without retrying continuously while the reader remains at the boundary.
+  const historyLoadArmedRef = useRef(true);
+  const previousScrollTopRef = useRef<number | null>(null);
+  const historyWheelDirectionRef = useRef<"up" | "down" | null>(null);
+  const scrollIntentGenerationRef = useRef(0);
+  const scrollIntentConversationRef = useRef<string | null>(null);
+  const historyDiagnosticEnabledRef = useRef(false);
+  const historyDiagnosticEntriesRef = useRef<HistoryScrollDiagnosticEntry[]>([]);
+  const historyDiagnosticSequenceRef = useRef(0);
+  const historyDiagnosticStartedAtRef = useRef(0);
+  const historyDiagnosticContextRef = useRef<HistoryScrollDiagnosticContext>({
+    messagesLength: 0,
+    renderedStart: 0,
+    renderedEnd: 0,
+    loading: false,
+    loadingHistory: false,
+  });
+
+  const stopHistoryAdjustment = useCallback(() => {
+    if (historyWheelFrameRef.current !== null) {
+      window.cancelAnimationFrame(historyWheelFrameRef.current);
+      historyWheelFrameRef.current = null;
+    }
+    historyAdjustmentRef.current = null;
+  }, []);
 
   const currentUnreadCount = contact?.unread_count || 0;
   const hasUnreadAtOpen = initialUnreadCount > 0;
@@ -183,6 +250,112 @@ export const MessagePane = React.memo(function MessagePane({
     () => getBoundedMessageWindow(messages, renderEndMessageId),
     [messages, renderEndMessageId]
   );
+  historyDiagnosticContextRef.current = {
+    messagesLength: messages.length,
+    renderedStart: renderedWindow.start,
+    renderedEnd: renderedWindow.end,
+    loading,
+    loadingHistory,
+  };
+
+  const recordHistoryScrollDiagnostic = useCallback((
+    event: string,
+    details?: Record<string, HistoryScrollDiagnosticValue>
+  ) => {
+    if (!historyDiagnosticEnabledRef.current) return;
+    const container = streamContainerRef.current;
+    const context = historyDiagnosticContextRef.current;
+    const rounded = (value: number) => Math.round(value * 100) / 100;
+    const entry: HistoryScrollDiagnosticEntry = {
+      sequence: historyDiagnosticSequenceRef.current + 1,
+      elapsedMs: rounded(performance.now() - historyDiagnosticStartedAtRef.current),
+      event,
+      messagesLength: context.messagesLength,
+      renderedStart: context.renderedStart,
+      renderedEnd: context.renderedEnd,
+      loading: context.loading,
+      loadingHistory: context.loadingHistory,
+      pinnedToBottom: pinnedToBottomRef.current,
+      historyAdjustmentPending: historyAdjustmentRef.current !== null,
+      scrollTop: container ? rounded(container.scrollTop) : null,
+      scrollHeight: container ? rounded(container.scrollHeight) : null,
+      clientHeight: container ? rounded(container.clientHeight) : null,
+      ...(details ? { details } : {}),
+    };
+    historyDiagnosticSequenceRef.current = entry.sequence;
+    const entries = historyDiagnosticEntriesRef.current;
+    entries.push(entry);
+    if (entries.length > HISTORY_SCROLL_DIAGNOSTIC_LIMIT) entries.shift();
+  }, []);
+
+  const setPinnedToBottom = useCallback((next: boolean, reason: string) => {
+    const previous = pinnedToBottomRef.current;
+    pinnedToBottomRef.current = next;
+    recordHistoryScrollDiagnostic("pinned-update", { reason, previous, next });
+  }, [recordHistoryScrollDiagnostic]);
+
+  const advanceScrollIntent = useCallback((reason: string) => {
+    const pending = pendingScrollTargetRef.current;
+    scrollIntentGenerationRef.current += 1;
+    pendingScrollTargetRef.current = null;
+    recordHistoryScrollDiagnostic("scroll-intent-advanced", {
+      reason,
+      generation: scrollIntentGenerationRef.current,
+      cancelledPending: Boolean(pending),
+      cancelledReason: pending?.reason ?? null,
+    });
+  }, [recordHistoryScrollDiagnostic]);
+
+  const queueScrollTarget = useCallback((target: ScrollTarget) => {
+    if (!conversationKey) return;
+    pendingScrollTargetRef.current = {
+      ...target,
+      conversationKey,
+      generation: scrollIntentGenerationRef.current,
+    };
+    recordHistoryScrollDiagnostic("scroll-write-deferred", {
+      reason: target.reason,
+      method: "scrollIntoView",
+      block: target.block,
+      behavior: target.behavior ?? "auto",
+      generation: scrollIntentGenerationRef.current,
+    });
+  }, [conversationKey, recordHistoryScrollDiagnostic]);
+
+  const startHistoryScrollDiagnostic = useCallback((trigger: string) => {
+    historyDiagnosticEntriesRef.current = [];
+    historyDiagnosticSequenceRef.current = 0;
+    historyDiagnosticStartedAtRef.current = performance.now();
+    historyDiagnosticEnabledRef.current = true;
+    window.sessionStorage.setItem(HISTORY_SCROLL_DIAGNOSTIC_FLAG, "1");
+    setHistoryDiagnosticExport("");
+    setHistoryDiagnosticStatus("诊断已开启；复现后生成只读快照");
+    setHistoryDiagnosticPanelOpen(true);
+    recordHistoryScrollDiagnostic("diagnostic-enabled", { trigger });
+  }, [recordHistoryScrollDiagnostic]);
+
+  useEffect(() => {
+    if (window.sessionStorage.getItem(HISTORY_SCROLL_DIAGNOSTIC_FLAG) === "1" &&
+        !historyDiagnosticEnabledRef.current) {
+      startHistoryScrollDiagnostic("session-flag");
+    }
+  }, [startHistoryScrollDiagnostic]);
+
+  useEffect(() => {
+    const handleDiagnosticShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== "d") {
+        return;
+      }
+      event.preventDefault();
+      if (!historyDiagnosticEnabledRef.current) {
+        startHistoryScrollDiagnostic("keyboard");
+        return;
+      }
+      setHistoryDiagnosticPanelOpen(open => !open);
+    };
+    window.addEventListener("keydown", handleDiagnosticShortcut);
+    return () => window.removeEventListener("keydown", handleDiagnosticShortcut);
+  }, [startHistoryScrollDiagnostic]);
 
   const setWindowEnd = useCallback((endIndex: number) => {
     if (!conversationKey || messages.length === 0) return;
@@ -195,21 +368,33 @@ export const MessagePane = React.memo(function MessagePane({
     );
   }, [conversationKey, messages]);
 
-  const focusMessageIndex = useCallback((index: number, target: PendingScrollTarget) => {
+  const focusMessageIndex = useCallback((index: number, target: ScrollTarget) => {
     const existingTarget = document.getElementById(target.id);
     if (existingTarget) {
+      recordHistoryScrollDiagnostic("scroll-write", {
+        reason: target.reason,
+        method: "scrollIntoView",
+        block: target.block,
+        behavior: target.behavior ?? "auto",
+      });
       existingTarget.scrollIntoView({ block: target.block, behavior: target.behavior });
-      pinnedToBottomRef.current = false;
+      setPinnedToBottom(false, `${target.reason}:focus-existing`);
       return;
     }
     const centeredEnd = Math.min(
       messages.length - 1,
       Math.max(0, index) + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2)
     );
-    pendingScrollTargetRef.current = target;
-    pinnedToBottomRef.current = false;
+    queueScrollTarget(target);
+    setPinnedToBottom(false, `${target.reason}:focus-deferred`);
     setWindowEnd(centeredEnd);
-  }, [messages.length, setWindowEnd]);
+  }, [
+    messages.length,
+    queueScrollTarget,
+    recordHistoryScrollDiagnostic,
+    setPinnedToBottom,
+    setWindowEnd,
+  ]);
 
   useEffect(() => {
     if (!searchOpen || searchQuery.trim().length === 0) return;
@@ -221,56 +406,125 @@ export const MessagePane = React.memo(function MessagePane({
     };
   }, [searchOpen, searchQuery]);
 
+  // A deferred target belongs to both a conversation and a user-intent generation. Clear the old
+  // generation in a layout effect so it cannot run against the first painted frame of a newly
+  // selected conversation before passive reset effects have executed.
+  useLayoutEffect(() => {
+    if (scrollIntentConversationRef.current === conversationKey) return;
+    scrollIntentConversationRef.current = conversationKey;
+    advanceScrollIntent("conversation-change");
+  }, [advanceScrollIntent, conversationKey]);
+
   useEffect(() => {
     if (!conversationKey || loading || messages.length === 0 ||
         positionedConversationRef.current === conversationKey) {
       return;
     }
     positionedConversationRef.current = conversationKey;
+    recordHistoryScrollDiagnostic("initial-position-scheduled", {
+      target: hasUnreadAtOpen && unreadBoundaryIndex >= 0 ? "unread" : "bottom",
+      unreadBoundaryIndex,
+      generation: scrollIntentGenerationRef.current,
+    });
+    const scheduledConversation = conversationKey;
+    const scheduledGeneration = scrollIntentGenerationRef.current;
+    let applied = false;
     const frame = window.requestAnimationFrame(() => {
+      applied = true;
+      if (scrollIntentConversationRef.current !== scheduledConversation ||
+          scrollIntentGenerationRef.current !== scheduledGeneration) {
+        recordHistoryScrollDiagnostic("initial-position-cancelled", {
+          reason: "stale-intent",
+          scheduledGeneration,
+          currentGeneration: scrollIntentGenerationRef.current,
+        });
+        return;
+      }
       if (hasUnreadAtOpen && unreadBoundaryIndex >= 0) {
+        recordHistoryScrollDiagnostic("initial-position-apply", {
+          target: "unread",
+          unreadBoundaryIndex,
+        });
         focusMessageIndex(unreadBoundaryIndex, {
           id: "unread-divider",
           block: "center",
-          behavior: "smooth",
+          behavior: "auto",
+          reason: "initial-unread",
         });
       } else {
-        pinnedToBottomRef.current = true;
-        pendingScrollTargetRef.current = { id: "messages-end", block: "end", behavior: "smooth" };
-        setWindowEnd(messages.length - 1);
+        recordHistoryScrollDiagnostic("initial-position-apply", { target: "bottom" });
+        setPinnedToBottom(true, "initial-bottom");
+        const end = messagesEndRef.current;
+        if (end) {
+          recordHistoryScrollDiagnostic("scroll-write", {
+            reason: "initial-bottom",
+            method: "scrollIntoView",
+            block: "end",
+            behavior: "auto",
+          });
+          end.scrollIntoView({ block: "end", behavior: "auto" });
+        } else {
+          queueScrollTarget({
+            id: "messages-end",
+            block: "end",
+            behavior: "auto",
+            reason: "initial-bottom",
+          });
+          setWindowEnd(messages.length - 1);
+        }
       }
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (!applied) recordHistoryScrollDiagnostic("initial-position-cancelled");
+    };
   }, [
     conversationKey,
     focusMessageIndex,
     hasUnreadAtOpen,
     loading,
     messages.length,
+    queueScrollTarget,
+    recordHistoryScrollDiagnostic,
+    setPinnedToBottom,
     setWindowEnd,
     unreadBoundaryIndex,
   ]);
 
   useEffect(() => {
     if (positionedConversationRef.current !== conversationKey) {
-      pinnedToBottomRef.current = true;
-      historyAdjustmentRef.current = null;
+      setPinnedToBottom(true, "conversation-reset");
+      stopHistoryAdjustment();
+      historyLoadArmedRef.current = true;
+      previousScrollTopRef.current = null;
+      historyWheelDirectionRef.current = null;
+      recordHistoryScrollDiagnostic("conversation-reset");
     }
-  }, [conversationKey]);
+  }, [conversationKey, recordHistoryScrollDiagnostic, setPinnedToBottom, stopHistoryAdjustment]);
 
   // A poll append follows the reader only while the reader is already at the newest edge. Search
   // jumps and chunk navigation deliberately clear this flag once the corpus needs windowing, so a
   // new arrival cannot yank the pane. Below the cap there is no off-screen chunk to preserve: keep
   // the complete corpus mounted even when initial unread positioning cleared the scroll pin.
   useLayoutEffect(() => {
-    if ((pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) && messages.length > 0) {
+    const shouldFollow = (pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) &&
+      messages.length > 0;
+    recordHistoryScrollDiagnostic("follow-bottom-effect", {
+      shouldFollow,
+      belowWindowLimit: messages.length <= MESSAGE_RENDER_WINDOW_SIZE,
+    });
+    if (shouldFollow) {
       setWindowEnd(messages.length - 1);
     }
-  }, [messages, setWindowEnd]);
+  }, [messages, recordHistoryScrollDiagnostic, setWindowEnd]);
 
   // The window end is stored by message id, so a prepend keeps the same rows mounted once the
   // window is full. Before it is full, the new rows enter above the old anchor; compensate using
-  // the anchor's measured position, which also works for mixed-height rows.
+  // the anchor's measured position, which also works for mixed-height rows. Native scroll
+  // anchoring is disabled on this container, so this single pre-paint write is the sole owner of
+  // the adjustment. In particular, do not keep writing scrollTop from ResizeObserver or across
+  // animation frames: WKWebView can leave the scroller's compositing layer blank until the next
+  // physical scroll when layout and programmatic scrolling feed each other after a prepend.
   useLayoutEffect(() => {
     const adjustment = historyAdjustmentRef.current;
     if (!adjustment || messages.length <= adjustment.previousLength) return;
@@ -278,34 +532,64 @@ export const MessagePane = React.memo(function MessagePane({
     const anchor = document.getElementById(messageDomId(adjustment.anchorId));
     if (container && anchor) {
       const nextTop = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      container.scrollTop += nextTop - adjustment.top;
+      const delta = nextTop - adjustment.top;
+      recordHistoryScrollDiagnostic("history-compensation-before", {
+        anchorTopBefore: adjustment.top,
+        anchorTopAfterPrepend: nextTop,
+        delta,
+      });
+      container.scrollTop += delta;
+      recordHistoryScrollDiagnostic("history-compensation-after", { delta });
+    } else {
+      recordHistoryScrollDiagnostic("history-compensation-missing-anchor", {
+        hasContainer: Boolean(container),
+        hasAnchor: Boolean(anchor),
+      });
     }
-    historyAdjustmentRef.current = null;
-  }, [messages]);
+    stopHistoryAdjustment();
+  }, [messages, recordHistoryScrollDiagnostic, stopHistoryAdjustment]);
 
   useEffect(() => {
     const adjustment = historyAdjustmentRef.current;
     if (!loadingHistory && adjustment && messages.length <= adjustment.previousLength) {
-      historyAdjustmentRef.current = null;
+      stopHistoryAdjustment();
     }
-  }, [loadingHistory, messages.length]);
+  }, [loadingHistory, messages.length, stopHistoryAdjustment]);
 
   useLayoutEffect(() => {
     const target = pendingScrollTargetRef.current;
     if (!target) return;
+    if (target.conversationKey !== conversationKey ||
+        target.generation !== scrollIntentGenerationRef.current) {
+      pendingScrollTargetRef.current = null;
+      recordHistoryScrollDiagnostic("scroll-write-cancelled", {
+        reason: target.reason,
+        cause: "stale-intent",
+        scheduledGeneration: target.generation,
+        currentGeneration: scrollIntentGenerationRef.current,
+      });
+      return;
+    }
     const element = document.getElementById(target.id);
     if (!element) return;
-    element.scrollIntoView({ block: target.block, behavior: target.behavior });
     pendingScrollTargetRef.current = null;
-  }, [conversationKey, renderedWindow.end, renderedWindow.start]);
+    recordHistoryScrollDiagnostic("scroll-write", {
+      reason: target.reason,
+      method: "deferred-scrollIntoView",
+      block: target.block,
+      behavior: target.behavior ?? "auto",
+    });
+    element.scrollIntoView({ block: target.block, behavior: target.behavior });
+  }, [conversationKey, recordHistoryScrollDiagnostic, renderedWindow.end, renderedWindow.start]);
 
   useEffect(() => {
     return () => {
+      stopHistoryAdjustment();
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
       }
     };
-  }, []);
+  }, [stopHistoryAdjustment]);
 
   /**
    * `Cmd/Ctrl+F` opens search.
@@ -350,26 +634,146 @@ export const MessagePane = React.memo(function MessagePane({
     };
   }, []);
 
+  const handleLoadHistory = useCallback(() => {
+    advanceScrollIntent("history-request");
+    stopHistoryAdjustment();
+    const container = streamContainerRef.current;
+    const firstRendered = renderedWindow.messages[0];
+    const anchorId = firstRendered ? getMessageId(firstRendered) : "";
+    const anchor = anchorId ? document.getElementById(messageDomId(anchorId)) : null;
+    if (container && anchorId && anchor) {
+      historyAdjustmentRef.current = {
+        anchorId,
+        top: anchor.getBoundingClientRect().top - container.getBoundingClientRect().top,
+        previousLength: messages.length,
+      };
+    }
+    setPinnedToBottom(false, "history-request");
+    recordHistoryScrollDiagnostic("history-request", {
+      anchorCaptured: Boolean(container && anchorId && anchor),
+      anchorTop: container && anchor ?
+        anchor.getBoundingClientRect().top - container.getBoundingClientRect().top : null,
+    });
+    onLoadHistory();
+  }, [
+    advanceScrollIntent,
+    messages.length,
+    onLoadHistory,
+    recordHistoryScrollDiagnostic,
+    renderedWindow.messages,
+    setPinnedToBottom,
+    stopHistoryAdjustment,
+  ]);
+
+  const tryLoadHistory = useCallback((source: string) => {
+    const container = streamContainerRef.current;
+    if (!container || container.scrollTop > HISTORY_LOAD_THRESHOLD_PX ||
+        !historyLoadArmedRef.current || !hasMoreHistory || loading || loadingHistory) {
+      return false;
+    }
+    recordHistoryScrollDiagnostic("history-trigger", { source });
+    historyLoadArmedRef.current = false;
+    historyWheelDirectionRef.current = null;
+    handleLoadHistory();
+    return true;
+  }, [
+    handleLoadHistory,
+    hasMoreHistory,
+    loading,
+    loadingHistory,
+    recordHistoryScrollDiagnostic,
+  ]);
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY === 0) return;
+    advanceScrollIntent(event.deltaY < 0 ? "wheel-up" : "wheel-down");
+    historyWheelDirectionRef.current = event.deltaY < 0 ? "up" : "down";
+    recordHistoryScrollDiagnostic("wheel", {
+      direction: event.deltaY < 0 ? "up" : "down",
+      deltaY: Math.round(event.deltaY * 100) / 100,
+    });
+
+    // While the request is pending, sample after the browser applies the wheel delta so inertial
+    // input remains the target that the eventual prepend preserves. This frame only measures; it
+    // never writes scrollTop and is cancelled as soon as the one-shot adjustment is applied.
+    const adjustment = historyAdjustmentRef.current;
+    if (adjustment) {
+      if (historyWheelFrameRef.current !== null) {
+        window.cancelAnimationFrame(historyWheelFrameRef.current);
+      }
+      historyWheelFrameRef.current = window.requestAnimationFrame(() => {
+        historyWheelFrameRef.current = null;
+        const current = historyAdjustmentRef.current;
+        const container = streamContainerRef.current;
+        const anchor = current
+          ? document.getElementById(messageDomId(current.anchorId))
+          : null;
+        if (current && container && anchor) {
+          current.top = anchor.getBoundingClientRect().top -
+            container.getBoundingClientRect().top;
+          recordHistoryScrollDiagnostic("history-anchor-resampled", {
+            source: "wheel-frame",
+            anchorTop: current.top,
+          });
+        }
+      });
+    }
+
+    // At WebKit's elastic top further upward wheel events may not change scrollTop or emit scroll.
+    // Trigger directly from that intent instead of waiting for an impossible second position.
+    if (event.deltaY < 0) {
+      tryLoadHistory("wheel-up");
+    }
+  };
+
   const handleScroll = () => {
     if (!streamContainerRef.current) {
       return;
     }
     const { scrollTop, scrollHeight, clientHeight } = streamContainerRef.current;
+    const previousScrollTop = previousScrollTopRef.current;
+    const scrollingUp = previousScrollTop !== null && scrollTop < previousScrollTop;
+    previousScrollTopRef.current = scrollTop;
     const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+    recordHistoryScrollDiagnostic("scroll", {
+      direction: scrollingUp ? "up" : scrollTop > (previousScrollTop ?? scrollTop) ? "down" : "stationary",
+      distanceFromBottom: Math.round(distanceFromBottom * 100) / 100,
+    });
     setShowScrollBottom(renderedWindow.end < messages.length || distanceFromBottom > 240);
-    pinnedToBottomRef.current = renderedWindow.end === messages.length && distanceFromBottom < 100;
+    const userReachedBottom = distanceFromBottom < 100 &&
+      historyWheelDirectionRef.current === "down";
+    if (userReachedBottom && historyAdjustmentRef.current) {
+      stopHistoryAdjustment();
+      recordHistoryScrollDiagnostic("history-adjustment-cancelled", { reason: "user-reached-bottom" });
+    }
+    setPinnedToBottom(
+      renderedWindow.end === messages.length && distanceFromBottom < 100 &&
+        (!historyAdjustmentRef.current || userReachedBottom),
+      "scroll-derived"
+    );
 
-    if (distanceFromBottom < 100 && conversationKey) {
+    if (distanceFromBottom < 100 && conversationKey && !historyAdjustmentRef.current) {
       setDismissedJumpKey(conversationKey);
+    }
+
+    if (scrollTop > HISTORY_LOAD_THRESHOLD_PX) {
+      historyLoadArmedRef.current = true;
+      return;
+    }
+
+    if (scrollingUp || historyWheelDirectionRef.current === "up") {
+      tryLoadHistory("scroll-up");
     }
   };
 
   const handleJumpToUnread = () => {
     if (unreadBoundaryIndex < 0) return;
+    advanceScrollIntent("explicit-unread-jump");
     focusMessageIndex(unreadBoundaryIndex, {
       id: "unread-divider",
       block: "center",
       behavior: "smooth",
+      reason: "explicit-unread-jump",
     });
     if (conversationKey) {
       setDismissedJumpKey(conversationKey);
@@ -378,12 +782,26 @@ export const MessagePane = React.memo(function MessagePane({
 
   const handleScrollToBottom = () => {
     if (messages.length === 0) return;
-    pinnedToBottomRef.current = true;
+    advanceScrollIntent("explicit-bottom");
+    stopHistoryAdjustment();
+    historyWheelDirectionRef.current = null;
+    setPinnedToBottom(true, "explicit-bottom");
     if (renderedWindow.end === messages.length) {
+      recordHistoryScrollDiagnostic("scroll-write", {
+        reason: "explicit-bottom",
+        method: "scrollIntoView",
+        block: "end",
+        behavior: "smooth",
+      });
       messagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
       return;
     }
-    pendingScrollTargetRef.current = { id: "messages-end", block: "end", behavior: "smooth" };
+    queueScrollTarget({
+      id: "messages-end",
+      block: "end",
+      behavior: "smooth",
+      reason: "explicit-bottom",
+    });
     setWindowEnd(messages.length - 1);
   };
 
@@ -404,9 +822,11 @@ export const MessagePane = React.memo(function MessagePane({
     if (!match.messageId) {
       return;
     }
+    advanceScrollIntent("search-result");
     focusMessageIndex(match.index, {
       id: messageDomId(match.messageId),
       block: "center",
+      reason: "search-result",
     });
     setFlashedMessageId(match.messageId);
     if (flashTimerRef.current !== null) {
@@ -416,65 +836,140 @@ export const MessagePane = React.memo(function MessagePane({
       setFlashedMessageId(null);
       flashTimerRef.current = null;
     }, JUMP_FLASH_MS);
-  }, [focusMessageIndex]);
-
-  const handleLoadHistory = useCallback(() => {
-    const container = streamContainerRef.current;
-    const firstRendered = renderedWindow.messages[0];
-    const anchorId = firstRendered ? getMessageId(firstRendered) : "";
-    const anchor = anchorId ? document.getElementById(messageDomId(anchorId)) : null;
-    if (container && anchorId && anchor) {
-      historyAdjustmentRef.current = {
-        anchorId,
-        top: anchor.getBoundingClientRect().top - container.getBoundingClientRect().top,
-        previousLength: messages.length,
-      };
-    }
-    pinnedToBottomRef.current = false;
-    onLoadHistory();
-  }, [messages.length, onLoadHistory, renderedWindow.messages]);
+  }, [advanceScrollIntent, focusMessageIndex]);
 
   const handleShowOlderWindow = useCallback(() => {
     if (renderedWindow.start <= 0) return;
+    advanceScrollIntent("show-older-window");
     const nextEndIndex = renderedWindow.start - 1;
-    pendingScrollTargetRef.current = {
+    queueScrollTarget({
       id: messageDomId(getMessageId(messages[nextEndIndex])),
       block: "end",
       behavior: "smooth",
-    };
-    pinnedToBottomRef.current = false;
+      reason: "show-older-window",
+    });
+    setPinnedToBottom(false, "show-older-window");
     setWindowEnd(nextEndIndex);
-  }, [messages, renderedWindow.start, setWindowEnd]);
+  }, [
+    advanceScrollIntent,
+    messages,
+    queueScrollTarget,
+    renderedWindow.start,
+    setPinnedToBottom,
+    setWindowEnd,
+  ]);
 
   const handleShowNewerWindow = useCallback(() => {
     if (renderedWindow.end >= messages.length) return;
+    advanceScrollIntent("show-newer-window");
     const firstNewIndex = renderedWindow.end;
     const nextEndIndex = Math.min(
       messages.length - 1,
       renderedWindow.end + MESSAGE_RENDER_WINDOW_SIZE - 1
     );
-    pendingScrollTargetRef.current = {
+    queueScrollTarget({
       id: messageDomId(getMessageId(messages[firstNewIndex])),
       block: "start",
       behavior: "smooth",
-    };
-    pinnedToBottomRef.current = nextEndIndex === messages.length - 1;
+      reason: "show-newer-window",
+    });
+    setPinnedToBottom(nextEndIndex === messages.length - 1, "show-newer-window");
     setWindowEnd(nextEndIndex);
-  }, [messages, renderedWindow.end, setWindowEnd]);
+  }, [
+    advanceScrollIntent,
+    messages,
+    queueScrollTarget,
+    renderedWindow.end,
+    setPinnedToBottom,
+    setWindowEnd,
+  ]);
+
+  const generateHistoryDiagnosticExport = async () => {
+    recordHistoryScrollDiagnostic("diagnostic-export", {
+      entryCount: historyDiagnosticEntriesRef.current.length,
+    });
+    const payload = JSON.stringify({
+      schema: "history-scroll-v1",
+      entries: historyDiagnosticEntriesRef.current,
+    }, null, 2);
+    setHistoryDiagnosticExport(payload);
+    try {
+      await navigator.clipboard.writeText(payload);
+      setHistoryDiagnosticStatus(`已复制 ${String(historyDiagnosticEntriesRef.current.length)} 条诊断`);
+    } catch {
+      setHistoryDiagnosticStatus("自动复制失败；可在下方只读文本框中全选复制");
+    }
+  };
+
+  const stopHistoryScrollDiagnostic = () => {
+    recordHistoryScrollDiagnostic("diagnostic-disabled");
+    historyDiagnosticEnabledRef.current = false;
+    window.sessionStorage.removeItem(HISTORY_SCROLL_DIAGNOSTIC_FLAG);
+    setHistoryDiagnosticStatus("诊断已停止；现有快照仍可复制");
+  };
+
+  const historyDiagnosticPanel = historyDiagnosticPanelOpen ? (
+    <aside
+      data-testid="history-scroll-diagnostics"
+      className="fixed top-3 right-3 z-50 w-[min(34rem,calc(100vw-1.5rem))] rounded-lg border border-warning-border bg-background/95 p-3 text-xs shadow-lg backdrop-blur"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">历史滚动诊断</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={() => setHistoryDiagnosticPanelOpen(false)}
+        >
+          隐藏
+        </Button>
+      </div>
+      <p className="mt-1 text-muted-foreground">
+        {historyDiagnosticStatus || "诊断已开启；复现后生成只读快照"}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => { void generateHistoryDiagnosticExport(); }}
+        >
+          生成并复制快照
+        </Button>
+        {historyDiagnosticEnabledRef.current && (
+          <Button type="button" size="xs" variant="outline" onClick={stopHistoryScrollDiagnostic}>
+            停止记录
+          </Button>
+        )}
+      </div>
+      {historyDiagnosticExport && (
+        <textarea
+          readOnly
+          aria-label="历史滚动诊断只读快照"
+          value={historyDiagnosticExport}
+          onFocus={event => event.currentTarget.select()}
+          className="mt-2 h-40 w-full resize-none rounded border border-border bg-muted p-2 font-mono text-3xs"
+        />
+      )}
+    </aside>
+  ) : null;
 
   if (!contact || !conversationKey) {
     return (
-      <Empty className="flex-1 border-0 bg-background p-6 select-none">
-        <EmptyHeader>
-          <EmptyMedia variant="icon" className="size-16 rounded-2xl border border-border bg-card shadow-xs">
-            <Radio className="h-8 w-8 text-primary" />
-          </EmptyMedia>
-          <EmptyTitle className="text-base">微博私信 桌面客户端</EmptyTitle>
-          <EmptyDescription className="text-sm">
-            请在左侧选择会话查看实时消息，支持群聊/私信历史回溯、系统通知推送与消息免打扰。
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <>
+        <Empty className="flex-1 border-0 bg-background p-6 select-none">
+          <EmptyHeader>
+            <EmptyMedia variant="icon" className="size-16 rounded-2xl border border-border bg-card shadow-xs">
+              <Radio className="h-8 w-8 text-primary" />
+            </EmptyMedia>
+            <EmptyTitle className="text-base">微博私信 桌面客户端</EmptyTitle>
+            <EmptyDescription className="text-sm">
+              请在左侧选择会话查看实时消息，支持群聊/私信历史回溯、系统通知推送与消息免打扰。
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+        {historyDiagnosticPanel}
+      </>
     );
   }
 
@@ -488,6 +983,7 @@ export const MessagePane = React.memo(function MessagePane({
       data-conversation-key={conversationKey}
       className="relative flex flex-1 flex-col overflow-hidden bg-background"
     >
+      {historyDiagnosticPanel}
       <header className="z-10 flex h-14 flex-shrink-0 items-center justify-between border-b border-border bg-background/90 px-5 backdrop-blur-md select-none">
         <div className="flex min-w-0 items-center gap-3">
           <WeiboAvatar
@@ -717,8 +1213,10 @@ export const MessagePane = React.memo(function MessagePane({
         <div
           ref={streamContainerRef}
           onScroll={handleScroll}
+          onWheel={handleWheel}
           role="log"
           aria-live="polite"
+          style={{ overflowAnchor: "none" }}
           // A native scroll container, not `ScrollArea`: the pane reads and writes `scrollTop`
           // directly to hold the reader's place across a history page, and rows call
           // `scrollIntoView` on themselves. A virtualised viewport would put a wrapper between
@@ -739,12 +1237,12 @@ export const MessagePane = React.memo(function MessagePane({
                 {loadingHistory ? (
                   <>
                     <Spinner className="size-3.5 text-primary" />
-                    <span>正在拉取历史消息...</span>
+                    <span>正在拉取更早消息...</span>
                   </>
                 ) : (
                   <>
                     <ArrowUp className="h-3 w-3" />
-                    <span>点击拉取更早历史消息</span>
+                    <span>向上滚动自动拉取更早消息</span>
                     <span className="font-mono text-2xs text-muted-foreground">
                       (游标 mid: {messages.length > 0 ? getMessageId(messages[0]) || "0" : "0"})
                     </span>

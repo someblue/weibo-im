@@ -351,7 +351,7 @@ export class ImController {
       if (!current()) return;
       this.publish({ upstream: result.upstream });
       this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
-        loadingHistory: false, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+        loadingHistory: false, error: null, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
         nextCursor: result.nextCursor });
     } catch (error) {
       if (!current()) return;

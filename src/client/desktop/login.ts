@@ -2,7 +2,7 @@
  * The browser-side half of desktop login (ADR-0005).
  *
  * The page is served over loopback HTTP, so it is a *remote* origin as far as Tauri is concerned
- * and reaches these commands only because `capabilities/weibo-login.json` names our own two
+ * and reaches these commands only because `capabilities/weibo-login.json` names our own loopback
  * origins. Outside the desktop app there is no bridge at all, which is the honest answer to give:
  * logging in is a thing the desktop app can do and a browser cannot.
  */
@@ -36,7 +36,7 @@ let sessionRevision = 0;
 
 const LOGIN_ERRORS: Record<string, string> = {
   timeout: "登录超时，请重新打开登录窗口重试。",
-  already_running: "登录窗口已打开，请在该窗口完成登录。",
+  already_running: "登录正在进行，请稍候重试。",
   window_failed: "无法打开登录窗口，请重试。",
   cookie_read_failed: "无法读取登录结果，请重新登录。",
   validation_setup_failed: "无法启动登录验证，请重试。",
@@ -71,6 +71,24 @@ async function performLogin(revision: number): Promise<LoginOutcome> {
       return { status: "cancelled" };
     }
     return { status: "failed", message: LOGIN_ERRORS[message] ?? "登录未完成，请重试。" };
+  }
+}
+
+/**
+ * Asks the host to renew the saved session from its cookie jar, showing nothing. Resolves false
+ * when only the user can continue (`login_required`), when Weibo is unreachable, outside the
+ * desktop app, and when a logout made the answer obsolete.
+ */
+export async function renewWeiboSession(): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  const revision = sessionRevision;
+  try {
+    const summary = await invokeCommand<{ cookie_count: number; has_session: boolean }>(
+      "renew_weibo_session"
+    );
+    return summary?.has_session === true && revision === sessionRevision;
+  } catch {
+    return false;
   }
 }
 

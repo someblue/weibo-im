@@ -82,7 +82,6 @@ describe("weibo-im dispatch", () => {
       await runCli([commandName, "--help"], captured.context);
     }
     const helpText = captured.stdout();
-    // "cookie" itself is unavoidable: it names the non-persistent accountId prefix.
     expect(helpText).not.toMatch(/cookie\s*[:=]\s*\S*=/i);
     expect(helpText).not.toMatch(/\bSUB=/);
     expect(helpText).not.toMatch(/\/Users\//);

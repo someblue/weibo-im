@@ -1,11 +1,13 @@
-//! Login completion is an upstream verdict, never a cookie-presence check.
-//! This orchestration is shared by the native window and deterministic failure-path tests.
+//! Authentication completes on an upstream verdict, never on a cookie-presence check.
+//! One orchestration serves interactive login and silent renewal: both wait for the WebView's
+//! cookie store to hold a credential that Weibo accepts, then commit it with the account it names.
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Validation {
-    Valid,
+    /// Weibo accepted the credential; carries the numeric UID of the account it belongs to.
+    Valid(String),
     Rejected,
     Unavailable,
 }
@@ -20,9 +22,11 @@ pub enum Phase {
 
 pub trait LoginHost {
     fn is_open(&self) -> bool;
+    /// Weibo has sent the WebView to its sign-in or visitor page: only a person can continue.
+    fn needs_user(&self) -> bool;
     fn candidate(&self) -> Result<String, String>;
     /// Must recheck ownership/cancellation atomically with writing the session.
-    fn commit(&self, header: &str) -> Result<(), String>;
+    fn commit(&self, header: &str, uid: &str) -> Result<(), String>;
     fn phase(&self, phase: Phase);
 }
 
@@ -30,11 +34,10 @@ pub trait Validator {
     async fn validate(&self, header: &str) -> Validation;
 }
 
-pub async fn run(host: &impl LoginHost, validator: &impl Validator) -> Result<usize, String> {
-    run_with_timeout(host, validator, Duration::from_secs(300)).await
-}
-
-async fn run_with_timeout(
+/// Error codes: `cancelled`, `login_required` (`needs_user`), `unavailable` (the deadline passed
+/// while Weibo could not be reached), `timeout` (it passed for any other reason), or the host's
+/// own `candidate`/`commit` failures.
+pub async fn run(
     host: &impl LoginHost,
     validator: &impl Validator,
     timeout: Duration,
@@ -42,13 +45,18 @@ async fn run_with_timeout(
     let deadline = Instant::now() + timeout;
     let mut previous = String::new();
     let mut retry_at = Instant::now();
+    let mut last_verdict = None;
+    let expired = |last: &Option<Validation>| match last {
+        Some(Validation::Unavailable) => "unavailable".to_string(),
+        _ => "timeout".to_string(),
+    };
     host.phase(Phase::Waiting);
     loop {
         if !host.is_open() {
             return Err("cancelled".into());
         }
         if Instant::now() >= deadline {
-            return Err("timeout".into());
+            return Err(expired(&last_verdict));
         }
         let header = host.candidate()?;
         if has_candidate(&header) && (header != previous || Instant::now() >= retry_at) {
@@ -61,7 +69,7 @@ async fn run_with_timeout(
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err("timeout".into());
+                    return Err(expired(&last_verdict));
                 }
                 if let Ok(verdict) = tokio::time::timeout(
                     remaining.min(Duration::from_millis(200)),
@@ -76,13 +84,13 @@ async fn run_with_timeout(
             if !host.is_open() {
                 return Err("cancelled".into());
             }
-            match verdict {
-                Validation::Valid => {
+            match &verdict {
+                Validation::Valid(uid) => {
                     // SSO may replace cookies while the request is in flight.
                     if host.candidate()? != header {
                         continue;
                     }
-                    host.commit(&header)?;
+                    host.commit(&header, uid)?;
                     return Ok(header
                         .split(';')
                         .filter(|part| !part.trim().is_empty())
@@ -91,8 +99,13 @@ async fn run_with_timeout(
                 Validation::Rejected => host.phase(Phase::Rejected),
                 Validation::Unavailable => host.phase(Phase::Offline),
             }
+            last_verdict = Some(verdict);
             previous = header;
             retry_at = Instant::now() + Duration::from_secs(5);
+        }
+        // Checked after the candidate so a store that is already valid wins over a stale signal.
+        if host.needs_user() {
+            return Err("login_required".into());
         }
         tokio::time::sleep(Duration::from_millis(800)).await;
     }
@@ -111,10 +124,19 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
+    const LOGIN: Duration = Duration::from_secs(300);
+
+    impl Validation {
+        fn valid() -> Self {
+            Validation::Valid("1".into())
+        }
+    }
+
     struct Host {
         open: Cell<bool>,
+        needs_user: Cell<bool>,
         cookie: RefCell<String>,
-        saved: RefCell<Vec<String>>,
+        saved: RefCell<Vec<(String, String)>>,
         phases: RefCell<Vec<Phase>>,
         write_fails: bool,
     }
@@ -122,6 +144,7 @@ mod tests {
         fn new(cookie: &str) -> Self {
             Self {
                 open: Cell::new(true),
+                needs_user: Cell::new(false),
                 cookie: RefCell::new(cookie.into()),
                 saved: RefCell::new(vec![]),
                 phases: RefCell::new(vec![]),
@@ -133,14 +156,17 @@ mod tests {
         fn is_open(&self) -> bool {
             self.open.get()
         }
+        fn needs_user(&self) -> bool {
+            self.needs_user.get()
+        }
         fn candidate(&self) -> Result<String, String> {
             Ok(self.cookie.borrow().clone())
         }
-        fn commit(&self, header: &str) -> Result<(), String> {
+        fn commit(&self, header: &str, uid: &str) -> Result<(), String> {
             if self.write_fails {
                 return Err("save_failed".into());
             }
-            self.saved.borrow_mut().push(header.into());
+            self.saved.borrow_mut().push((header.into(), uid.into()));
             Ok(())
         }
         fn phase(&self, phase: Phase) {
@@ -156,7 +182,7 @@ mod tests {
     impl<'a> FakeValidator<'a> {
         fn new(host: &'a Host, replies: &[Validation]) -> Self {
             Self {
-                replies: RefCell::new(replies.iter().copied().collect()),
+                replies: RefCell::new(replies.iter().cloned().collect()),
                 seen: RefCell::new(vec![]),
                 host,
                 cancel: false,
@@ -181,7 +207,7 @@ mod tests {
         let host = Host::new("SUB=expired");
         let validator = FakeValidator::new(&host, &[]);
         assert_eq!(
-            run_with_timeout(&host, &validator, Duration::from_secs(12)).await,
+            run(&host, &validator, Duration::from_secs(12)).await,
             Err("timeout".into())
         );
         assert!(host.saved.borrow().is_empty());
@@ -202,19 +228,22 @@ mod tests {
                     *self.0.cookie.borrow_mut() = "SUB=new-account".into();
                     Validation::Rejected
                 } else {
-                    Validation::Valid
+                    Validation::valid()
                 }
             }
         }
-        assert_eq!(run(&host, &ChangedCookie(&host)).await, Ok(1));
-        assert_eq!(*host.saved.borrow(), vec!["SUB=new-account"]);
+        assert_eq!(run(&host, &ChangedCookie(&host), LOGIN).await, Ok(1));
+        assert_eq!(
+            *host.saved.borrow(),
+            vec![("SUB=new-account".to_string(), "1".to_string())]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn network_recovers_without_changing_cookie_or_reopening_window() {
         let host = Host::new("SUB=candidate");
-        let validator = FakeValidator::new(&host, &[Validation::Unavailable, Validation::Valid]);
-        assert_eq!(run(&host, &validator).await, Ok(1));
+        let validator = FakeValidator::new(&host, &[Validation::Unavailable, Validation::valid()]);
+        assert_eq!(run(&host, &validator, LOGIN).await, Ok(1));
         assert!(host.phases.borrow().contains(&Phase::Offline));
         assert_eq!(validator.seen.borrow().len(), 2);
         assert_eq!(host.saved.borrow().len(), 1);
@@ -223,9 +252,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn closing_or_logging_out_during_validation_discards_late_success() {
         let host = Host::new("SUB=candidate");
-        let mut validator = FakeValidator::new(&host, &[Validation::Valid]);
+        let mut validator = FakeValidator::new(&host, &[Validation::valid()]);
         validator.cancel = true;
-        assert_eq!(run(&host, &validator).await, Err("cancelled".into()));
+        assert_eq!(run(&host, &validator, LOGIN).await, Err("cancelled".into()));
         assert!(host.saved.borrow().is_empty());
     }
 
@@ -233,16 +262,19 @@ mod tests {
     async fn write_failure_is_not_login_success() {
         let mut host = Host::new("SUB=candidate");
         host.write_fails = true;
-        let validator = FakeValidator::new(&host, &[Validation::Valid]);
-        assert_eq!(run(&host, &validator).await, Err("save_failed".into()));
+        let validator = FakeValidator::new(&host, &[Validation::valid()]);
+        assert_eq!(
+            run(&host, &validator, LOGIN).await,
+            Err("save_failed".into())
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn no_cookie_means_waiting_not_success() {
         let host = Host::new("SUBP=not-a-session; SUB=");
-        let validator = FakeValidator::new(&host, &[Validation::Valid]);
+        let validator = FakeValidator::new(&host, &[Validation::valid()]);
         assert_eq!(
-            run_with_timeout(&host, &validator, Duration::from_secs(2)).await,
+            run(&host, &validator, Duration::from_secs(2)).await,
             Err("timeout".into())
         );
         assert!(validator.seen.borrow().is_empty());
@@ -256,13 +288,16 @@ mod tests {
             async fn validate(&self, _: &str) -> Validation {
                 self.1.set(self.1.get() + 1);
                 *self.0.cookie.borrow_mut() = "SUB=new-account".into();
-                Validation::Valid
+                Validation::valid()
             }
         }
         let validator = ChangedDuringCheck(&host, Cell::new(0));
-        assert_eq!(run(&host, &validator).await, Ok(1));
+        assert_eq!(run(&host, &validator, LOGIN).await, Ok(1));
         assert_eq!(validator.1.get(), 2);
-        assert_eq!(*host.saved.borrow(), vec!["SUB=new-account"]);
+        assert_eq!(
+            *host.saved.borrow(),
+            vec![("SUB=new-account".to_string(), "1".to_string())]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -277,11 +312,53 @@ mod tests {
         }
         let started = Instant::now();
         assert_eq!(
-            run(&host, &CancelWhilePending(&host)).await,
+            run(&host, &CancelWhilePending(&host), LOGIN).await,
             Err("cancelled".into())
         );
         assert!(started.elapsed() <= Duration::from_millis(200));
         assert!(host.saved.borrow().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_account_uid_is_committed_with_the_verified_credential() {
+        let host = Host::new("SUB=renewed");
+        let validator = FakeValidator::new(&host, &[Validation::Valid("5551234".into())]);
+        assert_eq!(run(&host, &validator, LOGIN).await, Ok(1));
+        assert_eq!(
+            *host.saved.borrow(),
+            vec![("SUB=renewed".to_string(), "5551234".to_string())]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_weibo_sends_to_sign_in_ends_silently_as_login_required() {
+        let host = Host::new("SUB=expired");
+        host.needs_user.set(true);
+        let validator = FakeValidator::new(&host, &[Validation::Rejected]);
+        assert_eq!(
+            run(&host, &validator, LOGIN).await,
+            Err("login_required".into())
+        );
+        assert_eq!(validator.seen.borrow().len(), 1);
+        assert!(host.saved.borrow().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_is_still_valid_wins_over_a_sign_in_signal() {
+        let host = Host::new("SUB=still-valid");
+        host.needs_user.set(true);
+        let validator = FakeValidator::new(&host, &[Validation::valid()]);
+        assert_eq!(run(&host, &validator, LOGIN).await, Ok(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_reached_while_offline_is_not_reported_as_needing_login() {
+        let host = Host::new("SUB=candidate");
+        let validator = FakeValidator::new(&host, &vec![Validation::Unavailable; 8]);
+        assert_eq!(
+            run(&host, &validator, Duration::from_secs(12)).await,
+            Err("unavailable".into())
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -294,7 +371,7 @@ mod tests {
         }
         let host = Host::new("SUB=candidate");
         assert_eq!(
-            run_with_timeout(&host, &Stalled, Duration::from_secs(2)).await,
+            run(&host, &Stalled, Duration::from_secs(2)).await,
             Err("timeout".into())
         );
         assert!(host.saved.borrow().is_empty());

@@ -71,10 +71,7 @@ ${WHOAMI_USAGE}
 
 Fields:
   server        the base URL that discovery settled on
-  accountId     account namespace of every stored row
-  persistent    true when accountId starts with "uid:", which means stored history
-                survives a re-login; false means WEIBO_ACCOUNT_ID is not configured
-                and history is namespaced by a cookie hash instead
+  accountId     "uid:<Weibo UID>", the account namespace of every stored row
   sessionValid  false when Weibo rejected the session
   upstream      status of the last upstream read
 

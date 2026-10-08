@@ -23,7 +23,7 @@ describe("weibo-im whoami", () => {
     }
   });
 
-  it("reports a healthy, persistent account", async () => {
+  it("reports a healthy account", async () => {
     server = await startMockServer({
       "/api/weibo/contacts": { json: makeContactsResponse([]) },
     });
@@ -39,26 +39,10 @@ describe("weibo-im whoami", () => {
       service: "weibo-im-desktop",
       buildId: "test-build",
       accountId: "uid:5566",
-      persistent: true,
       sessionValid: true,
       upstream: { status: "ok" },
     });
     expect(captured.stderr()).toBe("");
-  });
-
-  it("marks a cookie-hash account as non persistent", async () => {
-    server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse([], { accountId: "cookie:abcdef" }) },
-    });
-    const captured = createTestContext();
-
-    const exitCode = await runCli(["whoami", "--server", server.url], captured.context);
-
-    expect(exitCode).toBe(EXIT_SUCCESS);
-    expect(JSON.parse(captured.stdout())).toMatchObject({
-      accountId: "cookie:abcdef",
-      persistent: false,
-    });
   });
 
   it("still prints the report but exits 4 when contacts answers 401", async () => {
@@ -74,7 +58,7 @@ describe("weibo-im whoami", () => {
 
     expect(exitCode).toBe(EXIT_SESSION_EXPIRED);
     const report = JSON.parse(captured.stdout());
-    expect(report).toMatchObject({ sessionValid: false, accountId: null, persistent: false });
+    expect(report).toMatchObject({ sessionValid: false, accountId: null });
     expect(captured.stderr()).toContain("session");
   });
 
@@ -118,7 +102,6 @@ describe("weibo-im whoami", () => {
       buildId: "test-build",
       revision: "test-revision",
       accountId: null,
-      persistent: false,
       // A 5xx says nothing about the session, so it is not reported as rejected.
       sessionValid: true,
       upstream: { status: "unreachable", error: { code: "UPSTREAM_ERROR" } },
@@ -178,6 +161,6 @@ describe("weibo-im whoami", () => {
     await runCli(["whoami", "--server", server.url], captured.context);
 
     expect(captured.stdout()).toContain("accountId     uid:5566");
-    expect(captured.stdout()).toContain("persistent    true");
+    expect(captured.stdout()).toContain("sessionValid  true");
   });
 });

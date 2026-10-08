@@ -1,4 +1,6 @@
 //! Native macOS regression: uses the production login-window factory, synthetic cookies only.
+//! One request goes to weibo.com/robots.txt: a reopened data store loads its persisted cookies
+//! only once its network session starts, which in production is the navigation to weibo.com.
 //! Run: cargo run --manifest-path src-tauri/Cargo.toml --example login-isolation
 #![allow(dead_code)]
 #[path = "../src/login.rs"]
@@ -8,20 +10,39 @@ mod login_flow;
 #[path = "../src/login_validation.rs"]
 mod login_validation;
 
+use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
+use tauri::webview::cookie::time::{self, OffsetDateTime};
 use tauri::{webview::Cookie, AppHandle, Manager, WebviewUrl, WebviewWindow};
 
-fn open(app: &AppHandle, id: u64) -> Result<WebviewWindow, String> {
-    // No remote request or account data is needed to exercise the native cookie store.
+/// Fresh identifiers each run, so an interrupted run leaves nothing a later one could observe.
+fn random_store(salt: u8) -> [u8; 16] {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut store = nanos.to_le_bytes();
+    store[15] = salt;
+    store
+}
+
+fn open(app: &AppHandle, id: u64, store: [u8; 16]) -> Result<WebviewWindow, String> {
+    open_at(app, id, store, "about:blank")
+}
+
+fn open_at(app: &AppHandle, id: u64, store: [u8; 16], url: &str) -> Result<WebviewWindow, String> {
     login::build_login_window(
         app,
-        id,
-        WebviewUrl::External("about:blank".parse().unwrap()),
+        format!("weibo-login-{id}"),
+        WebviewUrl::External(url.parse().unwrap()),
+        store,
+        Arc::new(AtomicBool::new(false)),
     )
 }
 
 async fn assert_cookie(window: &WebviewWindow, expected: Option<&str>) -> Result<(), String> {
-    for _ in 0..20 {
+    let label = window.label().to_string();
+    for _ in 0..50 {
         let cookies = window
             .cookies()
             .map_err(|_| "cookie_read_failed".to_string())?;
@@ -34,42 +55,73 @@ async fn assert_cookie(window: &WebviewWindow, expected: Option<&str>) -> Result
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err("cookie isolation assertion failed".into())
+    Err(format!("{label}: expected SUB {expected:?}"))
+}
+
+fn seed(window: &WebviewWindow, value: &str) -> Result<(), String> {
+    window
+        .set_cookie(
+            Cookie::build(("SUB", value))
+                .domain(".weibo.com")
+                .path("/")
+                .secure(true)
+                .http_only(true)
+                // Weibo's long-lived cookies carry an expiry; only those outlive their windows.
+                .expires(OffsetDateTime::now_utc() + time::Duration::days(30))
+                .build(),
+        )
+        .map_err(|_| "cookie_seed_failed".to_string())
+}
+
+async fn close(app: &AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_string();
+    window.close().map_err(|_| "close_failed".to_string())?;
+    for _ in 0..20 {
+        if app.get_webview_window(&label).is_none() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("close_timeout".into())
+}
+
+async fn remove(app: &AppHandle, store: [u8; 16]) -> Result<(), String> {
+    for _ in 0..20 {
+        if app.remove_data_store(store).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err("remove_store_failed".into())
 }
 
 async fn probe(app: &AppHandle) -> Result<(), String> {
-    let first = open(app, 1001)?;
-    first
-        .set_cookie(
-            Cookie::build(("SUB", "synthetic-expired"))
-                .domain(".weibo.com")
-                .path("/")
-                .secure(true)
-                .http_only(true)
-                .build(),
-        )
-        .map_err(|_| "cookie_seed_failed".to_string())?;
-    assert_cookie(&first, Some("synthetic-expired")).await?;
-    let second = open(app, 1002)?;
+    let (first_store, second_store) = (random_store(1), random_store(2));
+    let first = open(app, 1001, first_store)?;
+    seed(&first, "synthetic-first-account")?;
+    assert_cookie(&first, Some("synthetic-first-account")).await?;
+    let second = open(app, 1002, second_store)?;
     assert_cookie(&second, None).await?;
-    second
-        .set_cookie(
-            Cookie::build(("SUB", "synthetic-new-account"))
-                .domain(".weibo.com")
-                .path("/")
-                .secure(true)
-                .http_only(true)
-                .build(),
-        )
-        .map_err(|_| "cookie_seed_failed".to_string())?;
-    assert_cookie(&second, Some("synthetic-new-account")).await?;
-    assert_cookie(&first, Some("synthetic-expired")).await?;
-    first.close().map_err(|_| "close_failed".to_string())?;
-    second.close().map_err(|_| "close_failed".to_string())?;
-    let third = open(app, 1003)?;
-    assert_cookie(&third, None).await?;
-    third.close().map_err(|_| "close_failed".to_string())?;
-    println!("PASS: production login windows isolate simultaneous accounts and reopen without old SUB cookies");
+    seed(&second, "synthetic-second-account")?;
+    assert_cookie(&second, Some("synthetic-second-account")).await?;
+    assert_cookie(&first, Some("synthetic-first-account")).await?;
+    close(app, first).await?;
+    close(app, second).await?;
+
+    // Renewal depends on this: the jar outlives its window.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let reopened = open_at(app, 1003, first_store, "https://weibo.com/robots.txt")?;
+    assert_cookie(&reopened, Some("synthetic-first-account")).await?;
+    close(app, reopened).await?;
+
+    // Logout depends on this: a removed store comes back empty.
+    remove(app, first_store).await?;
+    let fresh = open(app, 1004, first_store)?;
+    assert_cookie(&fresh, None).await?;
+    close(app, fresh).await?;
+    remove(app, first_store).await?;
+    remove(app, second_store).await?;
+    println!("PASS: login data stores isolate accounts, persist across windows, and are empty once removed");
     Ok(())
 }
 
@@ -80,7 +132,7 @@ fn main() {
         .setup(|app| {
             let app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let result = tokio::time::timeout(Duration::from_secs(20), probe(&app)).await;
+                let result = tokio::time::timeout(Duration::from_secs(60), probe(&app)).await;
                 let success = matches!(result, Ok(Ok(())));
                 if !success {
                     eprintln!("Native login isolation failed: {result:?}");

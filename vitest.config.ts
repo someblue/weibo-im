@@ -9,6 +9,8 @@ export default defineConfig({
     // Every test worker gets its own throwaway SQLite database (ADR-0003 D3).
     env: {
       WEIBO_IM_DB: ":memory:",
+      // Pairs with any WEIBO_COOKIE a test stubs; a credential without its account is no session.
+      WEIBO_ACCOUNT_ID: "9001",
     },
   },
   resolve: {

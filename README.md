@@ -22,14 +22,13 @@ node -p "process.config.variables.node_shared"              # 应输出 undefine
 pnpm tauri:build
 ```
 
-首次使用：打开 App，点击「登录微博」，在弹出的窗口里用微博自己的登录页完成登录（扫码、密码、短信都由微博页面处理，App 不经手你的密码）。登录成功后会话写入应用数据目录 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`，目录 700、文件 600，不复制到 App 内，也不需要你手工准备任何文件。会话过期时再点一次「登录微博」重新登录即可。每次登录使用独立临时窗口，只有微博接口验证成功后才关闭并保存；验证失败或断网会保留窗口并在标题提示，恢复网络后自动重试。退出会取消进行中的登录并清空界面，保留本地历史。
+首次使用：打开 App，点击「登录微博」，在弹出的窗口里用微博自己的登录页完成登录（扫码、密码、短信都由微博页面处理，App 不经手你的密码）。登录成功后会话写入应用数据目录 `~/Library/Application Support/com.someblue.weibo-im/weibo-session.json`，目录 700、文件 600，不复制到 App 内，也不需要你手工准备任何文件。会话会像网页端一样自动续期：App 运行期间约每 12 小时、以及遇到会话过期时，在后台静默续期，只有微博要求重新认证（约 30 天未使用）时才会提示再点一次「登录微博」。每次交互登录使用全新的 Cookie 存储，只有微博接口验证成功后才关闭并保存；验证失败或断网会保留窗口并在标题提示，恢复网络后自动重试。退出会取消进行中的登录、删除会话及其 Cookie 存储并清空界面，保留本地历史（按微博 UID 保存，重新登录同一账号后自动接续）。需要 macOS 14 或更高版本。
 
 必须使用自己的有效微博会话；未登录/过期会显示明确错误，不再用其他会话的历史样本伪装真实数据。
 
 仅服务端使用以下配置，勿放入 `NEXT_PUBLIC_*`：
 
-- `WEIBO_ACCOUNT_ID`：可选的已核实自己微博 UID，用于识别自己发送的消息；不配置时不猜测身份，持久离线历史也依赖它。
-- `WEIBO_COOKIE` / `WEIBO_SESSION_FILE` 仍然保留，但只是开发与测试注入会话的接缝——桌面登录写入的正是 `WEIBO_SESSION_FILE` 指向的那个文件——不是用户的登录路径。
+- `WEIBO_COOKIE` + `WEIBO_ACCOUNT_ID`（该 Cookie 所属账号的微博 UID，二者缺一不算会话）/ `WEIBO_SESSION_FILE` 仍然保留，但只是开发与测试注入会话的接缝——桌面登录写入的正是 `WEIBO_SESSION_FILE` 指向的那个文件——不是用户的登录路径。
 - Cookie 不能写入代码、静态产物、日志、聊天报告、截图或提交。`.local/` 已忽略，本机会话文件权限应为 `600`。服务只绑定 loopback，不要把带有你会话的服务或代理暴露到公网。
 
 
@@ -74,7 +73,7 @@ pnpm test:desktop
 
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
-- `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权移除的决策与冻结契约；持久离线历史需要配置 `WEIBO_ACCOUNT_ID`。
+- `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权移除的决策与冻结契约。
 
 侧边栏可以直接唤起本机的 Claude Code 或 Codex，通过 ACP 协议交互，Agent 用随包的只读 `weibo-im` CLI 自行查阅会话与消息。Agent 以 full access 运行且不弹权限确认，工作目录是应用数据目录下的 `agent/`。
 - `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。

@@ -442,3 +442,83 @@ describe("desktop session replacement", () => {
     });
   });
 });
+
+describe("silent session renewal", () => {
+  const expired = () => new transport.ImTransportError("Weibo session has expired or is invalid", 401, "SESSION_EXPIRED");
+  const settings = { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: false };
+
+  function restartWith(renewSession: () => Promise<boolean>) {
+    controller.stop();
+    controller = new ImController({ onToast: toasts, settings, renewSession });
+  }
+
+  it("keeps the account on screen while the host renews, then repeats the failed read", async () => {
+    const renewal = deferred<boolean>();
+    const renewSession = vi.fn(() => renewal.promise);
+    restartWith(renewSession);
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(expired());
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot()).toMatchObject({ contactsError: null, contactsErrorCode: null });
+
+    renewal.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ accountId: "test-account", contactsErrorCode: null });
+    expect(controller.getSnapshot().contacts).toHaveLength(2);
+  });
+
+  it("prompts for login only after the host could not renew, and does not retry on every read", async () => {
+    const renewSession = vi.fn(async () => false);
+    restartWith(renewSession);
+    vi.mocked(transport.fetchContacts).mockRejectedValue(expired());
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ accountId: "", contactsErrorCode: "SESSION_EXPIRED" });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(renewSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("concurrent expiries share one renewal", async () => {
+    const renewal = deferred<boolean>();
+    const renewSession = vi.fn(() => renewal.promise);
+    restartWith(renewSession);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(expired());
+    vi.mocked(transport.fetchMessages).mockRejectedValueOnce(expired());
+    await Promise.all([controller.refreshContacts(), controller.loadConversation()]);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    renewal.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().conversations["group:101"].error).toBeNull();
+  });
+
+  it("a renewal that finishes after logout cannot resurrect or overwrite the logged-out state", async () => {
+    const renewal = deferred<boolean>();
+    restartWith(() => renewal.promise);
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(expired());
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    controller.sessionChanged(true);
+    renewal.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ accountId: "", contactsErrorCode: "SESSION_MISSING" });
+  });
+
+  it("an expiry masked by local history also asks the host to renew", async () => {
+    const renewSession = vi.fn(async () => true);
+    restartWith(renewSession);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true, accountId: "test-account", contacts,
+      upstream: { status: "unreachable", fetchedAt: 1700000000, error: { code: "SESSION_EXPIRED", message: "expired" } },
+    });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().upstream).toEqual(upstreamOk);
+  });
+});

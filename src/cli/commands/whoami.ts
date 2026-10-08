@@ -14,7 +14,6 @@ interface WhoamiReport {
   buildId: string;
   revision: string;
   accountId: string | null;
-  persistent: boolean;
   sessionValid: boolean;
   upstream: UpstreamStatus;
 }
@@ -41,15 +40,13 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
   try {
     const response = await client.getJson<ContactsResponse>("/api/weibo/contacts", {});
     const upstream = normalizeUpstream(response.upstream);
-    const accountId = typeof response.accountId === "string" ? response.accountId : null;
     report = {
       ok: true,
       server: baseUrl,
       service: health.service,
       buildId: health.buildId,
       revision: health.revision,
-      accountId,
-      persistent: accountId !== null && accountId.startsWith("uid:"),
+      accountId: typeof response.accountId === "string" ? response.accountId : null,
       sessionValid: !isSessionExpired(upstream),
       upstream,
     };
@@ -69,7 +66,6 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
       buildId: health.buildId,
       revision: health.revision,
       accountId: null,
-      persistent: false,
       // Only an outright rejection disproves the session; a 5xx says nothing about it.
       sessionValid: !(error instanceof SessionExpiredError),
       upstream: {
@@ -96,7 +92,6 @@ function renderWhoamiTable(report: WhoamiReport): string {
     "buildId       " + report.buildId,
     "revision      " + report.revision,
     "accountId     " + (report.accountId ?? "-"),
-    "persistent    " + String(report.persistent),
     "sessionValid  " + String(report.sessionValid),
     "upstream      " + report.upstream.status + describeUpstreamError(report.upstream),
   ];

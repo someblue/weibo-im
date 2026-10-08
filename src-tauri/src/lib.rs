@@ -26,6 +26,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             login::start_weibo_login,
+            login::renew_weibo_session,
             login::weibo_logout,
             notification_diagnostics::record_notification_diagnostic
         ])
@@ -39,7 +40,10 @@ pub fn run() {
                 // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
                 // config here is essential: a hard-coded port can silently display an unrelated
                 // local service while the intended frontend is healthy on a different port.
-                (configured_dev_url(app.config().build.dev_url.clone())?, None)
+                (
+                    configured_dev_url(app.config().build.dev_url.clone())?,
+                    None,
+                )
             } else {
                 let service = runtime::DesktopRuntime::start(app.handle()).map_err(|error| {
                     use std::io::Write;
@@ -64,6 +68,7 @@ pub fn run() {
                 .min_inner_size(840.0, 560.0)
                 .on_navigation(move |target| target.origin() == allowed_origin)
                 .build()?;
+            login::start_renewal(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -84,7 +89,10 @@ mod tests {
     #[test]
     fn debug_window_uses_the_configured_origin() {
         let expected: tauri::Url = "http://localhost:3108".parse().unwrap();
-        assert_eq!(configured_dev_url(Some(expected.clone())).unwrap(), expected);
+        assert_eq!(
+            configured_dev_url(Some(expected.clone())).unwrap(),
+            expected
+        );
     }
 
     #[test]

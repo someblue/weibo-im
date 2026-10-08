@@ -4,7 +4,7 @@ import React, { useState, useCallback } from "react";
 import { IMFilterType, IMSettings } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
-import { startWeiboLogin, weiboLogout } from "@/client/desktop/login";
+import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { SettingsModal } from "@/components/im/SettingsModal";
@@ -133,6 +133,7 @@ export default function Home() {
   } = useImController({
     settings,
     onToast: addToast,
+    renewSession: renewWeiboSession,
   });
 
   const handleToggleGlobalDnd = useCallback(() => {

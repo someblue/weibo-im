@@ -152,7 +152,7 @@ describe("packaged CLI bundle", () => {
 
     const whoami = await runBundle(["whoami", "--server", server.url]);
     expect(whoami.code).toBe(0);
-    expect(JSON.parse(whoami.stdout)).toMatchObject({ accountId: "uid:5566", persistent: true });
+    expect(JSON.parse(whoami.stdout)).toMatchObject({ accountId: "uid:5566" });
 
     const messages = await runBundle(["messages", "group:123", "--server", server.url]);
     expect(messages.code).toBe(0);

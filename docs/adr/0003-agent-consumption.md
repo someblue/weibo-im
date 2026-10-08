@@ -31,7 +31,7 @@ S-33 交付的是只读微博私信客户端。S-38 要求把同一份能力开�
 
 ### 账号标识
 
-`accountId` 是所有响应的身份字段，也是 store 的命名空间。解析规则：配置了 `WEIBO_ACCOUNT_ID` 时为 `uid:<id>`；否则为 `cookie:<sha256(cookie)>`。后者会随重新登录变化，导致离线历史落到新的命名空间，因此 README 必须说明持久历史需要配置 `WEIBO_ACCOUNT_ID`，CLI `whoami` 输出 `persistent`（`accountId` 是否以 `uid:` 开头）。客户端只做字符串比较，不解析前缀。
+`accountId` 是所有响应的身份字段，也是 store 的命名空间，恒为 `uid:<UID>`，UID 由桌面登录在验证凭证时一并取得并写入会话文件（ADR-0005 §四）；开发与测试经 `WEIBO_COOKIE` + `WEIBO_ACCOUNT_ID` 注入同一对值。身份是账号而不是凭证：S-95 前的 `cookie:<sha256(cookie)>` 命名空间随每次重新登录分裂历史，且会被续期打断；本应用只有一个用户，首个带 UID 的会话会把全部 `cookie:*` 命名空间并入自己的命名空间（消息去重合并、完整区间重算、保留最新联系人快照），此后不再产生。客户端只做字符串比较，不解析前缀。
 
 ### 存储
 
@@ -175,7 +175,7 @@ exec node "$directory/cli.cjs" "$@"
 
 | 命令 | 说明 |
 |---|---|
-| `weibo-im whoami` | 服务在线、`accountId`、`persistent`、会话是否有效、`upstream`；复用 health 与 contacts 读穿，不新增路由 |
+| `weibo-im whoami` | 服务在线、`accountId`、会话是否有效、`upstream`；复用 health 与 contacts 读穿，不新增路由 |
 | `weibo-im contacts [--filter all\|unread\|group\|dm] [--search <q>]` | 会话列表 |
 | `weibo-im messages <key> [--count N] [--before <mid>] [--all] [--max-pages N]` | 会话历史，旧到新；下一页用上一页的 `nextCursor` |
 | `weibo-im search <q> [--key <key>] [--count N]` | 本地搜索 |

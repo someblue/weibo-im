@@ -1,0 +1,98 @@
+import { getDatabase, runInTransaction } from "./db";
+import { asBigInt, asNumber } from "./ord";
+import { mergeRange } from "./ranges";
+
+/**
+ * Rows written before accounts were identified by UID are namespaced `cookie:<sha256>`, one
+ * namespace per sign-in. The app has a single user, so every such namespace is this account's
+ * history; the first session that knows its UID adopts all of them (ADR-0003 §account-identity).
+ * A range predicate rather than `like` keeps every probe on the primary-key index.
+ */
+const COOKIE_NAMESPACES = "account_id >= 'cookie:' and account_id < 'cookie;'";
+
+/**
+ * Same-message conflicts keep the most recently seen record, the earliest first sighting, any
+ * preserved body or image, and a recall once observed — the invariants `upsertMessages` keeps.
+ */
+const ADOPT_MESSAGES_SQL = `
+insert into messages (
+  account_id, conversation_key, message_id, message_ord, time, raw_json,
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at
+)
+select ?, conversation_key, message_id, message_ord, time, raw_json,
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at
+from messages where ${COOKIE_NAMESPACES}
+order by last_seen_at asc
+on conflict (account_id, conversation_key, message_id) do update set
+  time = case when excluded.last_seen_at >= messages.last_seen_at
+    then excluded.time else messages.time end,
+  raw_json = case when excluded.last_seen_at >= messages.last_seen_at
+    then excluded.raw_json else messages.raw_json end,
+  preserved_text = coalesce(messages.preserved_text, excluded.preserved_text),
+  preserved_image = coalesce(messages.preserved_image, excluded.preserved_image),
+  is_recalled = max(messages.is_recalled, excluded.is_recalled),
+  first_seen_at = min(messages.first_seen_at, excluded.first_seen_at),
+  last_seen_at = max(messages.last_seen_at, excluded.last_seen_at)
+`;
+
+/** The contact list is a mirror of one upstream snapshot, so only the newest one is kept. */
+const ADOPT_CONTACTS_SQL = `
+insert into contacts (
+  account_id, conversation_key, raw_json, unread_count,
+  last_message_id, last_message_ord, updated_at, position
+)
+select ?, conversation_key, raw_json, unread_count,
+  last_message_id, last_message_ord, updated_at, position
+from contacts
+where account_id = (
+  select account_id from contacts where ${COOKIE_NAMESPACES}
+  order by updated_at desc limit 1
+)
+and not exists (select 1 from contacts where account_id = ?)
+`;
+
+interface LegacyRangeRecord {
+  conversation_key: string;
+  min_ord: bigint | number;
+  max_ord: bigint | number;
+  reached_start: bigint | number;
+}
+
+function hasCookieNamespaces(): boolean {
+  const database = getDatabase();
+  return ["messages", "message_ranges", "contacts"].some((table) =>
+    database.prepare(`select 1 from ${table} where ${COOKIE_NAMESPACES} limit 1`).get() !== undefined
+  );
+}
+
+/** Idempotent; after the first adoption it is three index probes that find nothing. */
+export function adoptCookieNamespaces(accountId: string): void {
+  if (!hasCookieNamespaces()) {
+    return;
+  }
+  runInTransaction(() => {
+    const database = getDatabase();
+    database.prepare(ADOPT_MESSAGES_SQL).run(accountId);
+
+    // Each legacy interval was complete for its namespace and the messages are now one set, so
+    // overlapping intervals merge; disjoint ones stay apart because the gap between them is unknown.
+    const ranges = database.prepare(
+      `select conversation_key, min_ord, max_ord, reached_start from message_ranges
+       where ${COOKIE_NAMESPACES}`
+    );
+    ranges.setReadBigInts(true);
+    for (const record of ranges.all() as unknown as LegacyRangeRecord[]) {
+      mergeRange(accountId, record.conversation_key, {
+        minOrd: asBigInt(record.min_ord),
+        maxOrd: asBigInt(record.max_ord),
+        reachedStart: asNumber(record.reached_start) === 1,
+      });
+    }
+
+    database.prepare(ADOPT_CONTACTS_SQL).run(accountId, accountId);
+
+    for (const table of ["messages", "message_ranges", "contacts"]) {
+      database.prepare(`delete from ${table} where ${COOKIE_NAMESPACES}`).run();
+    }
+  });
+}

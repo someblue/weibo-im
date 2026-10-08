@@ -1,23 +1,27 @@
-//! In-app Weibo login (ADR-0005).
+//! In-app Weibo authentication (ADR-0005).
 //!
-//! The user signs in on Weibo's own page inside a dedicated WebView; we only read the resulting
-//! cookies. No login endpoint is reimplemented, so a change to how Weibo authenticates people is
-//! not a change we have to follow.
+//! Weibo's own pages do the authenticating; we never reimplement its protocol. Each login owns a
+//! persistent WebKit data store, and that cookie jar is the single source of truth for the
+//! session: it holds the per-domain cookies, their expiry, and the rotating long-lived `ALC`
+//! credential on `login.sina.com.cn`. The session file is only a cache derived from it — the
+//! `Cookie:` header the API host needs plus the account UID — written for the Node server, which
+//! re-reads it per request (`WEIBO_SESSION_FILE`).
 //!
-//! The captured header is written to the very file `runtime.rs` already points the Node server at
-//! (`WEIBO_SESSION_FILE`), and that server re-reads it per request — so writing the file *is* the
-//! integration. There is no second state channel and no restart.
+//! Login and renewal are one operation: load weibo.com in that store. When `ALC` is still valid,
+//! Weibo's single sign-on silently issues fresh cookies; otherwise Weibo sends the window to its
+//! sign-in page, and only an interactive attempt goes on to show it to the user.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::login_flow::{self, LoginHost, Phase};
 use crate::login_validation::UpstreamValidator;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Hosts whose cookies belong to a Weibo session. A logged-in session spans both: `SUB` / `SUBP`
@@ -29,6 +33,47 @@ const SESSION_DOMAINS: [&str; 2] = ["weibo.com", "sina.com.cn"];
 const NAVIGABLE_DOMAINS: [&str; 4] = ["weibo.com", "sina.com.cn", "sina.cn", "weibo.cn"];
 
 const LOGIN_URL: &str = "https://passport.weibo.com/sso/signin";
+/// Loading the home page is what makes Weibo renew an expired session from `ALC`.
+const HOME_URL: &str = "https://weibo.com/";
+
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+const SILENT_TIMEOUT: Duration = Duration::from_secs(45);
+/// A person is waiting behind the login button, so the silent try before sign-in stays short.
+const SILENT_BEFORE_LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The API session lasts about seven days and `ALC` thirty, sliding with every renewal. Renewing
+/// twice a day keeps a wide margin under both without touching Weibo more than a browser would.
+const RENEW_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
+const RENEW_RETRY: Duration = Duration::from_secs(2 * 60 * 60);
+const RENEW_CHECK: Duration = Duration::from_secs(30 * 60);
+const RENEW_FIRST_CHECK: Duration = Duration::from_secs(15);
+
+type StoreId = [u8; 16];
+
+/// The session file. Written only here, read by the Node server and by renewal.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct StoredSession {
+    cookie: String,
+    uid: String,
+    /// Hex identifier of the WebKit data store that holds this session's cookie jar.
+    store: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Interactive,
+    Silent,
+}
+
+impl Mode {
+    fn code(self) -> &'static str {
+        match self {
+            Mode::Interactive => "interactive",
+            Mode::Silent => "silent",
+        }
+    }
+}
+
 #[derive(Default)]
 struct LoginState {
     generation: u64,
@@ -51,17 +96,19 @@ impl LoginState {
     fn cancel(&mut self) -> Option<u64> {
         self.active.take()
     }
-    fn commit(&self, id: u64, path: &Path, header: &str) -> Result<(), String> {
+    fn commit(&self, id: u64, path: &Path, session: &StoredSession) -> Result<(), String> {
         if self.active != Some(id) {
             return Err("cancelled".into());
         }
-        write_session(path, header).map_err(|_| "save_failed".into())
+        write_session(path, session).map_err(|_| "save_failed".into())
     }
-    fn logout(&mut self, path: &Path) -> (Option<u64>, Result<(), String>) {
+    /// Returns the cancelled attempt and the data store the removed session owned.
+    fn logout(&mut self, path: &Path) -> (Option<u64>, Result<Option<StoreId>, String>) {
         let active = self.cancel();
+        let store = read_session(path).and_then(|session| parse_store(&session.store));
         let result = match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(()) => Ok(store),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(store),
             Err(_) => Err("logout_failed".to_string()),
         };
         (active, result)
@@ -73,11 +120,23 @@ static LOGIN_STATE: Mutex<LoginState> = Mutex::new(LoginState {
     active: None,
 });
 
-fn label(id: u64) -> String {
-    format!("weibo-login-{id}")
+fn label(id: u64, mode: Mode) -> String {
+    match mode {
+        Mode::Interactive => format!("weibo-login-{id}"),
+        Mode::Silent => format!("weibo-renew-{id}"),
+    }
 }
 
 struct Attempt(u64);
+impl Attempt {
+    fn begin() -> Result<Self, String> {
+        let id = LOGIN_STATE
+            .lock()
+            .map_err(|_| "state_failed".to_string())?
+            .begin()?;
+        Ok(Self(id))
+    }
+}
 impl Drop for Attempt {
     fn drop(&mut self) {
         if let Ok(mut state) = LOGIN_STATE.lock() {
@@ -86,7 +145,7 @@ impl Drop for Attempt {
     }
 }
 
-fn diagnostic(app: &AppHandle, attempt: u64, event: &str) {
+fn diagnostic(app: &AppHandle, attempt: u64, mode: Option<Mode>, event: &str) {
     // All call sites use fixed codes. No URLs, cookies, response bodies or account IDs.
     if let Ok(directory) = app.path().app_data_dir() {
         if fs::create_dir_all(&directory).is_ok() {
@@ -102,7 +161,7 @@ fn diagnostic(app: &AppHandle, attempt: u64, event: &str) {
                 let _ = writeln!(
                     file,
                     "{}",
-                    serde_json::json!({"event":"weibo_login", "at_ms":timestamp, "attempt":attempt, "phase":event})
+                    serde_json::json!({"event":"weibo_login", "at_ms":timestamp, "attempt":attempt, "mode":mode.map(Mode::code), "phase":event})
                 );
             }
         }
@@ -133,6 +192,13 @@ pub fn is_navigable_host(host: &str) -> bool {
     NAVIGABLE_DOMAINS
         .iter()
         .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+/// Where Weibo sends a browser whose cookies cannot be turned into a session: its sign-in page,
+/// or the visitor system that anonymous home-page loads end on.
+fn is_sign_in_page(url: &tauri::Url) -> bool {
+    url.host_str() == Some("passport.weibo.com")
+        && (url.path().starts_with("/sso/signin") || url.path().starts_with("/visitor"))
 }
 
 /// Builds the `Cookie:` header from everything the WebView holds.
@@ -179,10 +245,41 @@ fn session_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(directory.join("weibo-session.json"))
 }
 
-/// Writes the credential atomically, so an interrupted write cannot leave a half-written cookie
+/// A file from before data stores existed, or one this code cannot read, has no jar to renew.
+fn read_session(path: &Path) -> Option<StoredSession> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn format_store(store: &StoreId) -> String {
+    store.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn parse_store(text: &str) -> Option<StoreId> {
+    if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut store = [0u8; 16];
+    for (index, byte) in store.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(store)
+}
+
+/// A random RFC 4122 version-4 identifier; the store name must not be guessable or reused.
+fn new_store() -> Result<StoreId, String> {
+    let mut store = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut store))
+        .map_err(|_| "store_failed".to_string())?;
+    store[6] = (store[6] & 0x0f) | 0x40;
+    store[8] = (store[8] & 0x3f) | 0x80;
+    Ok(store)
+}
+
+/// Writes the session atomically, so an interrupted write cannot leave a half-written cookie
 /// that the server would then send upstream. Permissions are tightened before the rename, never
 /// after, so the file is never briefly world-readable.
-fn write_session(path: &Path, header: &str) -> Result<(), String> {
+fn write_session(path: &Path, session: &StoredSession) -> Result<(), String> {
     let directory = path
         .parent()
         .ok_or_else(|| "session path has no parent directory".to_string())?;
@@ -195,7 +292,8 @@ fn write_session(path: &Path, header: &str) -> Result<(), String> {
             .map_err(|_| "could not restrict session directory".to_string())?;
     }
 
-    let body = serde_json::json!({ "cookie": header }).to_string();
+    let body = serde_json::to_string(session)
+        .map_err(|error| format!("could not encode the session: {error}"))?;
     let temporary = directory.join("weibo-session.json.tmp");
     {
         let mut file = fs::File::create(&temporary)
@@ -221,6 +319,9 @@ struct WindowHost {
     app: AppHandle,
     window: tauri::WebviewWindow,
     id: u64,
+    mode: Mode,
+    store: StoreId,
+    sign_in_reached: Arc<AtomicBool>,
 }
 impl LoginHost for WindowHost {
     fn is_open(&self) -> bool {
@@ -228,7 +329,15 @@ impl LoginHost for WindowHost {
             .lock()
             .map(|state| state.active == Some(self.id))
             .unwrap_or(false);
-        current && self.app.get_webview_window(&label(self.id)).is_some()
+        current
+            && self
+                .app
+                .get_webview_window(&label(self.id, self.mode))
+                .is_some()
+    }
+    fn needs_user(&self) -> bool {
+        // An interactive window starts on the sign-in page; there the user is the next step.
+        self.mode == Mode::Silent && self.sign_in_reached.load(Ordering::Relaxed)
     }
     fn candidate(&self) -> Result<String, String> {
         let cookies = self
@@ -243,15 +352,24 @@ impl LoginHost for WindowHost {
             )
         })))
     }
-    fn commit(&self, header: &str) -> Result<(), String> {
-        if self.app.get_webview_window(&label(self.id)).is_none() {
+    fn commit(&self, header: &str, uid: &str) -> Result<(), String> {
+        if self
+            .app
+            .get_webview_window(&label(self.id, self.mode))
+            .is_none()
+        {
             return Err("cancelled".into());
         }
+        let session = StoredSession {
+            cookie: header.into(),
+            uid: uid.into(),
+            store: format_store(&self.store),
+        };
         let state = LOGIN_STATE.lock().map_err(|_| "state_failed".to_string())?;
         state.commit(
             self.id,
             &session_file(&self.app).map_err(|_| "save_failed".to_string())?,
-            header,
+            &session,
         )
     }
     fn phase(&self, phase: Phase) {
@@ -261,95 +379,205 @@ impl LoginHost for WindowHost {
             Phase::Rejected => ("rejected", "微博登录 · 凭证未通过验证，请继续登录"),
             Phase::Offline => ("unavailable", "微博登录 · 暂时无法验证，稍后自动重试"),
         };
-        diagnostic(&self.app, self.id, code);
+        diagnostic(&self.app, self.id, Some(self.mode), code);
         let _ = self.window.set_title(title);
     }
 }
 
-/// Shared with the native regression probe; production always passes LOGIN_URL.
+/// Shared with the native regression probe. No capability grants apply to these windows, so the
+/// remote Weibo pages they show can reach no Tauri command.
 pub(crate) fn build_login_window(
     app: &AppHandle,
-    id: u64,
+    label: String,
     url: WebviewUrl,
+    store: StoreId,
+    sign_in_reached: Arc<AtomicBool>,
 ) -> Result<tauri::WebviewWindow, String> {
-    WebviewWindowBuilder::new(app, label(id), url)
-        .incognito(true)
+    WebviewWindowBuilder::new(app, label, url)
+        .data_store_identifier(store)
         .visible(false)
         .title("微博登录")
         .inner_size(980.0, 720.0)
         .min_inner_size(720.0, 560.0)
-        // No capability grants apply to these unique login windows.
-        .on_navigation(|target| target.host_str().is_some_and(is_navigable_host))
+        .on_navigation(move |target| {
+            if is_sign_in_page(target) {
+                sign_in_reached.store(true, Ordering::Relaxed);
+            }
+            target.host_str().is_some_and(is_navigable_host)
+        })
         .build()
         .map_err(|_| "window_failed".to_string())
 }
 
-/// Every attempt gets a fresh, non-persistent cookie store before its first navigation.
-/// An old caller's `fresh` argument is harmless: fresh authentication is now unconditional.
-#[tauri::command]
-pub async fn start_weibo_login(app: AppHandle) -> Result<LoginSummary, String> {
-    let attempt = Attempt(
-        LOGIN_STATE
-            .lock()
-            .map_err(|_| "state_failed".to_string())?
-            .begin()?,
-    );
-    diagnostic(&app, attempt.0, "started");
-    let validator = UpstreamValidator::new().map_err(|code| {
-        diagnostic(&app, attempt.0, "validation_setup_failed");
-        code
-    })?;
+/// Runs one window over one data store until the flow settles, then closes the window.
+async fn attempt_in(
+    app: &AppHandle,
+    id: u64,
+    mode: Mode,
+    store: StoreId,
+    validator: &UpstreamValidator,
+    timeout: Duration,
+) -> Result<usize, String> {
+    let url = match mode {
+        Mode::Interactive => LOGIN_URL,
+        Mode::Silent => HOME_URL,
+    };
+    let sign_in_reached = Arc::new(AtomicBool::new(false));
     let window = build_login_window(
-        &app,
-        attempt.0,
-        WebviewUrl::External(LOGIN_URL.parse().unwrap()),
-    )
-    .map_err(|code| {
-        diagnostic(&app, attempt.0, "window_failed");
-        code
-    })?;
-    if window.show().is_err() {
-        let _ = window.close();
-        diagnostic(&app, attempt.0, "window_failed");
-        return Err("window_failed".into());
-    }
-    let _ = window.set_focus();
-    let id = attempt.0;
-    window.on_window_event(move |event| {
-        if matches!(
-            event,
-            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-        ) {
-            if let Ok(mut state) = LOGIN_STATE.lock() {
-                state.finish(id);
-            }
+        app,
+        label(id, mode),
+        WebviewUrl::External(url.parse().unwrap()),
+        store,
+        sign_in_reached.clone(),
+    )?;
+    if mode == Mode::Interactive {
+        if window.show().is_err() {
+            let _ = window.close();
+            return Err("window_failed".into());
         }
-    });
+        let _ = window.set_focus();
+    }
     let host = WindowHost {
         app: app.clone(),
         window,
-        id: attempt.0,
+        id,
+        mode,
+        store,
+        sign_in_reached,
     };
-    let result = login_flow::run(&host, &validator).await;
+    let result = login_flow::run(&host, validator, timeout).await;
+    if host.window.close().is_err() {
+        diagnostic(app, id, Some(mode), "close_failed");
+    }
+    result
+}
+
+/// Login and renewal. A silent attempt only ever uses the saved session's jar and never shows a
+/// window. An interactive attempt tries that first, so a renewable session needs no user at all,
+/// and otherwise signs in on Weibo's page inside a brand-new store: an old account's cookies can
+/// never leak into a different sign-in.
+async fn authenticate(app: &AppHandle, mode: Mode) -> Result<LoginSummary, String> {
+    let attempt = Attempt::begin()?;
+    diagnostic(app, attempt.0, Some(mode), "started");
+    let result = authenticate_in(app, attempt.0, mode).await;
     diagnostic(
-        &app,
+        app,
         attempt.0,
+        Some(mode),
         match &result {
             Ok(_) => "verified_and_saved",
             Err(code) => code.as_str(),
         },
     );
-    if host.window.close().is_err() {
-        diagnostic(&app, attempt.0, "close_failed");
-    }
     result.map(|cookie_count| LoginSummary {
         cookie_count,
         has_session: true,
     })
 }
 
-/// Logout invalidates any in-flight validator before removing the saved session.
-/// Old persistent WebView cookies are never reused by the new isolated login windows.
+async fn authenticate_in(app: &AppHandle, id: u64, mode: Mode) -> Result<usize, String> {
+    let validator = UpstreamValidator::new()?;
+    let saved = read_session(&session_file(app)?).and_then(|session| parse_store(&session.store));
+    let silent_timeout = match mode {
+        Mode::Interactive => SILENT_BEFORE_LOGIN_TIMEOUT,
+        Mode::Silent => SILENT_TIMEOUT,
+    };
+    let renewed = match saved {
+        Some(store) => attempt_in(app, id, Mode::Silent, store, &validator, silent_timeout).await,
+        None => Err("login_required".into()),
+    };
+    let renewed = renewed.map_err(|code| match code.as_str() {
+        // Nothing went wrong on the way; the jar simply holds no session Weibo will renew.
+        "timeout" => "login_required".to_string(),
+        _ => code,
+    });
+    match (&renewed, mode) {
+        (Err(code), Mode::Interactive) if code == "login_required" || code == "unavailable" => {}
+        _ => return renewed,
+    }
+    let store = new_store()?;
+    let result = attempt_in(app, id, Mode::Interactive, store, &validator, LOGIN_TIMEOUT).await;
+    if result.is_ok() {
+        if let Some(previous) = saved {
+            remove_store(app, previous).await;
+        }
+    }
+    result
+}
+
+/// Best-effort cleanup; a store that outlives this is pruned on the next start. A store is never
+/// reused once its session is gone, so isolation does not depend on this succeeding.
+async fn remove_store(app: &AppHandle, store: StoreId) {
+    // WebKit refuses to delete a store while a closing window still holds it.
+    for _ in 0..10 {
+        if app.remove_data_store(store).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn prune_stores(app: &AppHandle) {
+    let Ok(_attempt) = Attempt::begin() else {
+        return;
+    };
+    let keep = session_file(app)
+        .ok()
+        .and_then(|path| read_session(&path))
+        .and_then(|session| parse_store(&session.store));
+    if let Ok(stores) = app.fetch_data_store_identifiers().await {
+        for store in stores.into_iter().filter(|store| Some(*store) != keep) {
+            let _ = app.remove_data_store(store).await;
+        }
+    }
+}
+
+/// Whether the background loop should renew now: the session has not been rewritten for
+/// `RENEW_AFTER`, and a failed attempt is not retried more often than `RENEW_RETRY`. Wall-clock
+/// time, because a monotonic timer stops while the Mac sleeps.
+fn renewal_due(saved_at: SystemTime, last_attempt: Option<SystemTime>, now: SystemTime) -> bool {
+    let elapsed = |since: SystemTime| now.duration_since(since).unwrap_or_default();
+    elapsed(saved_at) >= RENEW_AFTER
+        && last_attempt.map_or(true, |attempted| elapsed(attempted) >= RENEW_RETRY)
+}
+
+/// Keeps the session alive while the app runs, so neither the UI nor the CLI ever meets an
+/// expired session that Weibo would have renewed for a browser.
+pub fn start_renewal(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        // WebKit crashes if a data store is removed before its run loop exists; by now the main
+        // window has long been created.
+        tokio::time::sleep(RENEW_FIRST_CHECK).await;
+        prune_stores(&app).await;
+        let mut last_attempt = None;
+        loop {
+            let saved_at = session_file(&app)
+                .ok()
+                .and_then(|path| fs::metadata(path).ok())
+                .and_then(|metadata| metadata.modified().ok());
+            let now = SystemTime::now();
+            if saved_at.is_some_and(|saved_at| renewal_due(saved_at, last_attempt, now)) {
+                last_attempt = Some(now);
+                let _ = authenticate(&app, Mode::Silent).await;
+            }
+            tokio::time::sleep(RENEW_CHECK).await;
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn start_weibo_login(app: AppHandle) -> Result<LoginSummary, String> {
+    authenticate(&app, Mode::Interactive).await
+}
+
+/// Renews the saved session without showing anything; `login_required` means only the user can.
+#[tauri::command]
+pub async fn renew_weibo_session(app: AppHandle) -> Result<LoginSummary, String> {
+    authenticate(&app, Mode::Silent).await
+}
+
+/// Logout invalidates any in-flight attempt before removing the saved session, then deletes the
+/// session's cookie jar so nothing can renew it.
 #[tauri::command]
 pub async fn weibo_logout(app: AppHandle) -> Result<(), String> {
     let path = session_file(&app)?;
@@ -358,22 +586,28 @@ pub async fn weibo_logout(app: AppHandle) -> Result<(), String> {
         state.logout(&path)
     };
     if let Some(id) = active {
-        if let Some(window) = app.get_webview_window(&label(id)) {
-            if window.close().is_err() {
-                diagnostic(&app, id, "close_failed");
+        for mode in [Mode::Interactive, Mode::Silent] {
+            if let Some(window) = app.get_webview_window(&label(id, mode)) {
+                if window.close().is_err() {
+                    diagnostic(&app, id, Some(mode), "close_failed");
+                }
             }
         }
     }
     diagnostic(
         &app,
         active.unwrap_or(0),
+        None,
         if result.is_ok() {
             "logged_out"
         } else {
             "logout_failed"
         },
     );
-    result
+    if let Ok(Some(store)) = result {
+        remove_store(&app, store).await;
+    }
+    result.map(|_| ())
 }
 
 #[cfg(test)]
@@ -394,6 +628,16 @@ mod tests {
         assert_eq!(state.active, None);
     }
 
+    const STORE: StoreId = [0xab; 16];
+
+    fn session(cookie: &str) -> StoredSession {
+        StoredSession {
+            cookie: cookie.into(),
+            uid: "5551234".into(),
+            store: format_store(&STORE),
+        }
+    }
+
     #[test]
     fn logout_prevents_late_commit_and_new_attempt_remains_independent() {
         let directory =
@@ -401,24 +645,29 @@ mod tests {
         let path = directory.join("weibo-session.json");
         let mut state = LoginState::default();
         let first = state.begin().unwrap();
-        state.commit(first, &path, "SUB=verified-old").unwrap();
+        state
+            .commit(first, &path, &session("SUB=verified-old"))
+            .unwrap();
         assert!(path.exists());
-        assert_eq!(state.logout(&path), (Some(first), Ok(())));
+        // Logout hands back the jar it orphaned so the caller can delete it.
+        assert_eq!(state.logout(&path), (Some(first), Ok(Some(STORE))));
         assert!(!path.exists());
         assert_eq!(
-            state.commit(first, &path, "SUB=late"),
+            state.commit(first, &path, &session("SUB=late")),
             Err("cancelled".into())
         );
         let second = state.begin().unwrap();
         state.finish(first);
         assert_eq!(
-            state.commit(first, &path, "SUB=late"),
+            state.commit(first, &path, &session("SUB=late")),
             Err("cancelled".into())
         );
-        state.commit(second, &path, "SUB=verified-new").unwrap();
+        state
+            .commit(second, &path, &session("SUB=verified-new"))
+            .unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("verified-new"));
-        assert_eq!(state.logout(&path).1, Ok(()));
-        assert_eq!(state.logout(&path).1, Ok(()));
+        assert_eq!(state.logout(&path).1, Ok(Some(STORE)));
+        assert_eq!(state.logout(&path).1, Ok(None));
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -524,16 +773,13 @@ mod tests {
         let path = directory.join("weibo-session.json");
         let mut state = LoginState::default();
         let id = state.begin().unwrap();
-        state.commit(id, &path, "SUB=previous").unwrap();
+        state.commit(id, &path, &session("SUB=previous")).unwrap();
         fs::create_dir(directory.join("weibo-session.json.tmp")).unwrap();
         assert_eq!(
-            state.commit(id, &path, "SUB=replacement"),
+            state.commit(id, &path, &session("SUB=replacement")),
             Err("save_failed".into())
         );
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "{\"cookie\":\"SUB=previous\"}"
-        );
+        assert_eq!(read_session(&path), Some(session("SUB=previous")));
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -542,10 +788,14 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("weibo-login-test-{}", std::process::id()));
         let path = directory.join("weibo-session.json");
-        write_session(&path, "SUB=abc").expect("write should succeed");
+        write_session(&path, &session("SUB=abc")).expect("write should succeed");
 
+        // The Node server reads exactly these three fields (src/server/weibo/session.ts).
         let body = fs::read_to_string(&path).expect("file should exist");
-        assert_eq!(body, "{\"cookie\":\"SUB=abc\"}");
+        assert_eq!(
+            body,
+            "{\"cookie\":\"SUB=abc\",\"uid\":\"5551234\",\"store\":\"abababababababababababababababab\"}"
+        );
         assert!(!directory.join("weibo-session.json.tmp").exists());
         #[cfg(unix)]
         {
@@ -554,5 +804,63 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_session_without_a_readable_store_has_no_jar_to_renew() {
+        let directory =
+            std::env::temp_dir().join(format!("weibo-legacy-session-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("weibo-session.json");
+        fs::write(&path, "{\"cookie\":\"SUB=from-before-data-stores\"}").unwrap();
+        assert_eq!(read_session(&path), None);
+        fs::write(
+            &path,
+            "{\"cookie\":\"SUB=x\",\"uid\":\"1\",\"store\":\"zz\"}",
+        )
+        .unwrap();
+        let saved = read_session(&path).unwrap();
+        assert_eq!(parse_store(&saved.store), None);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn store_identifiers_round_trip_and_are_fresh_version_4_uuids() {
+        let store = new_store().unwrap();
+        assert_eq!(parse_store(&format_store(&store)), Some(store));
+        assert_eq!(store[6] >> 4, 4);
+        assert_eq!(store[8] >> 6, 0b10);
+        assert_ne!(new_store().unwrap(), store);
+        assert_eq!(parse_store("ab"), None);
+        assert_eq!(parse_store(&"g".repeat(32)), None);
+    }
+
+    #[test]
+    fn renewal_runs_twice_a_day_and_backs_off_after_a_failed_attempt() {
+        let saved = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let hours = |count: u64| Duration::from_secs(count * 60 * 60);
+        assert!(!renewal_due(saved, None, saved + hours(11)));
+        assert!(renewal_due(saved, None, saved + hours(12)));
+        let attempted = saved + hours(12);
+        assert!(!renewal_due(saved, Some(attempted), attempted + hours(1)));
+        assert!(renewal_due(saved, Some(attempted), attempted + hours(2)));
+        // A clock that moved backwards never triggers a renewal storm.
+        assert!(!renewal_due(saved, None, saved - hours(1)));
+    }
+
+    #[test]
+    fn only_weibo_sign_in_and_visitor_pages_mean_a_person_is_needed() {
+        let page = |url: &str| is_sign_in_page(&url.parse().unwrap());
+        assert!(page("https://passport.weibo.com/sso/signin?entry=miniblog"));
+        assert!(page(
+            "https://passport.weibo.com/visitor/visitor?entry=miniblog"
+        ));
+        // Single sign-on passes through these while it renews a session.
+        assert!(!page("https://login.sina.com.cn/sso/login.php?gateway=1"));
+        assert!(!page(
+            "https://passport.weibo.com/sso/crossdomain?action=login"
+        ));
+        assert!(!page("https://weibo.com/"));
+        assert!(!page("https://evil.test/sso/signin"));
     }
 }

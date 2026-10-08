@@ -6,6 +6,7 @@ export {
   resolveDatabasePath,
   runInTransaction,
 } from "./db";
+export { adoptCookieNamespaces } from "./accounts";
 export { storeGlobals } from "./globals";
 export type { StoreGlobals } from "./globals";
 export {

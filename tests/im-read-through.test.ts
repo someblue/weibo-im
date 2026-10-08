@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readContacts,
@@ -6,17 +9,19 @@ import {
   settleBackfillsForTests,
 } from "@/server/im/read-through";
 import type { ReadMessagesResult } from "@/server/im/read-through";
-import { resolveAccountId } from "@/server/im/account";
 import {
   countMessages,
+  getDatabase,
   listRanges,
+  listStoredContacts,
+  replaceContactsSnapshot,
   mergeRange,
   messageOrdFromId,
   resetStoreForTests,
   upsertMessages,
 } from "@/server/store";
 import type { MessageUpsert } from "@/server/store";
-import type { ServerSession } from "@/server/weibo/session";
+import { getServerSession, type ServerSession } from "@/server/weibo/session";
 
 const SESSION: ServerSession = {
   cookie: "synthetic-cookie-only",
@@ -132,21 +137,113 @@ afterEach(async () => {
 });
 
 describe("account identity", () => {
-  it("prefers the configured uid and falls back to a cookie hash", () => {
-    const previous = process.env.WEIBO_ACCOUNT_ID;
-    try {
-      process.env.WEIBO_ACCOUNT_ID = "9001";
-      expect(resolveAccountId("cookie-value")).toBe("uid:9001");
-      delete process.env.WEIBO_ACCOUNT_ID;
-      const fallback = resolveAccountId("cookie-value");
-      expect(fallback.startsWith("cookie:")).toBe(true);
-      expect(fallback).not.toContain("cookie-value");
-      expect(resolveAccountId("cookie-value")).toBe(fallback);
-      expect(resolveAccountId("other-cookie")).not.toBe(fallback);
-    } finally {
-      if (previous === undefined) delete process.env.WEIBO_ACCOUNT_ID;
-      else process.env.WEIBO_ACCOUNT_ID = previous;
+  function writeSessionFile(body: unknown): void {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-session-"));
+    const file = path.join(directory, "weibo-session.json");
+    fs.writeFileSync(file, JSON.stringify(body));
+    vi.stubEnv("WEIBO_COOKIE", "");
+    vi.stubEnv("WEIBO_SESSION_FILE", file);
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("names the account by the verified uid, so a renewed cookie keeps the same history", () => {
+    writeSessionFile({ cookie: "SUB=first", uid: "9001", store: "ab".repeat(16) });
+    const first = getServerSession();
+    writeSessionFile({ cookie: "SUB=renewed", uid: "9001", store: "ab".repeat(16) });
+    const renewed = getServerSession();
+    expect(first).toEqual({ cookie: "SUB=first", accountId: "uid:9001", ownUserId: "9001" });
+    expect(renewed?.accountId).toBe(first?.accountId);
+  });
+
+  it("treats a credential without its account as no session at all", () => {
+    for (const body of [
+      { cookie: "SUB=from-before-uids" },
+      { cookie: "SUB=x", uid: "" },
+      { cookie: "SUB=x", uid: "12a" },
+      { cookie: "", uid: "9001" },
+    ]) {
+      writeSessionFile(body);
+      expect(getServerSession()).toBeNull();
     }
+    vi.stubEnv("WEIBO_COOKIE", "SUB=env-only");
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "");
+    expect(getServerSession()).toBeNull();
+  });
+});
+
+describe("cookie namespace adoption", () => {
+  const LEGACY_OLD = "cookie:" + "a".repeat(64);
+  const LEGACY_NEW = "cookie:" + "b".repeat(64);
+
+  function legacyUpsert(accountId: string, id: string, seenAt: number, overrides: Partial<MessageUpsert> = {}) {
+    upsertMessages(accountId, KEY, [{
+      messageId: id,
+      ord: messageOrdFromId(id),
+      time: 1700000000 + Number(id),
+      rawJson: JSON.stringify({ id, mid: id, content: `${accountId}-${id}`, time: 1700000000 + Number(id), from_uid: 7 }),
+      isRecalled: false,
+      bodyText: `${accountId}-${id}`,
+      imageUrl: null,
+      ...overrides,
+    }], seenAt);
+  }
+
+  function contactRow(conversationKey: string) {
+    return {
+      conversationKey, rawJson: JSON.stringify({ user: { id: 1 } }), unreadCount: 0,
+      lastMessageId: null, lastMessageOrd: null, position: 0,
+    };
+  }
+
+  it("merges every cookie namespace into the uid namespace exactly once", async () => {
+    legacyUpsert(LEGACY_OLD, "1001", 100);
+    legacyUpsert(LEGACY_OLD, "1002", 100);
+    legacyUpsert(LEGACY_NEW, "1002", 200, { isRecalled: true, bodyText: null });
+    legacyUpsert(LEGACY_NEW, "1003", 200);
+    mergeRange(LEGACY_OLD, KEY, { minOrd: messageOrdFromId("1001"), maxOrd: messageOrdFromId("1002"), reachedStart: true });
+    mergeRange(LEGACY_NEW, KEY, { minOrd: messageOrdFromId("1002"), maxOrd: messageOrdFromId("1003"), reachedStart: false });
+    replaceContactsSnapshot(LEGACY_OLD, [contactRow("group:1")], 100);
+    replaceContactsSnapshot(LEGACY_NEW, [contactRow("group:2")], 200);
+
+    installUpstream([], { status: 503 });
+    const result = await readContacts(SESSION);
+
+    // The newest mirror is the one served while Weibo is unreachable.
+    expect(result.upstream.status).toBe("unreachable");
+    expect(listStoredContacts(SESSION.accountId).map((row) => row.conversationKey)).toEqual(["group:2"]);
+    expect(countMessages(SESSION.accountId, KEY)).toBe(3);
+    // Overlapping complete intervals are one interval, and the start of the conversation survives.
+    expect(listRanges(SESSION.accountId, KEY)).toEqual([
+      { minOrd: messageOrdFromId("1001"), maxOrd: messageOrdFromId("1003"), reachedStart: true },
+    ]);
+    const merged = getDatabase()
+      .prepare("select preserved_text, is_recalled, first_seen_at, last_seen_at from messages where account_id = ? and message_id = '1002'")
+      .get(SESSION.accountId);
+    // A body captured before the recall is kept, and so is the recall itself.
+    expect(merged).toEqual({ preserved_text: `${LEGACY_OLD}-1002`, is_recalled: 1, first_seen_at: 100, last_seen_at: 200 });
+    for (const table of ["messages", "message_ranges", "contacts"]) {
+      expect(getDatabase().prepare(`select count(*) as total from ${table} where account_id like 'cookie:%'`).get())
+        .toEqual({ total: 0 });
+    }
+  });
+
+  it("never replaces history the uid namespace already holds", async () => {
+    seed(["1001"]);
+    replaceContactsSnapshot(SESSION.accountId, [contactRow("group:current")], 300);
+    legacyUpsert(LEGACY_OLD, "1001", 50);
+    replaceContactsSnapshot(LEGACY_OLD, [contactRow("group:stale")], 50);
+
+    installUpstream([], { status: 503 });
+    await readContacts(SESSION);
+
+    expect(listStoredContacts(SESSION.accountId).map((row) => row.conversationKey)).toEqual(["group:current"]);
+    const row = getDatabase()
+      .prepare("select preserved_text from messages where account_id = ? and message_id = '1001'")
+      .get(SESSION.accountId);
+    expect(row).toEqual({ preserved_text: "message-1001" });
   });
 });
 

@@ -55,10 +55,36 @@ describe("desktop authentication contract", () => {
     expect(await weiboLogout()).toMatchObject({ status: "failed", message: expect.stringContaining("可能仍被保留") });
   });
 
+  it("reports a renewal only when the host verified and saved a session", async () => {
+    const { renewWeiboSession } = await import("@/client/desktop/login");
+    invoke.mockResolvedValueOnce({ has_session: true, cookie_count: 6 });
+    expect(await renewWeiboSession()).toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith("renew_weibo_session", undefined);
+    for (const outcome of ["login_required", "unavailable", "already_running"]) {
+      invoke.mockRejectedValueOnce(outcome);
+      expect(await renewWeiboSession()).toBe(false);
+    }
+    invoke.mockResolvedValueOnce(null);
+    expect(await renewWeiboSession()).toBe(false);
+  });
+
+  it("logout makes a renewal already in transit obsolete", async () => {
+    const { renewWeiboSession, weiboLogout } = await import("@/client/desktop/login");
+    let resolve!: (value: unknown) => void;
+    invoke.mockImplementation(command => command === "renew_weibo_session"
+      ? new Promise(settle => { resolve = settle; }) : Promise.resolve(null));
+    const pending = renewWeiboSession();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    await weiboLogout();
+    resolve({ has_session: true, cookie_count: 2 });
+    expect(await pending).toBe(false);
+  });
+
   it("never invokes native authentication from a plain browser", async () => {
     vi.stubGlobal("window", {});
-    const { startWeiboLogin, weiboLogout } = await import("@/client/desktop/login");
+    const { renewWeiboSession, startWeiboLogin, weiboLogout } = await import("@/client/desktop/login");
     expect(await startWeiboLogin()).toEqual({ status: "unsupported" });
+    expect(await renewWeiboSession()).toBe(false);
     expect(await weiboLogout()).toEqual({ status: "unsupported" });
     expect(invoke).not.toHaveBeenCalled();
   });

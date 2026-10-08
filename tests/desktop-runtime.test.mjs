@@ -140,7 +140,7 @@ test("occupied port fails instead of reusing a different service", async () => {
 
 test("read reaches parameter validation regardless of Origin: no CSRF origin check remains", async () => {
   const session = path.join(directory, "missing-session.json");
-  writeFileSync(session, JSON.stringify({ cookie: "synthetic-not-a-real-weibo-session" }), { mode: 0o600 });
+  writeFileSync(session, JSON.stringify({ cookie: "synthetic-not-a-real-weibo-session", uid: "9001" }), { mode: 0o600 });
   try {
     for (const requestOrigin of [origin, "https://example.com"]) {
       const response = await fetch(`${origin}/api/weibo/read`, { method: "POST",

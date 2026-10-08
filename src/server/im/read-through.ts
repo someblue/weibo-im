@@ -19,6 +19,7 @@ import type { ServerSession } from "@/server/weibo/session";
 import {
   ContactSnapshotRow,
   MessageRange,
+  adoptCookieNamespaces,
   MessageUpsert,
   StoredMessageRow,
   countMessages,
@@ -413,6 +414,7 @@ export async function readMessages(
   session: ServerSession,
   params: ReadMessagesParams
 ): Promise<ReadMessagesResult> {
+  adoptCookieNamespaces(session.accountId);
   const conversationKey = buildConversationKey(params.id, params.isGroup);
   const scope = messagesScope(session.accountId, conversationKey);
   const beforeOrd = params.before === null ? null : messageOrdFromId(params.before);
@@ -562,6 +564,7 @@ export interface ReadContactsResult {
 }
 
 export async function readContacts(session: ServerSession): Promise<ReadContactsResult> {
+  adoptCookieNamespaces(session.accountId);
   const scope = contactsScope(session.accountId);
   let failure: WeiboApiError | null = null;
 
@@ -601,6 +604,7 @@ export function searchMessages(
   session: ServerSession,
   params: SearchMessagesParams
 ): SearchHit[] {
+  adoptCookieNamespaces(session.accountId);
   const hits = searchPreservedText(
     session.accountId,
     params.query,
@@ -620,6 +624,7 @@ export async function searchMessagesAsync(
   session: ServerSession,
   params: SearchMessagesParams
 ): Promise<SearchHit[]> {
+  adoptCookieNamespaces(session.accountId);
   const hits = await searchPreservedTextAsync(
     session.accountId,
     params.query,

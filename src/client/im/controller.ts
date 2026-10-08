@@ -46,6 +46,11 @@ export interface ImSnapshot {
 export interface ControllerOptions {
   settings: IMSettings;
   onToast: (toast: { title: string; body: string; isMention?: boolean }) => void;
+  /**
+   * Asks the desktop host to renew an expired session without the user (ADR-0005); resolves
+   * whether it did. Absent outside the desktop app, where expiry goes straight to the prompt.
+   */
+  renewSession?: () => Promise<boolean>;
 }
 
 export const EMPTY_VIEW: ConversationViewState = {
@@ -69,6 +74,8 @@ const HIDDEN_POLL_MS = 30_000;
 const FOREGROUND_CONTACTS_MS = 12_000;
 const HIDDEN_CONTACTS_MS = 60_000;
 const MAX_CACHED_CONVERSATIONS = 8;
+/** A renewal that failed, or that Weibo still rejects, is not retried on every poll. */
+const SESSION_RENEWAL_COOLDOWN_MS = 60_000;
 
 /** `fetchedAt` is diagnostic metadata; the UI only changes when reachability/error changes. */
 function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): boolean {
@@ -95,6 +102,10 @@ export class ImController {
   private notified = new Set<string>();
   private conversationAccess = new Map<string, number>();
   private accessSequence = 0;
+  private renewal: Promise<boolean> | null = null;
+  private lastRenewalAt = -Infinity;
+  /** Bumped by every desktop credential change, so a renewal result can tell it is obsolete. */
+  private sessionEpoch = 0;
 
   constructor(private options: ControllerOptions) {}
 
@@ -215,6 +226,7 @@ export class ImController {
 
   /** A desktop credential change invalidates every outstanding response immediately. */
   sessionChanged = (loggedOut = false) => {
+    this.sessionEpoch += 1;
     this.contactsRequest?.abort();
     this.contactsRequest = null;
     if (this.contactsTimer) clearTimeout(this.contactsTimer);
@@ -228,9 +240,37 @@ export class ImController {
     const message = error instanceof Error ? error.message : "请求失败，请重试";
     if (error instanceof transport.ImTransportError &&
         (error.status === 401 || error.code === "ACCOUNT_MISMATCH")) {
-      this.resetAccount(message, error.code);
+      const code = error.code;
+      const reset = () => this.resetAccount(message, code);
+      if (code !== "SESSION_EXPIRED" || !this.renewSession(reset)) reset();
     }
     return message;
+  }
+
+  /**
+   * An expired session is first handed to the desktop host, which can usually renew it the way
+   * a browser would; only when that fails does the reader see the login prompt. Concurrent
+   * failures share one renewal. Returns whether a renewal now decides the outcome.
+   */
+  private renewSession(onFailure: () => void): boolean {
+    const renew = this.options.renewSession;
+    if (!this.renewal) {
+      if (!renew || Date.now() - this.lastRenewalAt < SESSION_RENEWAL_COOLDOWN_MS) return false;
+      this.lastRenewalAt = Date.now();
+      this.renewal = renew().catch(() => false).finally(() => { this.renewal = null; });
+    }
+    const epoch = this.sessionEpoch;
+    void this.renewal.then((renewed) => {
+      if (!this.running || epoch !== this.sessionEpoch) return;
+      if (!renewed) {
+        onFailure();
+        return;
+      }
+      // The account is the same UID, so its state stays; only the failed reads are repeated.
+      void this.refreshContacts();
+      if (this.snapshot.selectedKey) void this.loadConversation();
+    });
+    return true;
   }
 
   refreshContacts = async () => {
@@ -265,6 +305,8 @@ export class ImController {
       const nextUpstream = sameUpstreamState(this.snapshot.upstream, result.upstream)
         ? this.snapshot.upstream
         : result.upstream;
+      // Local history masked the expiry; the banner already prompts, and a renewal may clear it.
+      if (result.upstream.error?.code === "SESSION_EXPIRED") this.renewSession(() => {});
       if (this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
           this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
           this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.upstream) {
@@ -286,6 +328,8 @@ export class ImController {
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
       const message = this.handleFailure(error);
       const code = error instanceof transport.ImTransportError ? error.code : null;
+      // The renewal settles what the list shows; a prompt now would only flash.
+      if (code === "SESSION_EXPIRED" && this.renewal) return;
       this.publish({ contactsLoading: false, contactsError: message, contactsErrorCode: code });
     } finally {
       if (this.running && this.contactsRequest === request) {

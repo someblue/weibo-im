@@ -16,7 +16,7 @@ import {
   setSessionConfig,
 } from "@/server/acp";
 import { emitEvent, retireProcess, waitForExit } from "@/server/acp/process";
-import { resolveAccountId } from "@/server/im/account";
+import { accountIdForUid } from "@/server/im/account";
 import {
   getAgentSession,
   insertAgentSession,
@@ -196,7 +196,8 @@ describe("ACP runtime against the fake agent", () => {
   it("injects the conversation context on the first turn and when the binding changes", async () => {
     harness = setupAcpHarness();
     process.env.WEIBO_COOKIE = "fake-test-only";
-    const accountId = resolveAccountId("fake-test-only");
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+    const accountId = accountIdForUid("9001");
     replaceContactsSnapshot(
       accountId,
       [

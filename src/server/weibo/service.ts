@@ -65,7 +65,9 @@ export async function fetchUpstreamJson(
     throw new UpstreamNetworkError(message);
   }
 
-  if (response.status === 401 || response.status === 403) {
+  // Weibo reports an expired credential as HTTP 200 with error_code 21301; 403 is also its
+  // rate-limit and risk-control answer, so it is an upstream failure, not a session verdict.
+  if (response.status === 401) {
     throw new SessionExpiredError();
   }
 
@@ -149,7 +151,7 @@ export async function markConversationRead(
     throw new UpstreamNetworkError(message);
   }
 
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     throw new SessionExpiredError();
   }
 

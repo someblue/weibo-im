@@ -356,6 +356,18 @@ export class ImController {
     void this.loadConversation();
   };
 
+  sendMessage = async (message: transport.SendTextRequest): Promise<void> => {
+    if (!this.running || this.snapshot.accountId !== message.accountId ||
+        this.snapshot.selectedKey !== message.conversationKey) {
+      throw new Error("账号或会话已切换，请确认收件人");
+    }
+    const epoch = this.sessionEpoch;
+    await transport.postTextMessage(message);
+    if (!this.running || this.sessionEpoch !== epoch || this.snapshot.accountId !== message.accountId) return;
+    if (this.snapshot.selectedKey === message.conversationKey) void this.poll();
+    void this.refreshContacts();
+  };
+
   loadConversation = async () => {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.accountId) return;
@@ -491,11 +503,11 @@ export class ImController {
         });
       }
       const received = fresh.filter(message => !message.isSelf);
-      if (received.length) {
+      if (fresh.length) {
         const mentioned = received.some(message => isMessageMention(message));
         if (mentioned) this.mentionVersions.set(key, (this.mentionVersions.get(key) || 0) + 1);
         this.updateContact(key, contact => ({ ...contact,
-          message: fresh[fresh.length - 1], unread_count: contact.unread_count + received.length,
+          message: messages[messages.length - 1], unread_count: contact.unread_count + received.length,
           hasMention: contact.hasMention || mentioned }));
         const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
         received.forEach(message => this.notify(contact, message));

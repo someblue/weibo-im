@@ -9,6 +9,7 @@ import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
+import { MessageComposer } from "@/components/im/MessageComposer";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import type { ConversationKey } from "@/types/api";
@@ -68,6 +69,7 @@ export default function Home() {
     markCurrentConversationAsRead,
     retryActiveConversationMessages,
     retryContacts,
+    sendMessage,
     sessionChanged,
     toggleMute,
   } = useImController({
@@ -186,6 +188,9 @@ export default function Home() {
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
+        {accountId && selectedKey && selectedContact && (
+          <MessageComposer key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+        )}
       </WorkspacePanels>
 
       <SettingsModal

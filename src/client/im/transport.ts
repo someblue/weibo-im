@@ -10,6 +10,12 @@ import { makeConversationKey } from "@/domain/im/conversation";
 
 export type { ContactsResponse, MessagesResponse, PollResponse, ReadResponse, UpstreamStatus };
 
+export interface SendTextRequest {
+  accountId: string;
+  conversationKey: string;
+  text: string;
+}
+
 export class ImTransportError extends Error {
   status: number;
   code: string;
@@ -38,6 +44,23 @@ function assertMessageList(messages: unknown) {
   if (!Array.isArray(messages) || messages.some(message => !message ||
       !["string", "number"].includes(typeof message.id) || !String(message.id))) {
     throw new ImTransportError("Invalid message list response", 502, "PROTOCOL_ERROR");
+  }
+}
+
+export async function postTextMessage(message: SendTextRequest): Promise<void> {
+  const response = await fetch("/api/weibo/send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(message),
+  });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, message.accountId, message.conversationKey);
+  if (payload.ok !== true) {
+    throw new ImTransportError("未收到微博发送确认", 502, "PROTOCOL_ERROR");
   }
 }
 

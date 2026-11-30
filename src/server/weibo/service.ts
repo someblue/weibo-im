@@ -1,3 +1,4 @@
+import type { ConversationKey } from "@/types/api";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
@@ -42,16 +43,20 @@ const DEFAULT_USER_AGENT =
 export async function fetchUpstreamJson(
   targetUrl: string,
   cookie: string,
-  timeoutMilliseconds: number
+  timeoutMilliseconds: number,
+  form?: URLSearchParams
 ): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(targetUrl, {
+      method: form ? "POST" : "GET",
+      body: form,
       cache: "no-store",
       redirect: "manual",
       headers: {
         Cookie: cookie,
         Referer: "https://api.weibo.com/chat",
+        ...(form && { Origin: "https://api.weibo.com" }),
         "User-Agent": DEFAULT_USER_AGENT,
       },
       signal: AbortSignal.timeout(timeoutMilliseconds),
@@ -81,6 +86,43 @@ export async function fetchUpstreamJson(
     return await response.json();
   } catch {
     throw new UpstreamNetworkError("Upstream returned non-JSON response");
+  }
+}
+
+/** The two WebIM endpoints acknowledge text with different message-id fields. */
+export async function sendTextMessage(
+  cookie: string,
+  conversationKey: ConversationKey,
+  text: string
+): Promise<void> {
+  const [kind, id] = conversationKey.split(":");
+  const group = kind === "group";
+  const url = group
+    ? "https://api.weibo.com/webim/groupchat/send_message.json"
+    : "https://api.weibo.com/webim/2/direct_messages/new.json";
+  const form = new URLSearchParams({ source: "209678993", is_encoded: "0" });
+  if (group) {
+    form.set("id", id);
+    form.set("content", text);
+    form.set("media_type", "0");
+    form.set("annotations", JSON.stringify({ webchat: 1, clientid: "" }));
+  } else {
+    form.set("uid", id);
+    form.set("text", text);
+    form.set("decodetime", "1");
+    form.set("extensions", JSON.stringify({ clientid: "" }));
+  }
+
+  const payload = await fetchUpstreamJson(url, cookie, 8000, form);
+  checkBusinessError(payload);
+  const receipt = payload as Record<string, unknown>;
+  const messageId = group ? receipt.mid : receipt.id;
+  const recipient = group ? receipt.gid : receipt.recipient_id;
+  const hasMessageId = typeof messageId === "string"
+    ? /^[1-9]\d*$/.test(messageId)
+    : typeof messageId === "number" && Number.isInteger(messageId) && messageId > 0;
+  if (!hasMessageId || (recipient !== undefined && String(recipient) !== id)) {
+    throw new UpstreamProtocolError("Weibo did not confirm delivery to this conversation");
   }
 }
 

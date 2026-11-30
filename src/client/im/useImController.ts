@@ -27,6 +27,7 @@ export function useImController(options: ControllerOptions) {
     selectedContact: snapshot.contacts.find(contact => getContactConversationKey(contact) === snapshot.selectedKey) || null,
     activeState: (snapshot.selectedKey && snapshot.conversations[snapshot.selectedKey]) || EMPTY_VIEW,
     selectConversation: controller.selectConversation,
+    sendMessage: controller.sendMessage,
     loadHistory: controller.loadHistory,
     extendHistory: controller.extendHistory,
     markCurrentConversationAsRead: controller.markCurrentConversationAsRead,

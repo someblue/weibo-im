@@ -67,6 +67,16 @@ function messagesScope(accountId: string, conversationKey: string): string {
   return `messages:${accountId}:${conversationKey}`;
 }
 
+export async function invalidateAfterSend(accountId: string, conversationKey: ConversationKey): Promise<void> {
+  const { inflight, lastFetchMs } = storeGlobals();
+  const contacts = contactsScope(accountId);
+  const messages = messagesScope(accountId, conversationKey);
+  // A poll started before the send can still write its old snapshot and renew the TTL.
+  await Promise.allSettled([inflight.get(contacts), inflight.get(`${messages}:latest`)]);
+  lastFetchMs.delete(contacts);
+  lastFetchMs.delete(messages);
+}
+
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }

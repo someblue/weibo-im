@@ -77,6 +77,15 @@ pub fn run() {
                 let native: &objc2_app_kit::NSWindow = unsafe { &*window.ns_window()?.cast() };
                 native.setFrameUsingName(&name);
                 native.setFrameAutosaveName(&name);
+                window.with_webview(|webview| {
+                    // The main WKWebView owns its preferences. Enable WebKit's video fullscreen control.
+                    unsafe {
+                        let view = &*webview.inner().cast::<objc2_web_kit::WKWebView>();
+                        view.configuration()
+                            .preferences()
+                            .setElementFullscreenEnabled(true);
+                    }
+                })?;
             }
             window.show()?;
             login::start_renewal(app.handle().clone());

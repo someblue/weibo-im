@@ -76,6 +76,7 @@ export interface WeiboMessage {
   };
   annotations?: {
     smart_search?: { is_complete?: number };
+    video_pic_fid?: number | string;
   };
   url_objects?: WeiboUrlObject[];
   isSelf?: boolean;

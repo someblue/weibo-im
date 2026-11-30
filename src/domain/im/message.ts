@@ -119,21 +119,26 @@ export function getBoundedMessageWindow(
 
 /** The image-bearing fields of an upstream record; raw and normalized messages both satisfy it. */
 export interface MessageImageSource {
+  media_type?: number;
   imageUrl?: string;
   fids?: (number | string)[];
 }
 
-/**
- * The single place that turns a fid into a fetchable URL. Everything that needs an image source —
- * normalization, segment construction, the CLI projection — goes through here, so the `msget`
- * rule exists exactly once.
- */
+export const VIDEO_MEDIA_TYPE = 10;
+
+/** The original attachment URL also keys existing desktop download records. */
+export function weiboFileUrl(fid: string | number): string {
+  return "https://upload.api.weibo.com/2/mss/msget?fid=" + String(fid) + "&source=209678993";
+}
+
+/** Video bytes and their poster use separate file IDs. */
 export function resolveImageUrl(message: MessageImageSource): string | undefined {
+  if (message.media_type === VIDEO_MEDIA_TYPE) return undefined;
   if (message.imageUrl) {
     return message.imageUrl;
   }
   if (message.fids && message.fids.length > 0) {
-    return "https://upload.api.weibo.com/2/mss/msget?fid=" + String(message.fids[0]) + "&source=209678993";
+    return weiboFileUrl(message.fids[0]);
   }
   return undefined;
 }

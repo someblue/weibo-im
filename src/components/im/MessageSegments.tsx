@@ -8,6 +8,8 @@ import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
+import { weiboFileUrl } from "@/domain/im/message";
+import { MessageVideo } from "./MessageVideo";
 
 /**
  * The body of a message, drawn segment by segment (ADR-0004 §II).
@@ -200,11 +202,12 @@ function isSavedDownload(payload: unknown): boolean {
 
 function FileSegment({
   caption,
+  compact,
   label,
   messageId,
   query,
   url,
-}: Extract<MessageSegment, { kind: "file" }> & { caption?: TextSegment; messageId: string; query: string }) {
+}: Extract<MessageSegment, { kind: "file" }> & { caption?: TextSegment; compact?: boolean; messageId: string; query: string }) {
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
@@ -257,7 +260,7 @@ function FileSegment({
   React.useEffect(() => {
     const controller = new AbortController();
     const initialCheck = window.setTimeout(() => {
-      void refreshStatus(false, controller.signal);
+      void refreshStatus(Boolean(compact), controller.signal);
     }, 0);
 
     const revalidateWhenVisible = () => {
@@ -277,7 +280,7 @@ function FileSegment({
       window.removeEventListener("focus", revalidateWhenVisible);
       document.removeEventListener("visibilitychange", revalidateWhenVisible);
     };
-  }, [refreshStatus]);
+  }, [compact, refreshStatus]);
 
   async function saveFile() {
     if (busyRef.current) return;
@@ -368,6 +371,19 @@ function FileSegment({
               ? "文件附件"
               : formatFileSize(details.byteLength));
   const filename = details?.filename || label;
+  if (compact) {
+    const actionLabel = state === "saved" ? "在访达中显示视频" : "下载视频";
+    return <>
+      {error && <span role="alert" className="max-w-56 text-xs">{error}</span>}
+      <button type="button" aria-label={actionLabel} title={actionLabel}
+        disabled={state === "downloading" || state === "opening"}
+        className="grid size-8 place-items-center rounded-full hover:bg-white/15 focus-visible:outline-2"
+        onClick={() => { void (state === "saved" ? openFile() : saveFile()); }}>
+        {state === "downloading" || state === "opening" ? <LoaderCircle className="size-4 animate-spin" /> :
+          state === "saved" ? <ExternalLink className="size-4" /> : <Download className="size-4" />}
+      </button>
+    </>;
+  }
   const chip = (
     <span
       data-slot="message-file"
@@ -488,6 +504,11 @@ export function MessageSegments({
 
         if (segment.kind === "image") {
           return <MessageImage key={segmentIndex} url={segment.url} messageId={messageId} onOpen={onOpenImage} />;
+        }
+
+        if (segment.kind === "video") {
+          return <MessageVideo key={segment.fid} fid={segment.fid} posterUrl={segment.posterUrl}
+            fileAction={<FileSegment kind="file" compact label="视频" url={weiboFileUrl(segment.fid)} messageId={messageId} query="" />} />;
         }
 
         if (segment.kind === "file") {

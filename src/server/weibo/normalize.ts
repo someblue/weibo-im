@@ -1,6 +1,7 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
 import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domain/im/message-kind";
-import { isMessageMention, resolveImageUrl } from "@/domain/im/message";
+import { isImageAttachment } from "@/domain/im/message-content";
+import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { normalizeReactions } from "./reactions";
 
@@ -42,6 +43,7 @@ export interface RawWeiboMsg {
   sub_type?: number;
   recall_status?: number;
   attitude_info?: { attitudes?: unknown };
+  annotations?: WeiboMessage["annotations"];
   group_chat_xinfo?: { at?: number };
   url_objects?: WeiboUrlObject[];
   [key: string]: unknown;
@@ -126,10 +128,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
    * looks exactly like an explicit picture URL and is rendered through the image proxy. Keep the
    * convenience URL for pictures, but leave typed non-images to resolve their own attachment URL.
    */
-  const imageUrl = rawMessage.imageUrl ||
-    (rawMessage.media_type === undefined || rawMessage.media_type === 1
-      ? resolveImageUrl(rawMessage)
-      : undefined);
+  const imageUrl = isImageAttachment(rawMessage) ? resolveImageUrl(rawMessage) : undefined;
 
   // One classification, projected into the two legacy booleans the CLI and the existing UI still
   // read. They can never contradict each other again, because they are two views of one value.
@@ -158,6 +157,8 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     recipient_id: recipientIdNumber,
     media_type: rawMessage.media_type,
     fids: rawMessage.fids,
+    ...(rawMessage.media_type === VIDEO_MEDIA_TYPE && rawMessage.annotations?.video_pic_fid
+      ? { annotations: { video_pic_fid: rawMessage.annotations.video_pic_fid } } : {}),
     imageUrl,
     type: rawMessage.type,
     sub_type: rawMessage.sub_type,

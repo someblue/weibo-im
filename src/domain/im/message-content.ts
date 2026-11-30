@@ -11,12 +11,13 @@
  * loop into an import cycle. The classifier stays a leaf module.
  */
 
-import type { WeiboUrlObject } from "@/types/im";
-import { type MessageImageSource, resolveImageUrl } from "./message";
+import type { WeiboMessage, WeiboUrlObject } from "@/types/im";
+import { type MessageImageSource, resolveImageUrl, VIDEO_MEDIA_TYPE, weiboFileUrl } from "./message";
 
 export type MessageContentSegment =
   | { kind: "text"; text: string; expandedLinks?: ReadonlyMap<string, string> }
   | { kind: "image"; url: string }
+  | { kind: "video"; fid: string; posterUrl?: string; sourceText?: string }
   /** A non-image attachment. `url` is the upstream `msget` address; we do not fetch it. */
   | { kind: "file"; url: string; label: string }
   | {
@@ -39,8 +40,7 @@ export type MessageContentSegment =
 export interface MessageBodySource extends MessageImageSource {
   text?: string;
   content?: string;
-  /** Upstream attachment kind. 1 is a picture, 5 is a file; see `ATTACHMENT_MEDIA_TYPE`. */
-  media_type?: number;
+  annotations?: WeiboMessage["annotations"];
   url_objects?: WeiboUrlObject[];
 }
 
@@ -63,7 +63,7 @@ const ATTACHMENT_MEDIA_TYPE = {
 /**
  * Whether this attachment is a picture.
  *
- * The rule is "a picture unless upstream said otherwise": an explicit `imageUrl` is trusted on its
+ * A video fid identifies movie bytes and its poster has a separate fid. For other messages an explicit `imageUrl` is trusted on its
  * own, `media_type: 1` is a picture, a *missing* `media_type` stays a picture, and any other
  * explicit value is not. That asymmetry is deliberate — every attachment in real traffic carries a
  * `media_type`, so the missing case is a fixture/legacy shape rather than something upstream
@@ -72,10 +72,16 @@ const ATTACHMENT_MEDIA_TYPE = {
  * being rendered as an `<img>`, which is the defect being fixed.
  */
 export function isImageAttachment(message: MessageBodySource): boolean {
+  if (message.media_type === VIDEO_MEDIA_TYPE) return false;
   if (message.imageUrl) {
     return true;
   }
   return message.media_type === undefined || message.media_type === ATTACHMENT_MEDIA_TYPE.image;
+}
+
+function videoFid(value?: string | number): string | undefined {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) return undefined;
+  return value !== undefined && /^[1-9]\d{0,19}$/.test(String(value)) ? String(value) : undefined;
 }
 
 /**
@@ -155,6 +161,8 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
   const body = bodyOf(message);
   const attachmentUrl = resolveImageUrl(message);
   const isImage = isImageAttachment(message);
+  const video = message.media_type === VIDEO_MEDIA_TYPE ? videoFid(message.fids?.[0]) : undefined;
+  const videoPlaceholder = video && body === "分享视频";
   // Only an image placeholder is redundant with the segment that replaces it. "文件消息" is the
   // only label a file attachment carries, so it is kept and shown on the chip instead.
   const bodyIsPlaceholder = IMAGE_PLACEHOLDER_BODIES.has(body);
@@ -178,10 +186,17 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
     }
   }
 
-  if (body.length > 0 && !(bodyIsPlaceholder && attachmentUrl && isImage) && !cards.some(card => card.sourceText)) {
+  if (body.length > 0 && !videoPlaceholder && !(bodyIsPlaceholder && attachmentUrl && isImage) && !cards.some(card => card.sourceText)) {
     segments.push({ kind: "text", text: body, expandedLinks });
   }
-  if (attachmentUrl) {
+  if (video) {
+    const posterFid = videoFid(message.annotations?.video_pic_fid);
+    segments.push({
+      kind: "video", fid: video,
+      ...(posterFid ? { posterUrl: weiboFileUrl(posterFid) } : {}),
+      ...(videoPlaceholder ? { sourceText: body } : {}),
+    });
+  } else if (attachmentUrl) {
     segments.push(
       isImage
         ? { kind: "image", url: attachmentUrl }
@@ -196,7 +211,7 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
 export function messageBodyPlainText(segments: readonly MessageContentSegment[]): string {
   return segments.flatMap(segment => {
     if (segment.kind === "text") return [segment.text];
-    if (segment.kind === "link-card" && segment.sourceText) return [segment.sourceText];
+    if ((segment.kind === "link-card" || segment.kind === "video") && segment.sourceText) return [segment.sourceText];
     return [];
   }).join("\n");
 }

@@ -1,6 +1,6 @@
 import type { WeiboContact, WeiboMessage, IMFilterType } from "@/types/im";
 import { parseMessageContent } from "./message-content";
-import { getRecallNotice } from "./message";
+import { getRecallNotice, VIDEO_MEDIA_TYPE } from "./message";
 import { areStructurallyEqual } from "./structural-equality";
 
 export function makeConversationKey(isGroup: boolean, id: string | number): string {
@@ -27,6 +27,7 @@ export function getConversationPreview(message?: WeiboMessage): string {
   const notice = message && getRecallNotice(message);
   if (notice) return notice;
   const text = (message?.text || message?.content || "").trim();
+  if (message?.media_type === VIDEO_MEDIA_TYPE && !text) return "分享视频";
   if (!message?.url_objects?.length || (text && !/^(?:https?:\/\/)?t\.cn\/[a-z\d]+$/i.test(text))) {
     return text;
   }

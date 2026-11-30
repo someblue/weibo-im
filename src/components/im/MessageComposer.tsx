@@ -1,9 +1,10 @@
 "use client";
 
 import { useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
-import { ChevronDown, ImagePlus, Paperclip, Send } from "lucide-react";
+import { ImagePlus, Paperclip, Send } from "lucide-react";
 import type { SendMessageRequest } from "@/client/im/transport";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { IMAGE_ACCEPT, isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
 import { ComposerAttachments, type ComposerAttachment } from "./ComposerAttachments";
@@ -175,18 +176,18 @@ export function MessageComposer({ accountId, conversationKey, onSend }: MessageC
               {draft.sending ? <Spinner /> : <Send />}
               {draft.sending ? "发送中" : "发送"}
             </Button>
-            <label title="发送快捷键" className="relative flex w-6 items-center justify-center rounded-r-md border-l border-white/30 bg-primary text-primary-foreground focus-within:ring-2 focus-within:ring-ring">
-              <ChevronDown aria-hidden="true" className="size-3.5" />
-              <select aria-label="发送快捷键" className="absolute inset-0 size-full cursor-pointer opacity-0"
-                value={enterMode} onChange={event => {
-                  const mode = event.target.value === "newline" ? "newline" : "send";
-                  setEnterMode(mode);
-                  try { localStorage.setItem(ENTER_MODE_KEY, mode); } catch { /* Keep the in-memory preference. */ }
-                }}>
-                <option value="send">Enter 发送，Shift+Enter 换行</option>
-                <option value="newline">Enter 换行，⌘/Ctrl+Enter 发送</option>
-              </select>
-            </label>
+            <Select size="sm" value={enterMode} onValueChange={mode => {
+              if (!mode) return;
+              setEnterMode(mode);
+              try { localStorage.setItem(ENTER_MODE_KEY, mode); } catch { /* Keep the in-memory preference. */ }
+            }}>
+              <SelectTrigger type="button" aria-label="发送快捷键" title={`发送快捷键：${shortcut}`}
+                className="w-6 justify-center rounded-l-none rounded-r-md border-0 border-l border-primary-foreground/30 bg-primary px-0 hover:not-data-disabled:bg-primary/80 data-[popup-open]:bg-primary/80 dark:bg-primary [&_[data-slot=select-icon]]:text-primary-foreground" />
+              <SelectContent side="top" align="end">
+                <SelectItem value="send">Enter 发送，Shift+Enter 换行</SelectItem>
+                <SelectItem value="newline">Enter 换行，⌘/Ctrl+Enter 发送</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </div>

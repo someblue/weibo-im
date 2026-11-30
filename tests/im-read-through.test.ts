@@ -620,6 +620,32 @@ describe("contacts read-through", () => {
     unread_count: unread,
   });
 
+  it("marks unread mentions only when the latest message targets this account", async () => {
+    const ordinary = contactRecord("101", 1, 0);
+    const email = contactRecord("102", 2, 1);
+    const read = contactRecord("103", 2, 0);
+    const mentioned = contactRecord("104", 2, 1);
+    installUpstream([], { contacts: [
+      { ...ordinary, message: { ...ordinary.message, text: "@another-user" } },
+      { ...email, message: { ...email.message, text: "team@example.org" } },
+      { ...read, message: { ...read.message, group_chat_xinfo: { at: 1 } } },
+      { ...mentioned, message: { ...mentioned.message, group_chat_xinfo: { at: 1 } } },
+    ] });
+
+    const result = await readContacts(SESSION);
+    expect(result.contacts.map(contact => contact.hasMention)).toEqual([false, false, false, true]);
+  });
+
+  it("keeps the flat sender name on group previews without an embedded sender", async () => {
+    const group = contactRecord("102", 2, 0);
+    installUpstream([], { contacts: [{
+      ...group, message: { ...group.message, sender_screen_name: "Example Member" },
+    }] });
+
+    const result = await readContacts(SESSION);
+    expect(result.contacts[0].message.sender_screen_name).toBe("Example Member");
+  });
+
   it("mirrors the latest snapshot and drops conversations it no longer contains", async () => {
     useFrozenClock();
     try {

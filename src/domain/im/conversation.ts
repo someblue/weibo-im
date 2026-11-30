@@ -1,4 +1,5 @@
-import { WeiboContact, IMFilterType } from "@/types/im";
+import type { WeiboContact, WeiboMessage, IMFilterType } from "@/types/im";
+import { buildMessageBody } from "./message-body";
 import { areStructurallyEqual } from "./structural-equality";
 
 export function makeConversationKey(isGroup: boolean, id: string | number): string {
@@ -19,6 +20,16 @@ export function getContactConversationKey(contact: WeiboContact): string {
 
 export function getConversationTestId(isGroup: boolean, id: string | number): string {
   return isGroup ? ("conversation-group-" + String(id)) : ("conversation-dm-" + String(id));
+}
+
+export function getConversationPreview(message?: WeiboMessage): string {
+  const text = (message?.text || message?.content || "").trim();
+  if (!message?.url_objects?.length || (text && !/^(?:https?:\/\/)?t\.cn\/[a-z\d]+$/i.test(text))) {
+    return text;
+  }
+  const card = buildMessageBody(message).find(segment => segment.kind === "link-card");
+  const title = card?.title.trim();
+  return title && !/^(?:https?:\/\/|t\.cn\/)\S+$/i.test(title) ? title : "发来了一条链接消息";
 }
 
 /**
@@ -64,7 +75,8 @@ export function filterContacts(
       const contactName = (contact.user.name || contact.user.screen_name || "").toLowerCase();
       const messageText = (contact.message?.text || contact.message?.content || "").toLowerCase();
       const matchesName = contactName.includes(trimmedQuery);
-      const matchesMessage = messageText.includes(trimmedQuery);
+      const matchesMessage = messageText.includes(trimmedQuery) ||
+        getConversationPreview(contact.message).toLowerCase().includes(trimmedQuery);
       if (!matchesName && !matchesMessage) {
         return false;
       }

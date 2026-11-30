@@ -3,11 +3,23 @@ import {
   buildSearchSnippet,
   formatCoverageTime,
   messageDomId,
+  openingUnreadIndex,
   resolveMessageKind,
   splitTextByRanges,
 } from "@/components/im/message-presentation";
 import { highlightRanges } from "@/domain/im/search";
 import type { WeiboMessage } from "@/types/im";
+
+describe("opening unread boundary", () => {
+  it("waits for earlier pages and excludes outgoing messages and later arrivals", () => {
+    const messages: WeiboMessage[] = [
+      { id: "10" }, { id: "11" }, { id: "12", isSelf: true }, { id: "13" }, { id: "14" },
+    ];
+    expect(openingUnreadIndex(messages.slice(2), "13", 2)).toBe(-1);
+    expect(openingUnreadIndex(messages, "13", 2)).toBe(1);
+    expect(openingUnreadIndex(messages, "13", 0)).toBe(-1);
+  });
+});
 
 describe("splitTextByRanges", () => {
   it("alternates plain and highlighted runs and never loses a character", () => {

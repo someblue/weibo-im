@@ -3,6 +3,7 @@ import {
   makeConversationKey,
   parseConversationKey,
   getConversationTestId,
+  getConversationPreview,
   filterContacts,
   reconcileContacts,
 } from "@/domain/im/conversation";
@@ -96,6 +97,25 @@ describe("Domain Conversation Rules", () => {
     const revised = reconcileContacts(original, revisedInput);
     expect(revised).not.toBe(original);
     expect(revised[0]).toBe(revisedInput[0]);
+  });
+
+  it("shows and searches readable link previews without replacing an authored caption", () => {
+    const url = "http://t.cn/example";
+    const message = {
+      id: "301", text: url,
+      url_objects: [{ url_ori: url, object: { object: { display_name: "Weekly report" } } }],
+    };
+    const contact = {
+      user: { id: "303", name: "User", type: 1, profile_image_url: "", verified: false },
+      message, unread_count: 0,
+    };
+    expect(getConversationPreview(message)).toBe("Weekly report");
+    expect(filterContacts([contact], "all", "weekly")).toEqual([contact]);
+    expect(filterContacts([contact], "all", url)).toEqual([contact]);
+    expect(getConversationPreview({ ...message, text: "Worth reading " + url })).toBe("Worth reading " + url);
+    expect(getConversationPreview({ ...message, text: url + "，推荐" })).toBe(url + "，推荐");
+    expect(getConversationPreview({ ...message, url_objects: [{ url_ori: url }] })).toBe("发来了一条链接消息");
+    expect(getConversationPreview({ ...message, url_objects: [] })).toBe(url);
   });
 });
 

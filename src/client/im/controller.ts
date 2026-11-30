@@ -19,7 +19,7 @@ export interface ConversationViewState {
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
   initialUnreadCount: number;
-  unreadBoundaryId: string | null;
+  openingLatestId: string | null;
   /** A search-driven backward extension of this conversation's window is paging right now. */
   searchExtending: boolean;
   /** Why the last extension stopped early; the pages fetched before it are kept. */
@@ -56,7 +56,7 @@ export interface ControllerOptions {
 export const EMPTY_VIEW: ConversationViewState = {
   messages: [], loading: false, loadingHistory: false, hasMoreHistory: false,
   nextCursor: null, error: null, readState: "idle", readError: null,
-  initialUnreadCount: 0, unreadBoundaryId: null,
+  initialUnreadCount: 0, openingLatestId: null,
   searchExtending: false, searchExtendError: null,
 };
 
@@ -371,8 +371,8 @@ export class ImController {
       const messages = mergeMessages([], result.messages);
       this.publish({ upstream: result.upstream });
       this.patchView(key, { messages, loading: false, hasMoreHistory: result.hasMore,
-        nextCursor: result.nextCursor, unreadBoundaryId: openingUnread > 0 && messages.length
-          ? getMessageId(messages[Math.max(0, messages.length - openingUnread)]) : null });
+        nextCursor: result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
+          ? getMessageId(messages[messages.length - 1]) : null });
       this.schedulePoll();
     } catch (error) {
       if (!current()) return;

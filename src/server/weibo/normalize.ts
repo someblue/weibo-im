@@ -1,6 +1,6 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
-import { resolveImageUrl } from "@/domain/im/message";
+import { isMessageMention, resolveImageUrl } from "@/domain/im/message";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 
 export interface RawWeiboUser {
@@ -30,6 +30,7 @@ export interface RawWeiboMsg {
   created_at?: string;
   from_uid?: number | string;
   sender_id?: number | string;
+  sender_screen_name?: string;
   recipient_id?: number | string;
   from_user?: RawWeiboUser;
   sender?: RawWeiboUser;
@@ -115,10 +116,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   const senderIdNumber = Number(rawMessage.from_uid || rawMessage.sender_id) || undefined;
   const recipientIdNumber = Number(rawMessage.recipient_id) || undefined;
   const rawSenderUser = rawMessage.from_user || rawMessage.sender;
-  const senderScreenName =
-    rawSenderUser?.screen_name ||
-    rawSenderUser?.name ||
-    "群成员";
+  const senderScreenName = rawMessage.sender_screen_name || rawSenderUser?.screen_name || rawSenderUser?.name;
 
   /*
    * `fids` are generic attachments, so materializing every fid as `imageUrl` erases the one
@@ -246,15 +244,13 @@ export function filterAndNormalizeContacts(
       };
     }
 
-    const hasMention = Boolean(
-      contact.message?.group_chat_xinfo?.at === 1 ||
-        (contact.message?.text && contact.message.text.includes("@"))
-    );
+    const unreadCount = Number(contact.unread_count) || 0;
+    const hasMention = unreadCount > 0 && isMessageMention(normalizedMessage);
 
     return {
       user: normalizedUser,
       message: normalizedMessage,
-      unread_count: Number(contact.unread_count) || 0,
+      unread_count: unreadCount,
       bulletin: contact.bulletin,
       is_top: Boolean(contact.is_top),
       isMuted,

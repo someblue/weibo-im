@@ -113,6 +113,56 @@ async function wheelToHistoryThreshold(page: Page) {
 }
 
 test.describe("automatic older-message pagination", () => {
+  test("shows the opening unread divider only once its page has loaded", async ({ page }) => {
+    await setupDeterministicMocks(page, {
+      contactsResponse: {
+        ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
+          contact.user.id === "101" ? { ...contact, unread_count: 25 } : contact
+        ),
+      },
+      messagesMap: { "101": messagePage(101, 20, true, "101") },
+      historyMessagesMap: { "101": messagePage(81, 20, false, null) },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-101")).toBeInViewport();
+    await expect(page.locator("#unread-divider")).toHaveCount(0);
+    await expect(page.getByText(/向上加载以查找未读起点/)).toBeVisible();
+    await scrollIntoHistoryThreshold(page);
+    await expect(page.locator("#unread-divider + [data-message-kind]")).toHaveAttribute("data-testid", "message-96");
+  });
+
+  test("shows only available history controls when older rows are outside the render window", async ({ page }) => {
+    await setupDeterministicMocks(page, {
+      contactsResponse: {
+        ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })),
+      },
+      messagesMap: { "101": messagePage(1, 260, false, null) },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("show-older-window")).toBeAttached();
+    await expect(page.getByText("已到达最早历史消息起点")).toHaveCount(0);
+    await scrollIntoHistoryThreshold(page);
+    await expect(page.getByText("已到达最早历史消息起点")).toBeAttached();
+  });
+
+  test("keeps an unverified direct conversation header distinct from a verified account", async ({ page }) => {
+    await setupDeterministicMocks(page, {
+      contactsResponse: {
+        ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
+          contact.user.id === "303" ? { ...contact, user: { ...contact.user, verified: false } } : contact
+        ),
+      },
+    });
+    await page.goto("/");
+    await page.getByTestId("conversation-dm-303").click();
+    const header = page.getByTestId("message-pane").locator("header");
+    await expect(header.getByText("私信会话", { exact: true })).toBeVisible();
+    await expect(header).not.toContainText("认证");
+  });
+
   test("does not let a deferred initial-bottom target overwrite the first upward history intent", async ({ page }) => {
     const initial = messagePage(1001, 15, true, "1001");
     for (const message of initial.messages) {

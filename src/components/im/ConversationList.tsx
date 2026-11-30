@@ -32,12 +32,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   filterContacts,
   getContactConversationKey,
+  getConversationPreview,
   getConversationTestId,
 } from "@/domain/im/conversation";
+import { getMessageSenderName } from "@/domain/im/message";
 import { cn, formatSmartTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
+import { resolveMessageKind } from "./message-presentation";
 
 interface ConversationListProps {
   isLive?: boolean;
@@ -155,6 +158,9 @@ const ConversationRow = React.memo(function ConversationRow({
   const conversationKey = getContactConversationKey(contact);
   const isGroup = contact.user.type === 2;
   const hasUnread = contact.unread_count > 0;
+  const previewSender = isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
+    ? getMessageSenderName(contact.message)
+    : "";
 
   return (
     <Button
@@ -202,11 +208,12 @@ const ConversationRow = React.memo(function ConversationRow({
                 variant="outline"
                 className="h-4 shrink-0 rounded-sm border-primary/40 bg-accent px-1.5 text-3xs font-bold text-accent-foreground"
               >
-                @有人@我
+                有人@我
               </Badge>
             )}
             <span className="truncate">
-              {contact.message?.text || contact.message?.content || "发来了一条消息"}
+              {previewSender && `${previewSender}：`}
+              {getConversationPreview(contact.message) || "发来了一条消息"}
             </span>
           </span>
 
@@ -280,17 +287,21 @@ export const ConversationList = React.memo(function ConversationList({
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="relative shrink-0">
             <WeiboAvatar name={displayName} size="sm" />
-            <span className="absolute right-0 bottom-0 size-2.5 rounded-full bg-success ring-2 ring-card" />
+            {isLive && (
+              <span className="absolute right-0 bottom-0 size-2.5 rounded-full bg-success ring-2 ring-card" />
+            )}
           </div>
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
-              <Badge
-                variant="outline"
-                className="h-3.5 shrink-0 border-primary/40 bg-accent px-1 py-0 text-3xs font-semibold text-accent-foreground"
-              >
-                在线
-              </Badge>
+              {isLive && (
+                <Badge
+                  variant="outline"
+                  className="h-3.5 shrink-0 border-primary/40 bg-accent px-1 py-0 text-3xs font-semibold text-accent-foreground"
+                >
+                  在线
+                </Badge>
+              )}
             </div>
             <p className="max-w-35 truncate text-2xs text-muted-foreground">
               {isLive
@@ -341,7 +352,7 @@ export const ConversationList = React.memo(function ConversationList({
               }
             }}
             aria-label="搜索会话"
-            placeholder="搜索联系人、群聊或历史 (ESC 清空)..."
+            placeholder="搜索联系人、群聊或最近一条消息"
             // `Input` steps its own size up at `md`; the compact sidebar wants one fixed step.
             className="text-sm md:text-sm"
           />

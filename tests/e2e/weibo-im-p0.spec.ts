@@ -631,11 +631,22 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("group previews include their sender and direct messages omit it", async ({ page }) => {
+    await setupDeterministicMocks(page);
+    await page.goto("/");
+    await expect(getConversationItem(page, true, "202")).toContainText("成员B：群B最新消息");
+    const directMessage = getConversationItem(page, false, "303");
+    await expect(directMessage).toContainText("私信最新消息");
+    await expect(directMessage).not.toContainText("用户小明：私信最新消息");
+  });
+
   test("UX-02: the offline banner appears only while the upstream is unreachable", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     await page.goto("/");
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
+    const onlineBadge = page.getByText("在线", { exact: true });
+    await expect(onlineBadge).toBeVisible();
 
     // Every read-through route reports the same reachability, so the banner cannot be
     // flipped back by whichever response happens to land last.
@@ -659,6 +670,9 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     const banner = page.getByTestId("upstream-offline");
     await expect(banner).toBeVisible();
     await expect(banner).toContainText("本地历史");
+    await expect(onlineBadge).toHaveCount(0);
+    await expect(page.getByText("● 微博数据已连通")).toHaveCount(0);
+    await expect(getMessagePane(page).getByText("连接异常", { exact: true })).toBeVisible();
     // Conversations still render from the served history while the banner is up.
     await expect(getMessageItem(page, "1001")).toBeVisible();
 

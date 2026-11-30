@@ -55,7 +55,7 @@ import {
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
 import { WeiboAvatar } from "./WeiboAvatar";
-import { messageDomId, resolveMessageKind } from "./message-presentation";
+import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
 
 /**
  * The conversation pane: header, banners, bulletin, the message stream and the footer.
@@ -124,7 +124,7 @@ interface MessagePaneProps {
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
   initialUnreadCount: number;
-  unreadBoundaryId?: string | null;
+  openingLatestId: string | null;
   onLoadHistory: () => void;
   onToggleMute: (conversationKey: string) => void;
   onMarkRead: () => void;
@@ -150,7 +150,7 @@ export const MessagePane = React.memo(function MessagePane({
   readState,
   readError,
   initialUnreadCount,
-  unreadBoundaryId,
+  openingLatestId,
   onLoadHistory,
   onToggleMute,
   onMarkRead,
@@ -220,9 +220,10 @@ export const MessagePane = React.memo(function MessagePane({
 
   const currentUnreadCount = contact?.unread_count || 0;
   const hasUnreadAtOpen = initialUnreadCount > 0;
-  const unreadBoundaryIndex = hasUnreadAtOpen
-    ? (unreadBoundaryId ? messages.findIndex(message => getMessageId(message) === unreadBoundaryId) : Math.max(0, messages.length - initialUnreadCount))
-    : -1;
+  const unreadBoundaryIndex = useMemo(
+    () => openingUnreadIndex(messages, openingLatestId, initialUnreadCount),
+    [messages, openingLatestId, initialUnreadCount]
+  );
   const isJumpPillVisible =
     hasUnreadAtOpen &&
     dismissedJumpKey !== conversationKey &&
@@ -474,21 +475,22 @@ export const MessagePane = React.memo(function MessagePane({
       return;
     }
     positionedConversationRef.current = conversationKey;
+    const initialTarget = !hasUnreadAtOpen ? "bottom" : unreadBoundaryIndex >= 0 ? "unread" : "oldest-loaded";
     recordHistoryScrollDiagnostic("initial-position-scheduled", {
-      target: hasUnreadAtOpen && unreadBoundaryIndex >= 0 ? "unread" : "bottom",
+      target: initialTarget,
       unreadBoundaryIndex,
       generation: scrollIntentGenerationRef.current,
     });
-    if (hasUnreadAtOpen && unreadBoundaryIndex >= 0) {
+    if (hasUnreadAtOpen) {
       recordHistoryScrollDiagnostic("initial-position-apply", {
-        target: "unread",
+        target: initialTarget,
         unreadBoundaryIndex,
       });
-      focusMessageIndex(unreadBoundaryIndex, {
-        id: "unread-divider",
-        block: "center",
+      focusMessageIndex(Math.max(0, unreadBoundaryIndex), {
+        id: unreadBoundaryIndex >= 0 ? "unread-divider" : messageDomId(getMessageId(messages[0])),
+        block: unreadBoundaryIndex >= 0 ? "center" : "start",
         behavior: "auto",
-        reason: "initial-unread",
+        reason: `initial-${initialTarget}`,
       });
     } else {
       recordHistoryScrollDiagnostic("initial-position-apply", { target: "bottom" });
@@ -512,7 +514,7 @@ export const MessagePane = React.memo(function MessagePane({
     focusMessageIndex,
     hasUnreadAtOpen,
     loading,
-    messages.length,
+    messages,
     queueScrollTarget,
     recordHistoryScrollDiagnostic,
     setPinnedToBottom,
@@ -739,7 +741,7 @@ export const MessagePane = React.memo(function MessagePane({
       "scroll-derived"
     );
 
-    if (distanceFromBottom < 100 && conversationKey && !historyAdjustmentRef.current) {
+    if (distanceFromBottom < 100 && conversationKey && unreadBoundaryIndex >= 0 && !historyAdjustmentRef.current) {
       setDismissedJumpKey(conversationKey);
     }
 
@@ -1010,16 +1012,17 @@ export const MessagePane = React.memo(function MessagePane({
               )}
               <Badge
                 variant="outline"
-                className="flex items-center gap-1 px-1.5 py-0 font-mono text-3xs text-success"
+                className={cn("flex items-center gap-1 px-1.5 py-0 font-mono text-3xs",
+                  isLive ? "text-success" : "text-warning")}
               >
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
+                <span className={cn("h-1.5 w-1.5 rounded-full", isLive ? "animate-pulse bg-success" : "bg-warning")} />
                 {isLive ? "真实数据 · 轮询同步" : "连接异常"}
               </Badge>
             </div>
             <p className="truncate text-xs text-muted-foreground">
               {isGroup
-                ? "群聊会话 · 实时同步微博数据"
-                : contact.user.description || "微博认证用户 · 真实私信会话"}
+                ? "群聊会话"
+                : contact.user.description || (contact.user.verified ? "微博认证用户 · 私信会话" : "私信会话")}
             </p>
           </div>
         </div>
@@ -1195,7 +1198,7 @@ export const MessagePane = React.memo(function MessagePane({
         </Collapsible>
       )}
 
-      {isJumpPillVisible && (
+      {isJumpPillVisible && unreadBoundaryIndex >= 0 && (
         <div className="pointer-events-none sticky top-2 z-20 mt-2 flex justify-center">
           <Button
             type="button"
@@ -1206,6 +1209,11 @@ export const MessagePane = React.memo(function MessagePane({
             <ArrowDown className="h-3.5 w-3.5 animate-bounce" />
             <span>打开时有 {initialUnreadCount} 条未读 · 点击定位</span>
           </Button>
+        </div>
+      )}
+      {isJumpPillVisible && unreadBoundaryIndex < 0 && (
+        <div className="mt-2 text-center text-xs text-muted-foreground">
+          打开时有 {initialUnreadCount} 条未读 · {hasMoreHistory ? "向上加载以查找未读起点" : "当前历史未覆盖未读起点"}
         </div>
       )}
 
@@ -1232,14 +1240,14 @@ export const MessagePane = React.memo(function MessagePane({
           className="flex-1 overflow-y-auto p-4 select-text sm:p-6"
         >
           <div className="flex flex-wrap items-center justify-center gap-2 pb-4">
-            {hasMoreHistory ? (
+            {hasMoreHistory && renderedWindow.start === 0 ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 data-testid="load-history"
                 onClick={handleLoadHistory}
-                disabled={loadingHistory}
+                disabled={loadingHistory || searchExtending}
                 className="rounded-full text-sm"
               >
                 {loadingHistory ? (
@@ -1257,11 +1265,11 @@ export const MessagePane = React.memo(function MessagePane({
                   </>
                 )}
               </Button>
-            ) : (
+            ) : renderedWindow.start === 0 && !error && !hasMoreHistory ? (
               <span className="font-mono text-xs text-muted-foreground">
-                已到达最早历史消息起点
+                {messages.length ? "已到达最早历史消息起点" : "暂无消息"}
               </span>
-            )}
+            ) : null}
             {renderedWindow.start > 0 && (
               <Button
                 type="button"

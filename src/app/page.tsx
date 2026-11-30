@@ -187,6 +187,7 @@ export default function Home() {
     });
   }, [addToast, sessionChanged]);
 
+  const isLive = Boolean(accountId) && !contactsError && upstream?.status === "ok";
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
   const handleExtendHistory = useCallback(() => {
@@ -218,7 +219,7 @@ export default function Home() {
         onToggleGlobalDnd={handleToggleGlobalDnd}
         onOpenSettings={handleOpenSettings}
         onOpenFeasibility={handleOpenFeasibility}
-        isLive={Boolean(accountId) && !contactsError}
+        isLive={isLive}
         accountId={accountId}
         contactsLoading={contactsLoading}
         contactsError={contactsError}
@@ -265,7 +266,7 @@ export default function Home() {
             readState={activeState.readState}
             readError={activeState.readError}
             initialUnreadCount={activeState.initialUnreadCount}
-            unreadBoundaryId={activeState.unreadBoundaryId}
+            openingLatestId={activeState.openingLatestId}
             searchExtending={activeState.searchExtending}
             searchExtendError={activeState.searchExtendError}
             onLoadHistory={loadHistory}
@@ -275,7 +276,7 @@ export default function Home() {
             onToggleMute={toggleMute}
             onMarkRead={markCurrentConversationAsRead}
             onRetryMessages={retryActiveConversationMessages}
-            isLive={Boolean(accountId) && !activeState.error && !contactsError}
+            isLive={isLive && !activeState.error}
           />
         </ResizablePanel>
 

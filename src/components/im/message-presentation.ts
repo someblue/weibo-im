@@ -8,6 +8,7 @@
 
 import type { HighlightRange } from "@/domain/im/search";
 import { classifyMessage, type MessageKind } from "@/domain/im/message-kind";
+import { getMessageId } from "@/domain/im/message";
 import type { WeiboMessage } from "@/types/im";
 
 /** One run of a body, flagged with whether the search query matched it. */
@@ -23,6 +24,21 @@ export interface TextRun {
  */
 export function messageDomId(messageId: string): string {
   return "message-row-" + messageId;
+}
+
+/** Count backwards from the opening page so later poll arrivals cannot move the divider. */
+export function openingUnreadIndex(
+  messages: WeiboMessage[], openingLatestId: string | null, unreadCount: number
+): number {
+  if (!openingLatestId || unreadCount <= 0 || unreadCount > messages.length) return -1;
+  const end = messages.findIndex(message => getMessageId(message) === openingLatestId);
+  let remaining = unreadCount;
+  for (let index = end; index >= 0; index--) {
+    if (messages[index].isSelf) continue;
+    remaining--;
+    if (remaining === 0) return index;
+  }
+  return -1;
 }
 
 /**

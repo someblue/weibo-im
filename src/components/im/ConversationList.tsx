@@ -274,7 +274,7 @@ export const ConversationList = React.memo(function ConversationList({
   const displayName = currentUser?.screen_name || currentUser?.name || "我的微博";
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-r border-border bg-secondary select-none md:w-88">
+    <aside className="flex h-full w-full min-w-0 flex-col bg-secondary select-none">
       <div className="flex items-center justify-between border-b border-border p-3.5">
         <div className="flex min-w-0 items-center gap-2.5" data-testid="account-identity">
           <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />

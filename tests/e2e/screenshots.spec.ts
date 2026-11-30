@@ -144,10 +144,10 @@ test.describe("sidebar screenshots", () => {
     });
     await panelShot(page, "11-reselected-session");
 
-    // 12. After a reload nothing is kept in the browser; this is the replayed session.
+    // 12. The panel stays open across a reload; the session is replayed.
     await page.reload();
     await expect(page.getByTestId("conversation-group-101")).toBeVisible();
-    await page.getByTestId("agent-panel-toggle").click();
+    await expect(page.getByTestId("agent-panel")).toBeVisible();
     const replayed = page.getByTestId("agent-session-list").getByText("线下活动");
     await expect(replayed).toBeVisible({ timeout: 15000 });
     await replayed.click();

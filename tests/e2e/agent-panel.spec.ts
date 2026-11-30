@@ -148,9 +148,9 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
     await page.reload();
     await expect(page.getByTestId("conversation-group-101")).toBeVisible();
-    await page.getByTestId("agent-panel-toggle").click();
+    await expect(page.getByTestId("agent-panel")).toBeVisible();
 
-    // Nothing was kept in the browser: what shows up below arrived over the event stream.
+    // The panel stays open. The transcript is replayed from the event stream.
     const historic = page.getByTestId("agent-session-list").getByText("回放验收");
     await expect(historic).toBeVisible({ timeout: 15000 });
     await historic.click();

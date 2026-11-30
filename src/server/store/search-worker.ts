@@ -1,31 +1,26 @@
 import { Worker } from "node:worker_threads";
 import { resolveDatabasePath } from "./db";
-import type { StoredMessageHit } from "./messages";
+import type { RawSearchRecord } from "./messages";
 
-interface SearchRequest {
-  accountId: string;
-  query: string;
-  conversationKey: string | null;
-  count: number;
-}
-
-interface SerializedHit extends Omit<StoredMessageHit, "ord"> {
-  ord: string;
+export interface SearchQuery {
+  sql: string;
+  bindings: (string | number)[];
 }
 
 interface WorkerReply {
   id: number;
-  hits?: SerializedHit[];
+  rows?: RawSearchRecord[];
   error?: string;
 }
 
 interface PendingSearch {
-  resolve: (hits: StoredMessageHit[]) => void;
+  resolve: (rows: RawSearchRecord[]) => void;
   reject: (error: Error) => void;
 }
 
 interface SearchWorkerState {
   path: string;
+  source: string;
   worker: Worker;
   nextId: number;
   pending: Map<number, PendingSearch>;
@@ -42,43 +37,11 @@ const WORKER_SOURCE = String.raw`
   const { DatabaseSync } = require("node:sqlite");
   const database = new DatabaseSync(workerData.path, { readOnly: true });
   database.exec("pragma busy_timeout = 5000");
-  const columns = "message_id, message_ord, time, raw_json, preserved_text, preserved_image, is_recalled";
-
-  function escapeLikePattern(query) {
-    return query.replace(/[\\%_]/g, character => "\\" + character);
-  }
-
-  parentPort.on("message", ({ id, accountId, query, conversationKey, count }) => {
+  parentPort.on("message", ({ id, sql, bindings }) => {
     try {
-      const pattern = "%" + escapeLikePattern(query) + "%";
-      const statement = conversationKey
-        ? database.prepare(
-            "select conversation_key, " + columns + " from messages " +
-            "where account_id = ? and conversation_key = ? " +
-            "and preserved_text is not null and preserved_text like ? escape '\\' " +
-            "order by time desc, message_ord desc limit ?"
-          )
-        : database.prepare(
-            "select conversation_key, " + columns + " from messages " +
-            "where account_id = ? " +
-            "and preserved_text is not null and preserved_text like ? escape '\\' " +
-            "order by time desc, message_ord desc limit ?"
-          );
+      const statement = database.prepare(sql);
       statement.setReadBigInts(true);
-      const records = conversationKey
-        ? statement.all(accountId, conversationKey, pattern, count)
-        : statement.all(accountId, pattern, count);
-      const hits = records.map(record => ({
-        conversationKey: record.conversation_key,
-        messageId: record.message_id,
-        ord: String(record.message_ord),
-        time: Number(record.time),
-        rawJson: record.raw_json,
-        preservedText: record.preserved_text,
-        preservedImage: record.preserved_image,
-        isRecalled: Number(record.is_recalled) === 1,
-      }));
-      parentPort.postMessage({ id, hits });
+      parentPort.postMessage({ id, rows: statement.all(...bindings) });
     } catch (error) {
       parentPort.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
     }
@@ -93,9 +56,10 @@ function rejectPending(state: SearchWorkerState, error: Error): void {
 function workerState(databasePath: string): SearchWorkerState {
   const holder = globalThis as unknown as GlobalWithSearchWorker;
   const existing = holder.__weiboImSearchWorker__;
-  if (existing?.path === databasePath) return existing;
+  // A dev-server reload can preserve the global worker with an older message format.
+  if (existing?.path === databasePath && existing.source === WORKER_SOURCE) return existing;
   if (existing) {
-    rejectPending(existing, new Error("Search database changed"));
+    rejectPending(existing, new Error(existing.path === databasePath ? "Search worker changed" : "Search database changed"));
     void existing.worker.terminate();
   }
 
@@ -108,6 +72,7 @@ function workerState(databasePath: string): SearchWorkerState {
   worker.unref();
   const state: SearchWorkerState = {
     path: databasePath,
+    source: WORKER_SOURCE,
     worker,
     nextId: 1,
     pending: new Map(),
@@ -120,7 +85,7 @@ function workerState(databasePath: string): SearchWorkerState {
       search.reject(new Error(reply.error));
       return;
     }
-    search.resolve((reply.hits ?? []).map((hit) => ({ ...hit, ord: BigInt(hit.ord) })));
+    search.resolve(reply.rows ?? []);
   });
   worker.on("error", (error) => {
     rejectPending(state, error);
@@ -139,7 +104,7 @@ function workerState(databasePath: string): SearchWorkerState {
  * be shared with another connection, so tests and explicitly ephemeral deployments use the
  * caller's synchronous fallback instead.
  */
-export function searchFileDatabase(request: SearchRequest): Promise<StoredMessageHit[]> | null {
+export function searchFileDatabase(request: SearchQuery): Promise<RawSearchRecord[]> | null {
   const databasePath = resolveDatabasePath();
   if (databasePath === ":memory:") return null;
   const state = workerState(databasePath);

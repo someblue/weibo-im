@@ -1,6 +1,6 @@
 import { getDatabase, runInTransaction } from "./db";
 import { asBigInt, asNumber } from "./ord";
-import { searchFileDatabase } from "./search-worker";
+import { searchFileDatabase, type SearchQuery } from "./search-worker";
 
 export interface StoredMessageRow {
   messageId: string;
@@ -43,7 +43,10 @@ interface RawMessageRecord {
   preserved_text: string | null;
   preserved_image: string | null;
   is_recalled: bigint | number;
-  conversation_key?: string;
+}
+
+export interface RawSearchRecord extends RawMessageRecord {
+  conversation_key: string;
 }
 
 function toStoredRow(record: RawMessageRecord): StoredMessageRow {
@@ -201,13 +204,36 @@ export function countMessages(accountId: string, conversationKey: string): numbe
   return asNumber(row.total);
 }
 
-function escapeLikePattern(query: string): string {
-  return query.replace(/[\\%_]/g, (character) => `\\${character}`);
+/** Values are bound separately so search text is literal, including SQL LIKE metacharacters. */
+function buildSearchQuery(
+  accountId: string,
+  query: string,
+  conversationKey: string | null,
+  count: number
+): SearchQuery {
+  const pattern = `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
+  const scope = conversationKey ? "and conversation_key = ?" : "";
+  return {
+    sql: `select conversation_key, ${SELECT_COLUMNS} from messages
+          where account_id = ? ${scope}
+            and preserved_text is not null and preserved_text like ? escape '\\'
+          order by time desc, message_ord desc limit ?`,
+    bindings: conversationKey ? [accountId, conversationKey, pattern, count] : [accountId, pattern, count],
+  };
+}
+
+function querySearchRows({ sql, bindings }: SearchQuery): RawSearchRecord[] {
+  const statement = getDatabase().prepare(sql);
+  statement.setReadBigInts(true);
+  return statement.all(...bindings) as unknown as RawSearchRecord[];
+}
+
+function toSearchHit(record: RawSearchRecord): StoredMessageHit {
+  return { ...toStoredRow(record), conversationKey: record.conversation_key };
 }
 
 /**
- * Local substring search over `preserved_text` only, so a recalled message still matches on the
- * body captured before the recall (ADR-0003 §recall-merge).
+ * Local substring search over preserved text, including a body captured before recall.
  */
 export function searchPreservedText(
   accountId: string,
@@ -215,32 +241,7 @@ export function searchPreservedText(
   conversationKey: string | null,
   count: number
 ): StoredMessageHit[] {
-  const database = getDatabase();
-  const pattern = `%${escapeLikePattern(query)}%`;
-  const statement = conversationKey
-    ? database.prepare(
-        `select conversation_key, ${SELECT_COLUMNS} from messages
-         where account_id = ? and conversation_key = ?
-           and preserved_text is not null and preserved_text like ? escape '\\'
-         order by time desc, message_ord desc limit ?`
-      )
-    : database.prepare(
-        `select conversation_key, ${SELECT_COLUMNS} from messages
-         where account_id = ?
-           and preserved_text is not null and preserved_text like ? escape '\\'
-         order by time desc, message_ord desc limit ?`
-      );
-  statement.setReadBigInts(true);
-  const records = (
-    conversationKey
-      ? statement.all(accountId, conversationKey, pattern, count)
-      : statement.all(accountId, pattern, count)
-  ) as unknown as RawMessageRecord[];
-
-  return records.map((record) => ({
-    ...toStoredRow(record),
-    conversationKey: record.conversation_key ?? "",
-  }));
+  return querySearchRows(buildSearchQuery(accountId, query, conversationKey, count)).map(toSearchHit);
 }
 
 /** File-backed searches run on a dedicated SQLite worker so a large scan cannot stall API/SSE. */
@@ -250,8 +251,7 @@ export async function searchPreservedTextAsync(
   conversationKey: string | null,
   count: number
 ): Promise<StoredMessageHit[]> {
-  return (
-    searchFileDatabase({ accountId, query, conversationKey, count }) ??
-    Promise.resolve(searchPreservedText(accountId, query, conversationKey, count))
-  );
+  const searchQuery = buildSearchQuery(accountId, query, conversationKey, count);
+  const rows = await (searchFileDatabase(searchQuery) ?? querySearchRows(searchQuery));
+  return rows.map(toSearchHit);
 }

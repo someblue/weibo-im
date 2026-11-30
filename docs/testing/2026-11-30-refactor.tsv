@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-11-30T12:54:55Z	scope	检查全仓后按搜索、正文、CLI 分三个阶段实施	SQLite 主线程和 worker 维护两份 SQL，正文四个只读调用点产生渲染分段，六条 CLI 命令各自连接并探活。	0c0c52a; src/server/store/search-worker.ts; src/domain/im/message-body.ts; src/cli/commands/	阶段验收后逐一提交
+2026-11-30T12:54:57Z	baseline	固定生产 App 的历史窗口，另用隔离身份验证 A→B→A	真实会话校验图片、撤回和回应；两个测试账号可稳定复现相同会话 ID 的隔离，且不需要注销当前用户。	docs/testing/2026-11-30-conversation-parity.md; src-tauri/src/lib.rs	待对照
+2026-11-30T12:54:58Z	scope	保留分页算法、表结构、登录流程和 ACP 进程管理	本轮目标是行为等价；更改续期与重新登录优先级会改变操作结果。	src-tauri/src/login.rs; docs/adr/0005-desktop-login.md	登录改行为留作单独议题
+2026-11-30T13:00:12Z	baseline	验收改用正式 App 的真实数据，取消模拟账号	遵循用户修订；正式库当前仅有一个账号的消息。	3thrQ5JMlUGWc3y5G7ObZ；真实历史连续两页 40 条、2 张卡片、1 条撤回、4 条有回应。	游标 905843bfc11ca34e06c7；历史 bb2e39c6a7b62ec34e43；搜索 efec8fefe1e1217cb350。原生窗口已翻页、展开和收起撤回。
+2026-11-30T13:02:57Z	S1	合并两份 SQLite 搜索查询与行转换；历史和搜索中的可见记录只解析一次	后台与同步实现原本分别维护转义、排序与映射；分页仍以原始窗口推进。	正式构建 0leoNTGYjJv9dcJtStCtO；40 条历史、双页游标、1 条本地搜索命中与基线哈希一致。原生翻页、卡片缩略图、两次赞、撤回展开/收起及会话内搜索已操作。	真实单账号验收通过；按用户选择，跨账号未验。独立代码复核、类型检查与发布签名通过。

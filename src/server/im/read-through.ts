@@ -21,6 +21,7 @@ import {
   MessageRange,
   adoptCookieNamespaces,
   MessageUpsert,
+  StoredMessageHit,
   StoredMessageRow,
   StoredWindowRow,
   countMessages,
@@ -154,8 +155,10 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
  * Read-time projection: raw record through the shared normalizer, then the store's own facts —
  * a recall never un-sets itself, and a body captured before the recall wins over the tombstone.
  */
-function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage {
-  const message = normalizeMessage(JSON.parse(row.rawJson) as RawWeiboMsg, ownUserId);
+function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
+  const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
+  if (isBroadcastNotice(raw)) return null;
+  const message = normalizeMessage(raw, ownUserId);
   // "This identity was once seen recalled" is a fact the store holds and the raw record may no
   // longer carry. It is extra recall evidence, but it never outranks a higher-priority kind:
   // promoting a system notice to a recall is exactly the defect ADR-0004 §I removes.
@@ -173,10 +176,6 @@ function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
     message.imageUrl = row.preservedImage;
   }
   return message;
-}
-
-function isBroadcastRow(row: StoredMessageRow): boolean {
-  return isBroadcastNotice(JSON.parse(row.rawJson) as RawWeiboMsg);
 }
 
 interface PageOutcome {
@@ -552,8 +551,8 @@ export async function readMessages(
   return {
     conversationKey,
     messages: window
-      .filter((row) => !isBroadcastRow(row))
-      .map((row) => toWeiboMessage(row, session.ownUserId)),
+      .map((row) => visibleMessage(row, session.ownUserId))
+      .filter((message) => message !== null),
     hasMore,
     // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.
     nextCursor: windowMinId,
@@ -646,6 +645,15 @@ export interface SearchMessagesParams {
   count: number;
 }
 
+function visibleSearchHits(rows: StoredMessageHit[], ownUserId?: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  for (const row of rows) {
+    const message = visibleMessage(row, ownUserId);
+    if (message) hits.push({ conversationKey: row.conversationKey as ConversationKey, message });
+  }
+  return hits;
+}
+
 /** Local-only substring search; it never touches upstream (ADR-0003 HTTP table). */
 export function searchMessages(
   session: ServerSession,
@@ -658,12 +666,7 @@ export function searchMessages(
     params.conversationKey,
     params.count
   );
-  return hits
-    .filter((hit) => !isBroadcastRow(hit))
-    .map((hit) => ({
-      conversationKey: hit.conversationKey as ConversationKey,
-      message: toWeiboMessage(hit, session.ownUserId),
-    }));
+  return visibleSearchHits(hits, session.ownUserId);
 }
 
 /** API variant that keeps large file-backed SQLite scans off the Node event loop. */
@@ -678,10 +681,5 @@ export async function searchMessagesAsync(
     params.conversationKey,
     params.count
   );
-  return hits
-    .filter((hit) => !isBroadcastRow(hit))
-    .map((hit) => ({
-      conversationKey: hit.conversationKey as ConversationKey,
-      message: toWeiboMessage(hit, session.ownUserId),
-    }));
+  return visibleSearchHits(hits, session.ownUserId);
 }

@@ -148,6 +148,8 @@ test("file download persists, opens in the file manager, and recovers from stale
   await expect(restoredAction).toContainText("打开");
   await restoredAction.click();
   await expect.poll(() => revealPosts).toBe(1);
+  await expect(restoredFile).toContainText("已保存到下载文件夹");
+  await expect(restoredAction).toBeEnabled();
 
   // Foreground validation notices a file moved while the app was inactive.
   exists = false;

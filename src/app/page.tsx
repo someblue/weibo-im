@@ -166,12 +166,14 @@ export default function Home() {
       >
         <MessagePane
           key={paneKey}
+          accountId={accountId}
           contact={selectedContact}
           conversationKey={selectedKey}
           messages={activeState.messages}
           loading={activeState.loading}
           loadingHistory={activeState.loadingHistory}
           hasMoreHistory={activeState.hasMoreHistory}
+          nextCursor={activeState.nextCursor}
           error={activeState.error}
           readState={activeState.readState}
           readError={activeState.readError}

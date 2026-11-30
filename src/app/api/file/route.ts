@@ -7,7 +7,7 @@ import {
   type DownloadIdentity,
 } from "@/server/file-download/download-records";
 import { inspectFile } from "@/server/file-download/service";
-import { saveOriginalImage } from "@/server/file-download/save-image";
+import { openOriginalImage, saveOriginalImage } from "@/server/file-download/save-image";
 import { getServerSession } from "@/server/weibo/session";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -95,6 +95,10 @@ export async function POST(request: NextRequest) {
     return toErrorResponse(new InvalidParamsError("Missing url field"));
   }
   try {
+    if (action === "openImage") {
+      await openOriginalImage(targetUrl, getServerSession()?.cookie);
+      return jsonResponse({ ok: true });
+    }
     if (action === "saveImage") {
       const filename = await saveOriginalImage(targetUrl, getServerSession()?.cookie);
       return jsonResponse({ ok: true, file: { filename } });

@@ -1,5 +1,11 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { proxyImage } from "../image-proxy/service";
-import { UpstreamProtocolError } from "../weibo/errors";
+import { UpstreamProtocolError, WeiboApiError } from "../weibo/errors";
 import { saveDownloadedFile } from "./service";
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
@@ -8,7 +14,7 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
   "image/avif": "avif", "image/heic": "heic", "image/heif": "heif",
 };
 
-export async function saveOriginalImage(url: string, cookie?: string): Promise<string> {
+async function originalImage(url: string, cookie?: string) {
   const response = await proxyImage(url, cookie);
   const contentType = response.headers.get("content-type") || "";
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -16,6 +22,41 @@ export async function saveOriginalImage(url: string, cookie?: string): Promise<s
   const fid = new URL(url).searchParams.get("fid");
   const stem = fid && /^[a-zA-Z0-9_-]{1,100}$/.test(fid) ? `weibo-image-${fid}` : "weibo-image";
   const filename = `${stem}.${IMAGE_EXTENSIONS[contentType] || "img"}`;
-  const saved = await saveDownloadedFile({ filename, contentType, bytes });
+  return { filename, contentType, bytes };
+}
+
+export async function saveOriginalImage(url: string, cookie?: string): Promise<string> {
+  const saved = await saveDownloadedFile(await originalImage(url, cookie));
   return saved.filename;
+}
+
+let previewDirectory: Promise<string> | undefined;
+
+export async function openOriginalImage(url: string, cookie?: string): Promise<void> {
+  if (process.platform !== "darwin") {
+    throw new WeiboApiError("当前系统不支持使用「预览」打开原图", 501, "IMAGE_OPEN_UNSUPPORTED");
+  }
+  const image = await originalImage(url, cookie);
+  const extension = IMAGE_EXTENSIONS[image.contentType];
+  if (!extension) throw new UpstreamProtocolError("「预览」不支持此图片格式");
+
+  // A private per-process directory also keeps image bytes out of Downloads and URL strings out of filenames.
+  previewDirectory ??= mkdtemp(path.join(tmpdir(), "weibo-im-preview-")).catch(error => {
+    previewDirectory = undefined;
+    throw error;
+  });
+  const directory = await previewDirectory;
+  const digest = createHash("sha256").update(image.bytes).digest("hex");
+  const destination = path.join(directory, `${digest}.${extension}`);
+  const temporary = path.join(directory, `${randomUUID()}.part`);
+  try {
+    await writeFile(temporary, image.bytes, { mode: 0o600, flag: "wx" });
+    // Concurrent opens publish complete, identical bytes at the same path.
+    await rename(temporary, destination);
+    await promisify(execFile)("/usr/bin/open", ["-b", "com.apple.Preview", destination]);
+  } catch {
+    throw new WeiboApiError("无法在「预览」中打开原图", 500, "IMAGE_OPEN_FAILED");
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }

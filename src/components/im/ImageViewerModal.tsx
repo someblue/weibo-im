@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RotateCcw, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
+import { openOriginalMessageImage } from "@/client/im/image-actions";
+import { Spinner } from "@/components/ui/spinner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +21,9 @@ interface ImageViewerModalProps {
   selectedId: string | null;
   onSelect: (id: string) => void;
   onClose: () => void;
+  onLoadPrevious?: () => void;
+  loadingPrevious?: boolean;
+  previousError?: string | null;
 }
 
 const MIN_SCALE = 0.25;
@@ -35,10 +40,12 @@ function ViewerAction({
   label,
   onClick,
   children,
+  disabled,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
+  disabled?: boolean;
 }) {
   return (
     <Tooltip>
@@ -50,6 +57,7 @@ function ViewerAction({
             size="icon-sm"
             aria-label={label}
             onClick={onClick}
+            disabled={disabled}
             className="rounded-full text-background/80 hover:bg-background/15 hover:text-background"
           />
         }
@@ -61,25 +69,36 @@ function ViewerAction({
   );
 }
 
-function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }: {
+function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, loadingPrevious, previousError }: {
   imageUrl: string; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
+  loadingPrevious?: boolean; previousError?: string | null;
 }) {
   const actions = useImageActions(imageUrl);
+  const [original, setOriginal] = useState<{ url: string; busy: boolean; error?: string } | null>(null);
+  const openingOriginal = original?.url === imageUrl && original.busy;
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [rotation, setRotation] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0 });
   const pressedMask = useRef(false);
+  // Keep the dialog and its focused controls mounted while resetting the next photo's transform.
+  const [viewedUrl, setViewedUrl] = useState(imageUrl);
+  if (viewedUrl !== imageUrl) {
+    setViewedUrl(imageUrl);
+    setScale(1);
+    setRotation(0);
+    setPosition({ x: 0, y: 0 });
+    setIsDragging(false);
+  }
 
-  function handleKeyDown(event: React.KeyboardEvent) {
-    // Portaled menu events still bubble through the dialog's React tree.
-    if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
     const pan = event.shiftKey;
     switch (event.key) {
       case "ArrowLeft":
         if (pan) setPosition(point => ({ ...point, x: point.x + PAN_STEP }));
-        else previous?.();
+        else if (!loadingPrevious) previous?.();
         break;
       case "ArrowRight":
         if (pan) setPosition(point => ({ ...point, x: point.x - PAN_STEP }));
@@ -100,7 +119,13 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }:
     }
     event.preventDefault();
     event.stopPropagation();
-  }
+  });
+
+  useEffect(() => {
+    // WebKit can move focus to the document when a paging button is disabled or disappears.
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   // Trackpad pinch arrives as a wheel event with `ctrlKey`; it needs a gentler step than a mouse.
   const handleWheel = useCallback((event: React.WheelEvent) => {
@@ -154,11 +179,23 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }:
   };
 
   const proxiedUrl = `/api/avatar?url=${encodeURIComponent(imageUrl)}`;
+  async function openOriginal() {
+    const pending = { url: imageUrl, busy: true };
+    setOriginal(pending);
+    try {
+      await openOriginalMessageImage(imageUrl);
+      setOriginal(current => current === pending ? null : current);
+    } catch (error) {
+      setOriginal(current => current === pending ? {
+        url: imageUrl, busy: false, error: error instanceof Error ? error.message : "打开原图失败",
+      } : current);
+    }
+  }
+  const feedback = (original?.url === imageUrl && original.error) || previousError || actions.feedback;
 
   return (
     <DialogContent
       showCloseButton={false}
-      onKeyDownCapture={handleKeyDown}
       onWheel={handleWheel}
       // A lightbox is the whole viewport, so the popup's centred card geometry is replaced
       // wholesale. The scrim lives on the popup itself because it covers the backdrop entirely.
@@ -171,12 +208,11 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }:
 
       <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
         <ViewerAction
-          label="在新标签页中打开原图"
-          onClick={() => {
-            window.open(proxiedUrl, "_blank");
-          }}
+          label="在预览中打开原图"
+          onClick={openOriginal}
+          disabled={openingOriginal}
         >
-          <ExternalLink className="size-4" />
+          {openingOriginal ? <Spinner /> : <ExternalLink className="size-4" />}
         </ViewerAction>
         <ViewerAction label="关闭 (ESC)" onClick={onClose}>
           <X className="size-5" />
@@ -211,8 +247,10 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }:
         </div>
       </div>
 
-      {previous && <div className="absolute top-1/2 left-4 -translate-y-1/2 rounded-full bg-foreground/80">
-        <ViewerAction label="上一张" onClick={previous}><ChevronLeft /></ViewerAction>
+      {(previous || loadingPrevious) && <div className="absolute top-1/2 left-4 -translate-y-1/2 rounded-full bg-foreground/80">
+        <ViewerAction label={loadingPrevious ? "正在查找更早的图片" : "上一张"} disabled={loadingPrevious} onClick={() => previous?.()}>
+          {loadingPrevious ? <Spinner /> : <ChevronLeft />}
+        </ViewerAction>
       </div>}
       {next && <div className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full bg-foreground/80">
         <ViewerAction label="下一张" onClick={next}><ChevronRight /></ViewerAction>
@@ -257,12 +295,12 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }:
 
         <ViewerAction label="保存图片" onClick={actions.save}><Download className="size-4" /></ViewerAction>
       </div>
-      {actions.feedback && <p role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg bg-foreground/90 px-3 py-1.5 text-sm text-background">{actions.feedback}</p>}
+      {feedback && <p role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg bg-foreground/90 px-3 py-1.5 text-sm text-background">{feedback}</p>}
     </DialogContent>
   );
 }
 
-export function ImageViewerModal({ images, selectedId, onSelect, onClose }: ImageViewerModalProps) {
+export function ImageViewerModal({ images, selectedId, onSelect, onClose, onLoadPrevious, loadingPrevious, previousError }: ImageViewerModalProps) {
   const index = images.findIndex(image => image.id === selectedId);
   if (index < 0) return null;
 
@@ -275,10 +313,10 @@ export function ImageViewerModal({ images, selectedId, onSelect, onClose }: Imag
         }
       }}
     >
-      {/* Remounted per image so zoom, pan and rotation never carry over from the previous one. */}
-      <ImageViewerContent key={selectedId} imageUrl={images[index].url} onClose={onClose}
+      <ImageViewerContent imageUrl={images[index].url} onClose={onClose}
         index={index} total={images.length}
-        previous={index > 0 ? () => onSelect(images[index - 1].id) : undefined}
+        previous={index > 0 ? () => onSelect(images[index - 1].id) : onLoadPrevious}
+        loadingPrevious={loadingPrevious} previousError={previousError}
         next={index + 1 < images.length ? () => onSelect(images[index + 1].id) : undefined} />
     </Dialog>
   );

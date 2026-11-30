@@ -415,7 +415,7 @@ describe("older page coverage", () => {
       );
       await readMessages(SESSION, params);
       expect(upstream.messageCalls()).toHaveLength(1);
-      expect(upstream.messageCalls()[0].searchParams.get("max_mid")).toBe("1004");
+      expect(upstream.messageCalls()[0].searchParams.get("max_mid")).toBe(params.before);
       expect(listRanges(SESSION.accountId, KEY)).toEqual([range]);
 
       advanceClock(6 * 60_000);

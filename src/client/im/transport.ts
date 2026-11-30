@@ -219,6 +219,11 @@ export async function fetchMessages(params: {
       !(payload.nextCursor === null || typeof payload.nextCursor === "string")) {
     throw new ImTransportError("Invalid pagination response", 502, "PROTOCOL_ERROR");
   }
+  if (params.maxMid && String(params.maxMid) !== "0" && upstream.status === "unreachable" &&
+      payload.hasMore && payload.nextCursor === null) {
+    // Keep the current cursor in chat, search and the photo viewer so reconnecting can fill the gap.
+    throw new ImTransportError("暂时无法读取更早的历史，请重试", 503, "HISTORY_UNAVAILABLE");
+  }
   const messagesList = Array.isArray(payload.messages) ? payload.messages : [];
   const accountId = payload.accountId;
   const conversationKey = payload.conversationKey;

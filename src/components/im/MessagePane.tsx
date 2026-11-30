@@ -34,11 +34,10 @@ import {
   getMessageId,
   getMessageSenderId,
   getMessageSenderName,
-  resolveImageUrl,
   isMessageMention,
   MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
-import { isImageAttachment } from "@/domain/im/message-body";
+import { useConversationImages } from "@/client/im/useConversationImages";
 import {
   SEARCH_RESULT_LIMIT,
   searchLoadedMessages,
@@ -114,12 +113,14 @@ interface PendingScrollTarget extends ScrollTarget {
 }
 
 interface MessagePaneProps {
+  accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
   messages: WeiboMessage[];
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
+  nextCursor: string | null;
   error: string | null;
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
@@ -139,12 +140,14 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
+  accountId,
   contact,
   conversationKey,
   messages,
   loading,
   loadingHistory,
   hasMoreHistory,
+  nextCursor,
   error,
   readState,
   readError,
@@ -162,16 +165,8 @@ export const MessagePane = React.memo(function MessagePane({
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
-  const [viewingImageId, setViewingImageId] = useState<string | null>(null);
-  const gallery = useMemo(() => {
-    if (!viewingImageId) return [];
-    return messages.flatMap(message => {
-      const id = getMessageId(message);
-      if (resolveMessageKind(message) !== "chat" && id !== viewingImageId) return [];
-      const url = isImageAttachment(message) && resolveImageUrl(message);
-      return url ? [{ id, url }] : [];
-    });
-  }, [messages, viewingImageId]);
+  const viewer = useConversationImages(accountId, conversationKey, messages,
+    hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
@@ -1356,7 +1351,7 @@ export const MessagePane = React.memo(function MessagePane({
                     presentation={presentation}
                     currentUser={currentUser}
                     highlightQuery={highlightQuery}
-                    onOpenImage={setViewingImageId}
+                    onOpenImage={viewer.selectImage}
                   />
                 )}
               </React.Fragment>
@@ -1399,10 +1394,13 @@ export const MessagePane = React.memo(function MessagePane({
       )}
 
       <ImageViewerModal
-        images={gallery}
-        selectedId={viewingImageId}
-        onSelect={setViewingImageId}
-        onClose={() => setViewingImageId(null)}
+        images={viewer.images}
+        selectedId={viewer.selectedId}
+        onSelect={viewer.selectImage}
+        onClose={() => viewer.selectImage(null)}
+        onLoadPrevious={viewer.onLoadPrevious}
+        loadingPrevious={viewer.loadingPrevious}
+        previousError={viewer.previousError}
       />
     </main>
   );

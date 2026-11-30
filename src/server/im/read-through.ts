@@ -52,6 +52,8 @@ const HISTORY_RETRY_MS = 30_000;
 const MAX_BACKFILL_PAGES = 5;
 const BACKFILL_PAGE_DELAY_MS = 150;
 const POLL_PAGE_COUNT = 20;
+/** query_messages.json rejects count > 50 with Weibo error 21297. */
+const GROUP_HISTORY_PAGE_LIMIT = 50;
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
@@ -207,22 +209,23 @@ async function fetchAndStorePage(
     count: number;
   }
 ): Promise<PageOutcome> {
+  const count = params.isGroup ? Math.min(params.count, GROUP_HISTORY_PAGE_LIMIT) : params.count;
   const rawMessages = await fetchRawMessages(session.cookie, {
     id: params.id,
     isGroup: params.isGroup,
     maxMid: params.maxMid,
-    count: params.count,
+    count,
   });
 
   const anchorOrd = params.maxMid === "0" ? null : messageOrdFromId(params.maxMid);
-  // The upstream page repeats the cursor record; `before` is excluded from the served window.
+  // Some responses repeat the cursor record; `before` is excluded from the served window.
   const pageRecords =
     anchorOrd === null
       ? rawMessages
       : rawMessages.filter((raw) => messageIdOf(raw) !== params.maxMid);
 
   const upserts = pageRecords.map(toUpsert);
-  const reachedStart = rawMessages.length < params.count;
+  const reachedStart = rawMessages.length < count;
 
   let pageMinOrd: bigint | null = null;
   let pageMaxOrd: bigint | null = null;
@@ -407,6 +410,7 @@ async function refreshCachedGroupPage(
   session: ServerSession,
   groupId: string,
   conversationKey: string,
+  before: string,
   rows: StoredWindowRow[]
 ): Promise<void> {
   const globals = storeGlobals();
@@ -414,23 +418,34 @@ async function refreshCachedGroupPage(
   if (recentFailure?.accountId === session.accountId && Date.now() < recentFailure.retryAt) {
     throw recentFailure.error;
   }
-  // Weibo includes max_mid. Starting at the newest visible row refreshes even the last row
-  // of a 100-message page without exceeding the upstream limit.
-  const newest = rows.reduce((highest, row) => row.ord > highest.ord ? row : highest);
   const scope = messagesScope(session.accountId, conversationKey);
-  await singleFlight(`${scope}:metadata:${newest.messageId}:${rows.length}`, async () => {
-    let raw: RawWeiboMsg[];
+  await singleFlight(`${scope}:metadata:${before}:${rows.length}`, async () => {
+    const pending = new Set(rows.map(row => row.messageId));
+    const updates: MessageUpsert[] = [];
+    const oldestOrd = rows.reduce((lowest, row) => minOrd(lowest, row.ord), rows[0].ord);
+    let cursor = before;
+    // The group endpoint normally excludes max_mid. Allow one repeated anchor per page too.
+    const pageBudget = Math.ceil(rows.length / (GROUP_HISTORY_PAGE_LIMIT - 1));
     try {
-      raw = await fetchRawMessages(session.cookie, {
-        id: groupId, isGroup: true, maxMid: newest.messageId, count: rows.length,
-      }, 3000);
+      for (let page = 0; page < pageBudget; page++) {
+        const count = Math.min(pending.size + 1, GROUP_HISTORY_PAGE_LIMIT);
+        const raw = await fetchRawMessages(session.cookie, {
+          id: groupId, isGroup: true, maxMid: cursor, count,
+        }, 3000);
+        let next = messageOrdFromId(cursor);
+        for (const message of raw) {
+          const id = messageIdOf(message);
+          next = minOrd(next, messageOrdFromId(id));
+          if (pending.delete(id)) updates.push(toUpsert(message));
+        }
+        if (!pending.size || raw.length < count || next <= oldestOrd || next === messageOrdFromId(cursor)) break;
+        cursor = String(next);
+      }
     } catch (error) {
       const failure = classifyFailure(error, rows.length);
       globals.historyRefreshFailure = { accountId: session.accountId, retryAt: Date.now() + HISTORY_RETRY_MS, error: failure };
       throw failure;
     }
-    const visibleIds = new Set(rows.map(row => row.messageId));
-    const updates = raw.filter(message => visibleIds.has(messageIdOf(message))).map(toUpsert);
     upsertMessages(session.accountId, conversationKey, updates, nowSeconds());
   });
 }
@@ -526,11 +541,17 @@ export async function readMessages(
   if (!fetchPage && beforeOrd !== null && params.isGroup &&
       window.some(row => nowSeconds() - row.lastSeenAt >= HISTORY_METADATA_TTL_SECONDS)) {
     try {
-      await refreshCachedGroupPage(session, params.id, conversationKey, window);
+      await refreshCachedGroupPage(session, params.id, conversationKey, String(beforeOrd), window);
       window = storedWindow();
     } catch (error) {
       failure = classifyFailure(error, window.length);
     }
+  }
+  if (failure && beforeOrd !== null) {
+    // A failed gap fill can leave the newest available row in a disjoint older interval.
+    // Only rows continuously covered from the requested cursor are safe to advance past.
+    const covered = findRangeContaining(session.accountId, conversationKey, beforeOrd);
+    window = covered ? window.filter(row => row.ord >= covered.minOrd) : [];
   }
 
   let windowMinOrd: bigint | null = null;
@@ -549,7 +570,7 @@ export async function readMessages(
   // Rows below the clamped bottom include every lower interval, so a clamped page still reports
   // more history; `reached_start` only ends the conversation for the bottom-most interval.
   let hasMore: boolean;
-  if (rowsBelow > 0) {
+  if (rowsBelow > 0 || (failure && beforeOrd !== null && windowMinId === null)) {
     hasMore = true;
   } else if (bottomOrd === null) {
     hasMore = !reachedStartHint;

@@ -32,15 +32,25 @@ export async function copyMessageImage(imageUrl: string): Promise<void> {
   await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardImage(imageUrl) })]);
 }
 
-export async function saveMessageImage(imageUrl: string): Promise<string> {
+async function requestImageAction(imageUrl: string, action: "saveImage" | "openImage") {
   const response = await fetch("/api/file", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "saveImage", url: imageUrl }),
+    body: JSON.stringify({ action, url: imageUrl }),
   });
   const result = await response.json();
-  if (!response.ok || result.ok !== true || typeof result.file?.filename !== "string") {
-    throw new Error(result.error?.message || "图片保存失败");
+  if (!response.ok || result.ok !== true) {
+    throw new Error(result.error?.message || (action === "saveImage" ? "图片保存失败" : "无法打开原图"));
   }
+  return result;
+}
+
+export async function openOriginalMessageImage(imageUrl: string): Promise<void> {
+  await requestImageAction(imageUrl, "openImage");
+}
+
+export async function saveMessageImage(imageUrl: string): Promise<string> {
+  const result = await requestImageAction(imageUrl, "saveImage");
+  if (typeof result.file?.filename !== "string") throw new Error("图片保存失败");
   return result.file.filename;
 }

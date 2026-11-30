@@ -62,12 +62,22 @@ pub fn run() {
             };
             app.manage(owner);
             let allowed_origin = url.origin();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("微博私信 · 0.2.0")
+                .visible(false)
                 .inner_size(1080.0, 720.0)
                 .min_inner_size(840.0, 560.0)
                 .on_navigation(move |target| target.origin() == allowed_origin)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            {
+                let name = objc2_foundation::NSString::from_str("WeiboIMMain");
+                // Tauri setup runs on the main thread. The WebviewWindow owns this NSWindow.
+                let native: &objc2_app_kit::NSWindow = unsafe { &*window.ns_window()?.cast() };
+                native.setFrameUsingName(&name);
+                native.setFrameAutosaveName(&name);
+            }
+            window.show()?;
             login::start_renewal(app.handle().clone());
             Ok(())
         })

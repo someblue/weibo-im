@@ -4770,6 +4770,8 @@ name = "weibo-im"
 version = "0.2.0"
 dependencies = [
  "log",
+ "objc2-app-kit",
+ "objc2-foundation",
  "reqwest 0.12.23",
  "serde",
  "serde_json",

@@ -16,6 +16,10 @@ export interface StoredMessageHit extends StoredMessageRow {
   conversationKey: string;
 }
 
+export interface StoredWindowRow extends StoredMessageRow {
+  lastSeenAt: number;
+}
+
 export interface MessageUpsert {
   messageId: string;
   ord: bigint;
@@ -112,17 +116,17 @@ export function selectMessageWindow(
   conversationKey: string,
   beforeOrd: bigint | null,
   count: number
-): StoredMessageRow[] {
+): StoredWindowRow[] {
   const database = getDatabase();
   const statement =
     beforeOrd === null
       ? database.prepare(
-          `select ${SELECT_COLUMNS} from messages
+          `select ${SELECT_COLUMNS}, last_seen_at from messages
            where account_id = ? and conversation_key = ?
            order by message_ord desc limit ?`
         )
       : database.prepare(
-          `select ${SELECT_COLUMNS} from messages
+          `select ${SELECT_COLUMNS}, last_seen_at from messages
            where account_id = ? and conversation_key = ? and message_ord < ?
            order by message_ord desc limit ?`
         );
@@ -131,9 +135,9 @@ export function selectMessageWindow(
     beforeOrd === null
       ? statement.all(accountId, conversationKey, count)
       : statement.all(accountId, conversationKey, beforeOrd, count)
-  ) as unknown as RawMessageRecord[];
+  ) as unknown as (RawMessageRecord & { last_seen_at: number | bigint })[];
 
-  const rows = records.map(toStoredRow);
+  const rows = records.map(record => ({ ...toStoredRow(record), lastSeenAt: asNumber(record.last_seen_at) }));
   rows.sort((first, second) => {
     if (first.time !== second.time) {
       return first.time - second.time;

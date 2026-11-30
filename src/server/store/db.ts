@@ -226,6 +226,7 @@ export function resetStoreForTests(): void {
   globals.migrationVersion = 0;
   globals.transactionDepth = 0;
   globals.lastFetchMs.clear();
+  delete globals.historyRefreshFailure;
   globals.inflight.clear();
   globals.backfills.clear();
   globals.backfillQueue = Promise.resolve();

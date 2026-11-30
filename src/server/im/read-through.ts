@@ -7,7 +7,7 @@ import {
   normalizeMessage,
 } from "@/server/weibo/normalize";
 import { buildMessageBody, isImageAttachment, messageBodyPlainText } from "@/domain/im/message-body";
-import { classifyMessage } from "@/domain/im/message-kind";
+import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
 import {
   SessionMissingError,
@@ -22,6 +22,7 @@ import {
   adoptCookieNamespaces,
   MessageUpsert,
   StoredMessageRow,
+  StoredWindowRow,
   countMessages,
   countMessagesBelow,
   countMessagesInWindow,
@@ -45,6 +46,8 @@ import {
 
 const CONTACTS_TTL_MS = 3000;
 const MESSAGES_TTL_MS = 2000;
+const HISTORY_METADATA_TTL_SECONDS = 5 * 60;
+const HISTORY_RETRY_MS = 30_000;
 const MAX_BACKFILL_PAGES = 5;
 const BACKFILL_PAGE_DELAY_MS = 150;
 const POLL_PAGE_COUNT = 20;
@@ -172,8 +175,8 @@ function toWeiboMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
   return message;
 }
 
-function isNoticeRow(row: StoredMessageRow): boolean {
-  return classifyMessage(JSON.parse(row.rawJson) as RawWeiboMsg) === "system-notice";
+function isBroadcastRow(row: StoredMessageRow): boolean {
+  return isBroadcastNotice(JSON.parse(row.rawJson) as RawWeiboMsg);
 }
 
 interface PageOutcome {
@@ -372,8 +375,8 @@ export interface ReadMessagesResult {
 function clampWindowToItsInterval(
   accountId: string,
   conversationKey: string,
-  window: StoredMessageRow[]
-): StoredMessageRow[] {
+  window: StoredWindowRow[]
+): StoredWindowRow[] {
   let topOrd: bigint | null = null;
   for (const row of window) {
     if (topOrd === null || row.ord > topOrd) {
@@ -388,6 +391,39 @@ function clampWindowToItsInterval(
     return window;
   }
   return window.filter((row) => row.ord >= topRange.minOrd);
+}
+
+/** Revalidate exactly the visible rows; a metadata refresh cannot change range coverage. */
+async function refreshCachedGroupPage(
+  session: ServerSession,
+  groupId: string,
+  conversationKey: string,
+  rows: StoredWindowRow[]
+): Promise<void> {
+  const globals = storeGlobals();
+  const recentFailure = globals.historyRefreshFailure;
+  if (recentFailure?.accountId === session.accountId && Date.now() < recentFailure.retryAt) {
+    throw recentFailure.error;
+  }
+  // Weibo includes max_mid. Starting at the newest visible row refreshes even the last row
+  // of a 100-message page without exceeding the upstream limit.
+  const newest = rows.reduce((highest, row) => row.ord > highest.ord ? row : highest);
+  const scope = messagesScope(session.accountId, conversationKey);
+  await singleFlight(`${scope}:metadata:${newest.messageId}:${rows.length}`, async () => {
+    let raw: RawWeiboMsg[];
+    try {
+      raw = await fetchRawMessages(session.cookie, {
+        id: groupId, isGroup: true, maxMid: newest.messageId, count: rows.length,
+      }, 3000);
+    } catch (error) {
+      const failure = classifyFailure(error, rows.length);
+      globals.historyRefreshFailure = { accountId: session.accountId, retryAt: Date.now() + HISTORY_RETRY_MS, error: failure };
+      throw failure;
+    }
+    const visibleIds = new Set(rows.map(row => row.messageId));
+    const updates = raw.filter(message => visibleIds.has(messageIdOf(message))).map(toUpsert);
+    upsertMessages(session.accountId, conversationKey, updates, nowSeconds());
+  });
 }
 
 function needsUpstream(
@@ -422,7 +458,8 @@ export async function readMessages(
   let failure: WeiboApiError | null = null;
   let reachedStartHint = false;
 
-  if (needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope)) {
+  const fetchPage = needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope);
+  if (fetchPage) {
     try {
       // Scheduling lives inside the shared call so joiners inherit the leader's decision instead
       // of each queuing an identical walk.
@@ -471,11 +508,21 @@ export async function readMessages(
       fetchedAtSeconds(scope) !== null;
   }
 
-  const window = clampWindowToItsInterval(
+  const storedWindow = () => clampWindowToItsInterval(
     session.accountId,
     conversationKey,
     selectMessageWindow(session.accountId, conversationKey, beforeOrd, params.count)
   );
+  let window = storedWindow();
+  if (!fetchPage && beforeOrd !== null && params.isGroup &&
+      window.some(row => nowSeconds() - row.lastSeenAt >= HISTORY_METADATA_TTL_SECONDS)) {
+    try {
+      await refreshCachedGroupPage(session, params.id, conversationKey, window);
+      window = storedWindow();
+    } catch (error) {
+      failure = classifyFailure(error, window.length);
+    }
+  }
 
   let windowMinOrd: bigint | null = null;
   let windowMinId: string | null = null;
@@ -505,10 +552,10 @@ export async function readMessages(
   return {
     conversationKey,
     messages: window
-      .filter((row) => !isNoticeRow(row))
+      .filter((row) => !isBroadcastRow(row))
       .map((row) => toWeiboMessage(row, session.ownUserId)),
     hasMore,
-    // The cursor comes from the raw window, so a page of system notices still pages forward.
+    // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.
     nextCursor: windowMinId,
     upstream: upstreamStatusFor(scope, failure),
   };
@@ -612,7 +659,7 @@ export function searchMessages(
     params.count
   );
   return hits
-    .filter((hit) => !isNoticeRow(hit))
+    .filter((hit) => !isBroadcastRow(hit))
     .map((hit) => ({
       conversationKey: hit.conversationKey as ConversationKey,
       message: toWeiboMessage(hit, session.ownUserId),
@@ -632,7 +679,7 @@ export async function searchMessagesAsync(
     params.count
   );
   return hits
-    .filter((hit) => !isNoticeRow(hit))
+    .filter((hit) => !isBroadcastRow(hit))
     .map((hit) => ({
       conversationKey: hit.conversationKey as ConversationKey,
       message: toWeiboMessage(hit, session.ownUserId),

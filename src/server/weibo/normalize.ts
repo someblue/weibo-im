@@ -2,6 +2,7 @@ import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } 
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { isMessageMention, resolveImageUrl } from "@/domain/im/message";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
+import { normalizeReactions } from "./reactions";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -40,6 +41,7 @@ export interface RawWeiboMsg {
   type?: number;
   sub_type?: number;
   recall_status?: number;
+  attitude_info?: { attitudes?: unknown };
   group_chat_xinfo?: { at?: number };
   url_objects?: WeiboUrlObject[];
   [key: string]: unknown;
@@ -160,6 +162,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     type: rawMessage.type,
     sub_type: rawMessage.sub_type,
     recall_status: rawMessage.recall_status,
+    reactions: normalizeReactions(rawMessage.attitude_info?.attitudes),
     kind,
     isRecalled,
     isJoinNotice,

@@ -282,6 +282,37 @@ describe("buildMessageBody", () => {
     expect(buildMessageBody({ content: "   " })).toEqual([]);
   });
 
+  it("displays a shared status with its author, post text and default thumbnail in a single card", () => {
+    const url = "https://weibo.com/123456/Example";
+    const card = { url_ori: url, info: { url_long: url }, status: {
+      user: { screen_name: "Example author" }, text: "Excerpt of the post",
+    } };
+    const segments = buildMessageBody({ content: url, url_objects: [card] });
+    expect(segments).toEqual([expect.objectContaining({
+      kind: "link-card", url, title: "Example author", summary: "Excerpt of the post",
+      imageUrl: "https://h5.sinaimg.cn/m/pcweibochat/img/card_default.db1db0bb.gif",
+    })]);
+    expect(messageBodyPlainText(segments)).toBe(url);
+    expect(buildMessageBody({ content: "A comment", url_objects: [card] }).map(segment => segment.kind))
+      .toEqual(["text", "link-card"]);
+  });
+
+  it("renders an expanded inline URL in a text message without a second empty card", () => {
+    const short = "http://t.cn/Example";
+    const long = "https://mp.weixin.qq.com/s/example?first=1&second=2";
+    const body = "Read this " + short + " for context";
+    const segments = buildMessageBody({
+      content: body, media_type: 0,
+      url_objects: [{ url_ori: short, info: { url_long: long, url_short: short, title: "", description: "" } }],
+    });
+    expect(segments).toEqual([{ kind: "text", text: body, runs: [
+      { kind: "text", text: "Read this " },
+      { kind: "link", text: short, url: "https://weibo.cn/sinaurl?u=" + encodeURIComponent(long), label: "网页链接" },
+      { kind: "text", text: " for context" },
+    ] }]);
+    expect(messageBodyPlainText(segments)).toBe(body);
+  });
+
   it("builds the same segments from the raw record and its normalized form", () => {
     const raw: RawWeiboMsg = {
       id: "7002",

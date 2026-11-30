@@ -1,3 +1,4 @@
+import { isWeiboEmotionUrl } from "@/domain/im/weibo-emotions";
 import { InvalidParamsError } from "../weibo/errors";
 
 export type ImageTargetCategory = "public-avatar" | "authenticated-media";
@@ -54,7 +55,7 @@ export function validateImageUrl(rawUrlString: string): ValidatedImageTarget {
     throw new InvalidParamsError("Private or loopback hosts are not permitted");
   }
 
-  if (SINAIMG_HOST_PATTERN.test(hostname)) {
+  if (SINAIMG_HOST_PATTERN.test(hostname) || isWeiboEmotionUrl(parsedUrl.href)) {
     return {
       category: "public-avatar",
       url: parsedUrl,

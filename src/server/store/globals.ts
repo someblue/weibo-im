@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { WeiboApiError } from "@/server/weibo/errors";
 
 /**
  * Process-wide runtime state for the store and the read-through service (ADR-0003).
@@ -17,6 +18,7 @@ export interface StoreGlobals {
   transactionDepth: number;
   /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
   lastFetchMs: Map<string, number>;
+  historyRefreshFailure?: { accountId: string; retryAt: number; error: WeiboApiError };
   /** Scope key -> in-flight upstream call, so concurrent UI and CLI reads share one request. */
   inflight: Map<string, Promise<unknown>>;
   /** Scope key -> the single backfill walk allowed to be in flight for that conversation. */

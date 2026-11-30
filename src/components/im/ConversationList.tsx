@@ -36,7 +36,7 @@ import {
   getConversationTestId,
 } from "@/domain/im/conversation";
 import { getMessageSenderName } from "@/domain/im/message";
-import { cn, formatSmartTime } from "@/lib/utils";
+import { cn, formatConversationTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
@@ -197,7 +197,7 @@ const ConversationRow = React.memo(function ConversationRow({
             </span>
           </span>
           <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-            {formatSmartTime(contact.message?.time || contact.message?.created_at)}
+            {formatConversationTime(contact.message?.time || contact.message?.created_at)}
           </span>
         </span>
 

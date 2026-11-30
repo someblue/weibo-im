@@ -27,7 +27,7 @@ export {
   selectMessageWindow,
   upsertMessages,
 } from "./messages";
-export type { MessageUpsert, StoredMessageHit, StoredMessageRow } from "./messages";
+export type { MessageUpsert, StoredMessageHit, StoredMessageRow, StoredWindowRow } from "./messages";
 export { findRangeContaining, listRanges, mergeRange, rangesOverlap } from "./ranges";
 export type { MessageRange } from "./ranges";
 export { countStoredContacts, listStoredContacts, replaceContactsSnapshot } from "./contacts";

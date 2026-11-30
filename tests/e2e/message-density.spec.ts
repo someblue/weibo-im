@@ -130,7 +130,7 @@ test.describe("S-43 dense message stream", () => {
       // Today is bare clock; any other day says which day, as it did before the move to the
       // corner. A row from yesterday showing only `13:13` is the regression this pins.
       const isToday = message.time >= localSeconds(TODAY, 0, 0);
-      await expect(clock).toHaveText(isToday ? /^\d{2}:\d{2}$/ : /^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+      await expect(clock).toHaveText(isToday ? /^\d{2}:\d{2}$/ : /^昨天\d{2}:\d{2}$/);
     }
 
     /*

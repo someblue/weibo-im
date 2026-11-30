@@ -956,6 +956,44 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("message links preserve the author boundary, cross-link search marks and shared post metadata", async ({ page }) => {
+    const url = "https://weibo.com/123/Example";
+    const messages = [
+      { id: "8111", time: 1700000010, sender_screen_name: "读书小组长", text: "Hello" },
+      { id: "8112", time: 1700000020, sender_screen_name: "Reader",
+        text: "@读书小组长看起来你利用Agent\nhttps://example.org/article [太开心]" },
+      { id: "8113", time: 1700000030, sender_screen_name: "Reader", text: url,
+        url_objects: [{ url_ori: url, status: { user: { screen_name: "Example author" }, text: "Example excerpt" } }] },
+      { id: "8114", time: 1700000040, sender_screen_name: "Reader", media_type: 0, text: "Read http://t.cn/example",
+        url_objects: [{ url_ori: "http://t.cn/example", info: { url_long: "https://mp.weixin.qq.com/s/example" } }] },
+    ];
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": { ...RENDER_MESSAGES_GROUP_101, messages } },
+    });
+    await page.goto("/");
+    const row = getMessageItem(page, "8112");
+    const mention = row.getByRole("link", { name: "@读书小组长", exact: true });
+    await expect(mention).toHaveAttribute("href", "https://weibo.com/n/" + encodeURIComponent("读书小组长"));
+    await expect(mention).toHaveAttribute("target", "_blank");
+    await expect(row.getByRole("link", { name: "https://example.org/article" })).toHaveAttribute("target", "_blank");
+    await expect(row.getByAltText("[太开心]")).toBeVisible();
+    const share = getMessageItem(page, "8113");
+    await expect(share.locator('[data-slot="message-text"]')).toHaveCount(0);
+    await expect(share.getByRole("link")).toHaveAttribute("href", url);
+    await expect(share.getByRole("link")).toContainText("Example author");
+    await expect(share.getByRole("link")).toContainText("Example excerpt");
+    const expanded = getMessageItem(page, "8114");
+    await expect(expanded.getByRole("link", { name: "网页链接", exact: true })).toHaveAttribute(
+      "href", "https://weibo.cn/sinaurl?u=" + encodeURIComponent("https://mp.weixin.qq.com/s/example"));
+    await expect(expanded.locator('[data-slot="message-link-card"]')).toHaveCount(0);
+
+    await getSearchToggle(page).click();
+    await getSearchInput(page).fill("组长看起来");
+    await expect(page.getByTestId("message-search-result")).toHaveCount(1);
+    await expect(mention.locator("mark")).toHaveText("组长");
+    await expect(row.locator("mark")).toHaveText(["组长", "看起来"]);
+  });
+
   test("SEARCH-02: the coverage hint and the extend control report how far back the search reached", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page, {
       messagesMap: { "101": RENDER_MESSAGES_GROUP_101 },

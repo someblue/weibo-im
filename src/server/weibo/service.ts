@@ -106,13 +106,14 @@ export async function fetchRawMessages(
     isGroup: boolean;
     maxMid: string;
     count: number;
-  }
+  },
+  timeoutMilliseconds = 8000
 ): Promise<RawWeiboMsg[]> {
   const targetUrl = params.isGroup
     ? buildGroupMessagesUrl(params.id, params.count, params.maxMid)
     : buildDirectMessagesUrl(params.id, params.count, params.maxMid);
 
-  const payload = await fetchUpstreamJson(targetUrl, cookie, 8000);
+  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds);
   return extractMessages(payload, params.isGroup, params.id);
 }
 

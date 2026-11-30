@@ -8,6 +8,7 @@ import type { MessageKind } from "@/domain/im/message-kind";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { MessageSegments } from "./MessageSegments";
+import { MessageReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
 /**
@@ -109,6 +110,7 @@ export const MessageNotice = React.memo(function MessageNotice({
 
 interface MessageBubbleProps {
   message: WeiboMessage;
+  knownMentionNames?: readonly string[];
   presentation: MessagePresentation;
   currentUser?: CurrentUserSummary | null;
   highlightQuery?: string;
@@ -117,12 +119,13 @@ interface MessageBubbleProps {
 
 export const MessageBubble = React.memo(function MessageBubble({
   message,
+  knownMentionNames,
   presentation,
   currentUser,
   highlightQuery,
   onOpenImage,
 }: MessageBubbleProps) {
-  const segments = useMemo(() => buildMessageBody(message), [message]);
+  const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const isRecalled = presentation.kind === "recalled";
   const rawTime = message.time || message.created_at;
@@ -232,6 +235,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           />
           {!endsInText && timestamp}
         </div>
+        {!isRecalled && !!message.reactions?.length && <MessageReactions reactions={message.reactions} />}
       </div>
     </div>
   );
@@ -239,6 +243,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   previous.message === next.message &&
   previous.highlightQuery === next.highlightQuery &&
   previous.onOpenImage === next.onOpenImage &&
+  previous.knownMentionNames === next.knownMentionNames &&
   previous.currentUser?.name === next.currentUser?.name &&
   previous.currentUser?.screen_name === next.currentUser?.screen_name &&
   previous.currentUser?.avatar === next.currentUser?.avatar &&

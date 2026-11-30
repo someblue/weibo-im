@@ -19,6 +19,12 @@ export interface WeiboUser {
 
 export interface WeiboUrlObject {
   url_ori: string;
+  status?: {
+    text?: string;
+    user?: { screen_name?: string };
+    thumbnail_pic?: string;
+  };
+  info?: { url_long?: string; url_short?: string; title?: string; description?: string };
   object?: {
     object_type?: string;
     display_name?: string;
@@ -51,6 +57,7 @@ export interface WeiboMessage {
   type?: number;
   sub_type?: number;
   recall_status?: number;
+  reactions?: WeiboReaction[];
   /**
    * The one kind this message has (ADR-0004 §I). Populated by `normalizeMessage`; consumers read
    * it instead of re-deriving anything from `type` / `sub_type` / body text.
@@ -68,6 +75,12 @@ export interface WeiboMessage {
   };
   url_objects?: WeiboUrlObject[];
   isSelf?: boolean;
+}
+
+export interface WeiboReaction {
+  name: string;
+  count: number;
+  selected?: boolean;
 }
 
 export interface WeiboBulletin {

@@ -12,7 +12,7 @@
  */
 
 import type { WeiboUrlObject } from "@/types/im";
-import { parseWeiboEmoticons, type MessageTextRun } from "./emoticon";
+import { parseMessageTextRuns, type MessageTextRun } from "./emoticon";
 import { MessageImageSource, resolveImageUrl } from "./message";
 
 export type MessageSegment =
@@ -24,6 +24,8 @@ export type MessageSegment =
       kind: "link-card";
       url: string;
       title: string;
+      /** Original URL when the card replaces a link-only body; retained for history and search. */
+      sourceText?: string;
       summary?: string;
       imageUrl?: string;
       imageWidth?: number;
@@ -91,17 +93,31 @@ function bodyOf(message: MessageBodySource): string {
   return (message.content || message.text || "").trim();
 }
 
-function toTextSegment(text: string): TextSegment {
-  const runs = parseWeiboEmoticons(text);
-  return runs.some((run) => run.kind === "emoticon")
+function toTextSegment(text: string, knownNames: readonly string[], expansions: ReadonlyMap<string, string>): TextSegment {
+  const runs = parseMessageTextRuns(text, knownNames);
+  for (const run of runs) {
+    if (run.kind !== "link") continue;
+    const expanded = expansions.get(run.url);
+    if (expanded) {
+      run.url = expanded;
+      run.label = "网页链接";
+    }
+  }
+  return runs.some((run) => run.kind !== "text")
     ? { kind: "text", text, runs }
     : { kind: "text", text };
 }
 
-function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
+type LinkCard = Extract<MessageSegment, { kind: "link-card" }>;
+
+const DEFAULT_POST_COVER = "https://h5.sinaimg.cn/m/pcweibochat/img/card_default.db1db0bb.gif";
+
+function toLinkCard(urlObject: WeiboUrlObject, body: string): LinkCard | null {
   const article = urlObject.object?.object;
+  const post = urlObject.status;
   const image = article?.image;
-  const url = article?.target_url || urlObject.url_ori;
+  const url = [article?.target_url, urlObject.info?.url_long, urlObject.url_ori]
+    .find(candidate => candidate && /^https?:\/\//i.test(candidate) && URL.canParse(candidate));
   if (!url) {
     return null;
   }
@@ -110,11 +126,12 @@ function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
     url,
     // Empty when upstream sends no name; the label for an unnamed card is display copy and
     // belongs to the render layer, not to the domain.
-    title: article?.display_name || urlObject.object?.display_name || "",
-    summary: article?.summary,
-    imageUrl: image?.url,
+    title: post?.user?.screen_name || article?.display_name || urlObject.object?.display_name || urlObject.info?.title || "",
+    summary: post?.text || article?.summary || urlObject.info?.description,
+    imageUrl: image?.url || (post ? post.thumbnail_pic || DEFAULT_POST_COVER : undefined),
     imageWidth: image?.width,
     imageHeight: image?.height,
+    ...(body && [url, urlObject.url_ori, urlObject.info?.url_short].includes(body) ? { sourceText: body } : {}),
   };
 }
 
@@ -122,7 +139,7 @@ function toLinkCard(urlObject: WeiboUrlObject): MessageSegment | null {
  * Translates one upstream record into its body segments, in render order: text, image, then any
  * link cards. Returns an empty array for a message with no body at all.
  */
-export function buildMessageBody(message: MessageBodySource): MessageSegment[] {
+export function buildMessageBody(message: MessageBodySource, knownNames: readonly string[] = []): MessageSegment[] {
   const segments: MessageSegment[] = [];
   const body = bodyOf(message);
   const attachmentUrl = resolveImageUrl(message);
@@ -130,9 +147,27 @@ export function buildMessageBody(message: MessageBodySource): MessageSegment[] {
   // Only an image placeholder is redundant with the segment that replaces it. "文件消息" is the
   // only label a file attachment carries, so it is kept and shown on the chip instead.
   const bodyIsPlaceholder = IMAGE_PLACEHOLDER_BODIES.has(body);
+  const cards: LinkCard[] = [];
+  const expansions = new Map<string, string>();
+  for (const urlObject of message.url_objects ?? []) {
+    const expanded = urlObject.info?.url_long;
+    const aliases = [urlObject.url_ori, urlObject.info?.url_short, expanded];
+    if (!message.media_type && !urlObject.object && !urlObject.status &&
+        aliases.some(alias => alias && body.includes(alias))) {
+      if (expanded && /^https?:\/\//i.test(expanded) && URL.canParse(expanded)) {
+        const redirect = "https://weibo.cn/sinaurl?u=" + encodeURIComponent(expanded);
+        for (const alias of aliases) {
+          if (alias) expansions.set(alias, redirect);
+        }
+      }
+    } else {
+      const card = toLinkCard(urlObject, body);
+      if (card) cards.push(card);
+    }
+  }
 
-  if (body.length > 0 && !(bodyIsPlaceholder && attachmentUrl && isImage)) {
-    segments.push(toTextSegment(body));
+  if (body.length > 0 && !(bodyIsPlaceholder && attachmentUrl && isImage) && !cards.some(card => card.sourceText)) {
+    segments.push(toTextSegment(body, knownNames, expansions));
   }
   if (attachmentUrl) {
     segments.push(
@@ -141,19 +176,15 @@ export function buildMessageBody(message: MessageBodySource): MessageSegment[] {
         : { kind: "file", url: attachmentUrl, label: body.length > 0 ? body : "文件" }
     );
   }
-  for (const urlObject of message.url_objects ?? []) {
-    const card = toLinkCard(urlObject);
-    if (card) {
-      segments.push(card);
-    }
-  }
+  segments.push(...cards);
   return segments;
 }
 
 /** The readable body of a message: what search indexes and notification previews show. */
 export function messageBodyPlainText(segments: MessageSegment[]): string {
-  return segments
-    .filter((segment): segment is TextSegment => segment.kind === "text")
-    .map((segment) => segment.text)
-    .join("\n");
+  return segments.flatMap(segment => {
+    if (segment.kind === "text") return [segment.text];
+    if (segment.kind === "link-card" && segment.sourceText) return [segment.sourceText];
+    return [];
+  }).join("\n");
 }

@@ -67,7 +67,7 @@ function MessageEmoticon({ run }: MessageEmoticonProps) {
     // eslint-disable-next-line @next/next/no-img-element -- proxied upstream emoticon.
     <img
       src={toProxiedUrl(run.url)}
-      alt=""
+      alt={run.marker}
       data-slot="message-emoticon"
       loading="lazy"
       decoding="async"
@@ -80,30 +80,38 @@ function MessageEmoticon({ run }: MessageEmoticonProps) {
 }
 
 function TextSegmentContent({ segment, query }: { segment: TextSegment; query: string }) {
+  const ranges = query ? highlightRanges(segment.text, query) : [];
   if (!segment.runs) {
-    return (
-      <HighlightedText
-        text={segment.text}
-        ranges={query.length > 0 ? highlightRanges(segment.text, query) : []}
-      />
-    );
+    return <HighlightedText text={segment.text} ranges={ranges} />;
   }
 
-  return (
-    <>
-      {segment.runs.map((run, runIndex) =>
-        run.kind === "emoticon" ? (
-          <MessageEmoticon key={`${run.marker}-${runIndex}`} run={run} />
-        ) : (
-          <HighlightedText
-            key={runIndex}
-            text={run.text}
-            ranges={query.length > 0 ? highlightRanges(run.text, query) : []}
-          />
-        )
-      )}
-    </>
-  );
+  let offset = 0;
+  const children: React.ReactNode[] = [];
+  for (const run of segment.runs) {
+    const start = offset;
+    offset += run.kind === "emoticon" ? run.marker.length : run.text.length;
+    if (run.kind === "emoticon") {
+      children.push(<MessageEmoticon key={`${start}-${run.url}`} run={run} />);
+      continue;
+    }
+    const within = ranges.filter(range => range.end > start && range.start < offset)
+      .map(range => ({ start: Math.max(0, range.start - start), end: Math.min(offset, range.end) - start }));
+    const content = <HighlightedText text={run.text} ranges={within} />;
+    children.push(run.kind === "link" ? (
+      <a
+        key={start}
+        href={run.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-blue-700 hover:underline dark:text-blue-300"
+      >
+        {run.label && within.length > 0
+          ? <HighlightedText text={run.label} ranges={[{ start: 0, end: run.label.length }]} />
+          : run.label || content}
+      </a>
+    ) : <React.Fragment key={start}>{content}</React.Fragment>);
+  }
+  return <>{children}</>;
 }
 
 function downloadUrl(rawUrl: string, messageId: string, statusOnly = false): string {
@@ -475,7 +483,7 @@ export function MessageSegments({
             key={segmentIndex}
             href={segment.url}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             data-slot="message-link-card"
             className="group/card mt-2 flex items-center gap-2.5 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-primary/50"
           >
@@ -497,7 +505,7 @@ export function MessageSegments({
                 {segment.title || "网页卡片分享"}
               </span>
               {segment.summary && (
-                <span className="line-clamp-1 block text-2xs text-muted-foreground">
+                <span className="line-clamp-2 text-2xs text-muted-foreground" title={segment.summary}>
                   {segment.summary}
                 </span>
               )}

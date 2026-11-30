@@ -121,17 +121,6 @@ export function isBroadcastNotice(message: ClassifiableMessage): boolean {
   return senderId <= 0 && (senderName.includes("系统") || senderName.includes("助手"));
 }
 
-function hasSystemNoticeEvidence(message: ClassifiableMessage): boolean {
-  if (message.sub_type !== undefined && CONVERSATION_NOTICE_SUB_TYPES.has(message.sub_type)) {
-    return true;
-  }
-  return isBroadcastNotice(message);
-}
-
-function hasJoinNoticeEvidence(message: ClassifiableMessage): boolean {
-  return message.type === JOIN_NOTICE_TYPE;
-}
-
 /**
  * Recall-only evidence. `sub_type === 101` is deliberately absent: it is system-notice evidence
  * (see `SYSTEM_NOTICE_SUB_TYPES`), and treating it as a recall is the defect this module exists
@@ -148,20 +137,18 @@ function hasRecallEvidence(message: ClassifiableMessage): boolean {
 }
 
 /**
- * Picks exactly one kind, in priority order: system-notice, join-notice, recalled, chat.
- *
- * Written as one chain of early returns so that "a system notice is never also a recall" holds by
- * construction. Callers must not re-derive any of these predicates.
- *
- * The kind says nothing about visibility — ask `isBroadcastNotice` for that. A `system-notice`
- * that survives the upstream filter is rendered as a centred line in the conversation.
+ * A join has its own envelope type but shares subtype 101 with other group events.
+ * Only account-level broadcasts are hidden; other notices are rendered in the conversation.
  */
 export function classifyMessage(message: ClassifiableMessage): MessageKind {
-  if (hasSystemNoticeEvidence(message)) {
+  if (isBroadcastNotice(message)) {
     return "system-notice";
   }
-  if (hasJoinNoticeEvidence(message)) {
+  if (message.type === JOIN_NOTICE_TYPE) {
     return "join-notice";
+  }
+  if (message.sub_type !== undefined && CONVERSATION_NOTICE_SUB_TYPES.has(message.sub_type)) {
+    return "system-notice";
   }
   if (hasRecallEvidence(message)) {
     return "recalled";

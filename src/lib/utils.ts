@@ -29,39 +29,49 @@ export function parseTimeInput(timeInput?: number | string): Date | null {
   return isNaN(date.getTime()) ? null : date;
 }
 
+function daysAgo(date: Date, now: Date): number {
+  // Compare local calendar dates even across DST and year boundaries.
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return (day(now) - day(date)) / 86_400_000;
+}
+
+function clockTime(date: Date): string {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function monthDay(date: Date): string {
+  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function historyDay(date: Date, now: Date): string {
+  const distance = daysAgo(date, now);
+  if (distance === 0) return "今天";
+  if (distance === 1) return "昨天";
+  if (distance === 2) return "星期" + "日一二三四五六"[date.getDay()];
+  return date.getFullYear() === now.getFullYear() ? monthDay(date) : `${date.getFullYear()}-${monthDay(date)}`;
+}
+
 export function formatSmartTime(timeInput?: number | string): string {
-  if (!timeInput) return "";
   const date = parseTimeInput(timeInput);
-
-  if (!date) {
-    return String(timeInput);
-  }
-
+  if (!date) return timeInput ? String(timeInput) : "";
   const now = new Date();
-  const isSameYear = date.getFullYear() === now.getFullYear();
-  const isSameMonth = isSameYear && date.getMonth() === now.getMonth();
-  const isToday = isSameMonth && date.getDate() === now.getDate();
+  const label = historyDay(date, now);
+  if (label === "今天") return clockTime(date);
+  if (label === "昨天") return label + clockTime(date);
+  if (date.getFullYear() !== now.getFullYear() && daysAgo(date, now) !== 2) return label;
+  return `${label} ${clockTime(date)}`;
+}
 
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const timePart = `${hours}:${minutes}`;
-
-  // 1. 如果是当天：仅渲染时间 "17:28"
-  if (isToday) {
-    return timePart;
-  }
-
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  const datePart = `${month}月${day}日`;
-
-  // 2. 如果是去年和之前：年份 + 日期 + 时间 "2025年8月19日 14:20"
-  if (!isSameYear) {
-    return `${date.getFullYear()}年${datePart} ${timePart}`;
-  }
-
-  // 3. 更早的时间（今年其他日期）：日期 + 时间 "9月4日 17:28"
-  return `${datePart} ${timePart}`;
+export function formatConversationTime(timeInput?: number | string): string {
+  const date = parseTimeInput(timeInput);
+  if (!date) return timeInput ? String(timeInput) : "";
+  const now = new Date();
+  const distance = daysAgo(date, now);
+  if (distance === 0) return clockTime(date);
+  if (distance === 1) return "昨天";
+  return date.getFullYear() === now.getFullYear()
+    ? monthDay(date)
+    : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
 /**
@@ -84,21 +94,7 @@ export function dayKeyOf(timeInput?: number | string): string {
   );
 }
 
-/** The day separator's label: `今天` / `昨天` / `9月17日` / `2025年8月19日`. */
 export function formatDayLabel(timeInput?: number | string): string {
   const date = parseTimeInput(timeInput);
-  if (!date) return "";
-
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const dayDistance = Math.round((startOfToday.getTime() - startOfDate.getTime()) / 86400000);
-
-  if (dayDistance === 0) return "今天";
-  if (dayDistance === 1) return "昨天";
-
-  const datePart = `${String(date.getMonth() + 1)}月${String(date.getDate())}日`;
-  return date.getFullYear() === now.getFullYear()
-    ? datePart
-    : `${String(date.getFullYear())}年${datePart}`;
+  return date ? historyDay(date, new Date()) : "";
 }

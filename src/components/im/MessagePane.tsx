@@ -36,6 +36,7 @@ import {
   getBoundedMessageWindow,
   getMessageId,
   getMessageSenderId,
+  getMessageSenderName,
   isMessageMention,
   MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
@@ -219,6 +220,10 @@ export const MessagePane = React.memo(function MessagePane({
   }, []);
 
   const currentUnreadCount = contact?.unread_count || 0;
+  const knownMentionNames = useMemo(() => {
+    const names = new Set(messages.map(getMessageSenderName).filter(Boolean));
+    return [...names].sort((first, second) => second.length - first.length);
+  }, [messages]);
   const hasUnreadAtOpen = initialUnreadCount > 0;
   const unreadBoundaryIndex = useMemo(
     () => openingUnreadIndex(messages, openingLatestId, initialUnreadCount),
@@ -1383,6 +1388,7 @@ export const MessagePane = React.memo(function MessagePane({
                   />
                 ) : (
                   <MessageBubble
+                    knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                     message={messageItem}
                     presentation={presentation}
                     currentUser={currentUser}

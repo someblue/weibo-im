@@ -37,6 +37,7 @@ const CLASSIFICATION_MESSAGES = {
       id: "9103",
       mid: "9103",
       type: 322,
+      sub_type: 101,
       text: "新成员加入群聊",
       content: "新成员加入群聊",
       time: 1700000530,

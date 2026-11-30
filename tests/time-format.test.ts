@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dayKeyOf, formatDayLabel, formatSmartTime, parseTimeInput } from "@/lib/utils";
+import { dayKeyOf, formatConversationTime, formatDayLabel, formatSmartTime, parseTimeInput } from "@/lib/utils";
 
 /**
  * The dense message layout reads one instant three ways — the timestamp in the bubble corner, the
@@ -80,21 +80,34 @@ describe("formatDayLabel", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(localTime(2026, 9, 18, 12, 0)));
 
-    expect(formatDayLabel(localTime(2026, 9, 4, 17, 28))).toBe("9月4日");
-    expect(formatDayLabel(localTime(2025, 8, 19, 14, 20))).toBe("2025年8月19日");
+    expect(formatDayLabel(localTime(2026, 9, 4, 17, 28))).toBe("09-04");
+    expect(formatDayLabel(localTime(2025, 8, 19, 14, 20))).toBe("2025-08-19");
     expect(formatDayLabel("13:24")).toBe("");
   });
 });
 
 describe("formatSmartTime", () => {
-  it("still answers as it did before the parser was extracted", () => {
+  it("uses the chat history formats for today and older dates", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(localTime(2026, 9, 18, 12, 0)));
 
     expect(formatSmartTime(localTime(2026, 9, 18, 17, 28))).toBe("17:28");
-    expect(formatSmartTime(localTime(2026, 9, 4, 17, 28))).toBe("9月4日 17:28");
-    expect(formatSmartTime(localTime(2025, 8, 19, 14, 20))).toBe("2025年8月19日 14:20");
+    expect(formatSmartTime(localTime(2026, 9, 4, 17, 28))).toBe("09-04 17:28");
+    expect(formatSmartTime(localTime(2025, 8, 19, 14, 20))).toBe("2025-08-19");
     expect(formatSmartTime("13:24")).toBe("13:24");
     expect(formatSmartTime(undefined)).toBe("");
+  });
+
+  it("uses a weekday only two calendar days back in history and a compact date in the list", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(localTime(2026, 11, 30, 0, 1));
+    const saturday = localTime(2026, 11, 28, 8, 34);
+    expect(formatSmartTime(saturday)).toBe("星期六 08:34");
+    expect(formatDayLabel(saturday)).toBe("星期六");
+    expect(formatConversationTime(saturday)).toBe("11-28");
+    expect(formatSmartTime(localTime(2026, 11, 29, 23, 59))).toBe("昨天23:59");
+    expect(formatSmartTime(localTime(2026, 11, 27, 8, 34))).toBe("11-27 08:34");
+    vi.setSystemTime(localTime(2027, 1, 1));
+    expect(formatSmartTime(localTime(2026, 12, 30, 8, 34))).toBe("星期三 08:34");
   });
 });

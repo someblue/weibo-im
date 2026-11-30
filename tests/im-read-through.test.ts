@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readContacts,
+  readLatestMessages,
   readMessages,
   searchMessages,
+  searchMessagesAsync,
   settleBackfillsForTests,
 } from "@/server/im/read-through";
 import type { ReadMessagesResult } from "@/server/im/read-through";
@@ -119,7 +121,7 @@ function seed(ids: string[], overrides: Partial<MessageUpsert> = {}): void {
     imageUrl: null,
     ...overrides,
   }));
-  upsertMessages(SESSION.accountId, KEY, records, 1700000000);
+  upsertMessages(SESSION.accountId, KEY, records, Math.floor(Date.now() / 1000));
 }
 
 function ids(messages: { id: string | number }[]): string[] {
@@ -306,7 +308,7 @@ describe("latest page read-through", () => {
     expect(typeof latest.upstream.fetchedAt).toBe("number");
   });
 
-  it("filters system notices at read time but still pages from the raw window", async () => {
+  it("filters account broadcasts at read time but still pages from the raw window", async () => {
     const upstream = installUpstream([
       { id: "1001", mid: "1001", content: "粉丝群通知", time: 1700000001, from_uid: 0, type: 12 },
       { id: "1002", mid: "1002", content: "粉丝群通知", time: 1700000002, from_uid: 0, type: 12 },
@@ -320,6 +322,33 @@ describe("latest page read-through", () => {
     expect(result.hasMore).toBe(true);
     expect(countMessages(SESSION.accountId, KEY)).toBe(2);
     expect(upstream.messageCalls().length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps group activity visible in history, polls and stored search", async () => {
+    const events = [
+      { type: 322, sub_type: 101, content: "Example member joined the group" },
+      { type: 321, sub_type: 101, content: "Example member earned the lucky badge" },
+      { type: 321, sub_type: 101, content: "Example member had the luckiest draw" },
+      { type: 12, content: "Example account broadcast" },
+    ];
+    installUpstream(makeHistory(events.length).map((raw, index) => ({ ...raw, ...events[index] })));
+
+    const scope = { id: "101", isGroup: true };
+    const result = await readMessages(SESSION, { ...scope, before: null, count: 20 });
+    expect(result.messages.map(message => message.content)).toEqual(events.slice(0, 3).map(event => event.content));
+    expect(result.messages.map(message => message.kind)).toEqual(["join-notice", "system-notice", "system-notice"]);
+    expect((await readLatestMessages(SESSION, scope)).newMessages).toEqual(result.messages);
+    const query = { query: "Example", conversationKey: KEY, count: 20 };
+    for (const hits of [searchMessages(SESSION, query), await searchMessagesAsync(SESSION, query)]) {
+      expect(ids(hits.map(hit => hit.message)).sort()).toEqual(["1001", "1002", "1003"]);
+    }
+
+    // Existing installs already stored the raw rows and marked this range complete.
+    const offline = installUpstream([], { status: 503 });
+    const cached = await readMessages(SESSION, { ...scope, before: "1004", count: 20 });
+    expect(offline.calls).toHaveLength(0);
+    expect(cached.messages).toEqual(result.messages);
+    expect(cached.hasMore).toBe(false);
   });
 
   it("re-normalizes isSelf from the current configuration instead of the stored record", async () => {
@@ -364,6 +393,64 @@ describe("stored attachment rehydration", () => {
 });
 
 describe("older page coverage", () => {
+  it("refreshes mutable reactions across the whole stale page without moving its cursor", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(5);
+      seed(history.map(message => message.id));
+      const range = { minOrd: BigInt(1001), maxOrd: BigInt(1005), reachedStart: true };
+      mergeRange(SESSION.accountId, KEY, range);
+      advanceClock(6 * 60_000);
+      const upstream = installUpstream(history.map(raw => ({
+        ...raw, attitude_info: { attitudes: [{ name: "good", count: 3 }] },
+      })));
+      const params = { id: "101", isGroup: true, before: "1005", count: 3 };
+      const [first, concurrent] = await Promise.all([readMessages(SESSION, params), readMessages(SESSION, params)]);
+      expect(first).toEqual(concurrent);
+      expect(first.nextCursor).toBe("1002");
+      expect(first.hasMore).toBe(true);
+      expect(ids(first.messages)).toEqual(["1002", "1003", "1004"]);
+      expect(first.messages.map(message => message.reactions)).toEqual(
+        Array.from({ length: 3 }, () => [{ name: "good", count: 3 }])
+      );
+      await readMessages(SESSION, params);
+      expect(upstream.messageCalls()).toHaveLength(1);
+      expect(upstream.messageCalls()[0].searchParams.get("max_mid")).toBe("1004");
+      expect(listRanges(SESSION.accountId, KEY)).toEqual([range]);
+
+      advanceClock(6 * 60_000);
+      installUpstream(history);
+      const cleared = await readMessages(SESSION, params);
+      expect(cleared.messages.every(message => !message.reactions?.length)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("serves stale metadata and backs off across older pages after an upstream failure", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(5);
+      seed(history.map(message => message.id));
+      mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1005), reachedStart: true });
+      advanceClock(6 * 60_000);
+      const offline = installUpstream([], { status: 429 });
+      const params = { id: "101", isGroup: true, before: "1005", count: 2 };
+      const first = await readMessages(SESSION, params);
+      const next = await readMessages(SESSION, { ...params, before: first.nextCursor });
+      expect(first.upstream.status).toBe("unreachable");
+      expect(next.upstream.status).toBe("unreachable");
+      expect(ids(next.messages)).toEqual(["1001", "1002"]);
+      expect(offline.messageCalls()).toHaveLength(1);
+      advanceClock(31_000);
+      const restored = installUpstream(history);
+      expect((await readMessages(SESSION, params)).upstream.status).toBe("ok");
+      expect(restored.messageCalls()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("serves from the store when the covering interval already holds enough rows below the cursor", async () => {
     const upstream = installUpstream(makeHistory(10));
     seed(["1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1010"]);

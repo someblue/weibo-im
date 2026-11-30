@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type DragEvent, type FormEvent } from "react";
 import { ImagePlus, Paperclip, Send } from "lucide-react";
 import type { SendMessageRequest } from "@/client/im/transport";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { Spinner } from "@/components/ui/spinner";
 import { IMAGE_ACCEPT, isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
 import { ComposerAttachments, type ComposerAttachment } from "./ComposerAttachments";
+import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerEmotions } from "./ComposerEmotions";
 
 interface Draft {
@@ -24,9 +25,8 @@ interface MessageComposerProps {
 
 const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
 const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
-const TEXT_LAYOUT = "w-full min-w-0 whitespace-pre-wrap wrap-break-word px-3 py-2 text-base leading-6";
 
-function readEnterMode() {
+function readEnterMode(): "send" | "newline" {
   try {
     return localStorage.getItem(ENTER_MODE_KEY) === "newline" ? "newline" : "send";
   } catch {
@@ -38,7 +38,7 @@ function readEnterMode() {
 export function MessageComposer({ accountId, conversationKey, onSend }: MessageComposerProps) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const editor = useRef<ComposerEditorHandle>(null);
   const images = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const pending = useRef(new Set<string>());
@@ -64,13 +64,13 @@ export function MessageComposer({ accountId, conversationKey, onSend }: MessageC
       }
     }
     edit(previous => ({ ...previous, attachments: [...previous.attachments, ...items], error: errors.join(" ") }));
-    textarea.current?.focus();
+    editor.current?.focus();
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending.current.has(conversationKey) || (!draft.text.trim() && !draft.attachments.length)) return;
-    textarea.current?.focus({ preventScroll: true });
+    editor.current?.focus();
     pending.current.add(conversationKey);
     edit(previous => ({ ...previous, sending: true, error: undefined }));
     try {
@@ -90,26 +90,6 @@ export function MessageComposer({ accountId, conversationKey, onSend }: MessageC
     } finally {
       pending.current.delete(conversationKey);
     }
-  }
-
-  function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (!event.metaKey && !event.ctrlKey && (enterMode === "newline" || event.shiftKey || event.altKey)) return;
-    event.preventDefault();
-    if (!event.repeat) event.currentTarget.form?.requestSubmit();
-  }
-
-  function insertEmotion(token: string) {
-    const input = textarea.current;
-    if (!input || draft.sending) return;
-    const { selectionStart, selectionEnd } = input;
-    const text = draft.text.slice(0, selectionStart) + token + draft.text.slice(selectionEnd);
-    edit(previous => ({ ...previous, text, error: undefined }));
-    requestAnimationFrame(() => {
-      if (textarea.current !== input) return;
-      input.focus();
-      input.setSelectionRange(selectionStart + token.length, selectionStart + token.length);
-    });
   }
 
   function handleDragOver(event: DragEvent<HTMLFormElement>) {
@@ -138,26 +118,10 @@ export function MessageComposer({ accountId, conversationKey, onSend }: MessageC
       <div className="rounded-xl border border-input bg-background focus-within:border-ring/65 [[data-dragging=true]_&]:border-primary [[data-dragging=true]_&]:bg-accent">
         {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending}
           onRemove={id => edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id), error: undefined }))} />}
-        <div className="relative">
-          {/* The mirror soft-wraps at the same width, including a trailing blank line, in WKWebView. */}
-          <div aria-hidden="true" className={`${TEXT_LAYOUT} invisible max-h-[min(32vh,14rem)] overflow-hidden`}>{draft.text + "\u200b"}</div>
-          <textarea ref={textarea} aria-label="消息内容" placeholder="输入消息" title={shortcut} rows={1}
-            className={`${TEXT_LAYOUT} absolute inset-0 h-full resize-none overflow-y-auto rounded-t-xl bg-transparent outline-none placeholder:text-muted-foreground`}
-            value={draft.text} readOnly={draft.sending}
-            onChange={event => {
-              const text = event.target.value;
-              edit(previous => ({ ...previous, text, error: undefined }));
-            }}
-            onKeyDown={handleEnter}
-            onPaste={event => {
-              if (!event.clipboardData.files.length) return;
-              event.preventDefault();
-              attach(event.clipboardData.files);
-            }}
-          />
-        </div>
+        <ComposerEditor ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
+          enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach} />
         <div className="flex items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">
-          <ComposerEmotions disabled={draft.sending} onSelect={insertEmotion} />
+          <ComposerEmotions disabled={draft.sending} onSelect={token => editor.current?.insertEmotion(token)} />
           <Button type="button" variant="ghost" size="icon" aria-label="添加图片" title="添加图片"
             disabled={draft.sending} onClick={() => images.current?.click()}><ImagePlus /></Button>
           <Button type="button" variant="ghost" size="icon" aria-label="添加附件" title="添加附件"

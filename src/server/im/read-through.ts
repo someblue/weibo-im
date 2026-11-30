@@ -6,7 +6,7 @@ import {
   filterAndNormalizeContacts,
   normalizeMessage,
 } from "@/server/weibo/normalize";
-import { buildMessageBody, isImageAttachment, messageBodyPlainText } from "@/domain/im/message-body";
+import { getMessageBodyText, isImageAttachment } from "@/domain/im/message-content";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
 import {
@@ -139,7 +139,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
   const messageId = messageIdOf(raw);
   // The preserved body is the readable text of the segments, so an image whose body is only a
   // placeholder caption does not enter the search index as if it were content.
-  const bodyText = messageBodyPlainText(buildMessageBody(raw));
+  const bodyText = getMessageBodyText(raw);
   return {
     messageId,
     ord: messageOrdFromId(messageId),

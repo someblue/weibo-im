@@ -1,13 +1,12 @@
 import type { WeiboMessage } from "@/types/im";
-import { buildMessageBody, messageBodyPlainText } from "./message-body";
+import { getMessageBodyText } from "./message-content";
 import { getMessageId, getRecallNotice } from "./message";
 
 /**
  * In-conversation keyword search over the messages already loaded for the active conversation.
  *
- * What is searched is exactly what is rendered: the text comes from the same `buildMessageBody`
- * the message pane draws from, so a hit can never point at a placeholder body the UI replaced
- * with an image, and an offset returned here always indexes into a string the reader can see.
+ * Search uses the source text of the same segments the message pane displays. Inline labels,
+ * emoticons and link cards retain their original strings for searching and snippet offsets.
  */
 
 export interface HighlightRange {
@@ -49,7 +48,7 @@ export function getMessageSearchText(message: WeiboMessage): string {
   if (cached !== undefined) {
     return cached;
   }
-  const text = getRecallNotice(message) ?? messageBodyPlainText(buildMessageBody(message));
+  const text = getRecallNotice(message) ?? getMessageBodyText(message);
   searchableTextCache.set(message, text);
   return text;
 }

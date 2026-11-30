@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { getMessageBodyText } from "@/domain/im/message-content";
 import { classifyMessage } from "@/domain/im/message-kind";
 import { normalizeMessage, type RawWeiboMsg } from "@/server/weibo/normalize";
 
@@ -55,7 +55,7 @@ export function reclassifyStoredRecalls(database: DatabaseSync): void {
       continue;
     }
 
-    const bodyText = messageBodyPlainText(buildMessageBody(raw));
+    const bodyText = getMessageBodyText(raw);
     const imageUrl = normalizeMessage(raw).imageUrl ?? null;
     update.run(
       row.preserved_text ?? (bodyText.length > 0 ? bodyText : null),

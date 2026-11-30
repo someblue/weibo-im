@@ -1,5 +1,5 @@
 import type { WeiboContact, WeiboMessage, IMFilterType } from "@/types/im";
-import { buildMessageBody } from "./message-body";
+import { parseMessageContent } from "./message-content";
 import { getRecallNotice } from "./message";
 import { areStructurallyEqual } from "./structural-equality";
 
@@ -30,7 +30,7 @@ export function getConversationPreview(message?: WeiboMessage): string {
   if (!message?.url_objects?.length || (text && !/^(?:https?:\/\/)?t\.cn\/[a-z\d]+$/i.test(text))) {
     return text;
   }
-  const card = buildMessageBody(message).find(segment => segment.kind === "link-card");
+  const card = parseMessageContent(message).find(segment => segment.kind === "link-card");
   const title = card?.title.trim();
   return title && !/^(?:https?:\/\/|t\.cn\/)\S+$/i.test(title) ? title : "发来了一条链接消息";
 }

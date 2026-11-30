@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import { resolveImageUrl } from "@/domain/im/message";
 import { expectNoExtraPositionals, parseCommandArgs, requireStringOption } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS, RequestFailedError, UsageError } from "../errors";
 import { IMAGE_HELP, IMAGE_USAGE } from "../help";
 
@@ -29,9 +28,7 @@ export async function runImage(context: CliContext, argv: string[]): Promise<num
 
   const imageUrl = resolveTargetUrl(target.trim());
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  await client.probeHealth();
+  const { client } = await connectToDesktop(context, parsed.global.server);
 
   const response = await client.getBinary("/api/avatar", { url: imageUrl });
 

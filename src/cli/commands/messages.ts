@@ -8,9 +8,8 @@ import {
   parseIntegerOption,
   requireStringOption,
 } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS } from "../errors";
 import { formatUtcTimestamp, renderTable, toSingleLine, truncateToWidth } from "../format";
 import { MESSAGES_HELP, MESSAGES_USAGE } from "../help";
@@ -57,9 +56,7 @@ export async function runMessages(context: CliContext, argv: string[]): Promise<
     MESSAGES_USAGE
   );
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  await client.probeHealth();
+  const { client } = await connectToDesktop(context, parsed.global.server);
 
   const pageBudget = followAll ? maxPages : 1;
   const pages: WeiboMessage[][] = [];

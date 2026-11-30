@@ -6,9 +6,8 @@ import {
   parseIntegerOption,
   requireStringOption,
 } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS, UsageError } from "../errors";
 import { WATCH_HELP, WATCH_USAGE } from "../help";
 import { projectMessage } from "../project";
@@ -69,9 +68,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
     WATCH_USAGE
   );
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  await client.probeHealth();
+  const { client } = await connectToDesktop(context, parsed.global.server);
 
   const seenIds = new Set<string>();
   let isBaselinePoll = true;

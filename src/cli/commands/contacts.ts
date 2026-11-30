@@ -2,9 +2,8 @@ import { filterContacts } from "@/domain/im/conversation";
 import type { ContactsResponse } from "@/types/api";
 import type { IMFilterType } from "@/types/im";
 import { expectNoExtraPositionals, parseCommandArgs, requireStringOption } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS, UsageError } from "../errors";
 import { formatUtcTimestamp, renderTable, toSingleLine, truncateToWidth } from "../format";
 import { CONTACTS_HELP, CONTACTS_USAGE } from "../help";
@@ -28,9 +27,7 @@ export async function runContacts(context: CliContext, argv: string[]): Promise<
   const filter = parseFilter(requireStringOption(parsed.values, "filter"));
   const searchQuery = requireStringOption(parsed.values, "search") ?? "";
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  await client.probeHealth();
+  const { client } = await connectToDesktop(context, parsed.global.server);
 
   const response = await client.getJson<ContactsResponse>("/api/weibo/contacts", {});
   const upstream = normalizeUpstream(response.upstream);

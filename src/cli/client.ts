@@ -1,4 +1,6 @@
 import type { HealthResponse } from "@/types/api";
+import type { CliContext } from "./context";
+import { resolveServer } from "./discovery";
 import {
   RequestFailedError,
   ServiceUnavailableError,
@@ -14,6 +16,13 @@ const DEFAULT_TIMEOUT_MILLISECONDS = 30_000;
 const HEALTH_TIMEOUT_MILLISECONDS = 5_000;
 
 export type QueryParameters = Record<string, string | number | boolean | undefined>;
+
+export async function connectToDesktop(context: CliContext, serverFlag?: string) {
+  const { baseUrl } = resolveServer(context, serverFlag);
+  const client = new ApiClient(baseUrl);
+  const health = await client.probeHealth();
+  return { client, health };
+}
 
 export class ApiClient {
   readonly baseUrl: string;

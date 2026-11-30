@@ -6,9 +6,8 @@ import {
   parseIntegerOption,
   requireStringOption,
 } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS, UsageError } from "../errors";
 import { formatUtcTimestamp, renderTable, toSingleLine, truncateToWidth } from "../format";
 import { SEARCH_HELP, SEARCH_USAGE } from "../help";
@@ -47,9 +46,7 @@ export async function runSearch(context: CliContext, argv: string[]): Promise<nu
     SEARCH_USAGE
   );
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  await client.probeHealth();
+  const { client } = await connectToDesktop(context, parsed.global.server);
 
   // Search never touches Weibo, so there is no upstream block to report here.
   const response = await client.getJson<SearchResponse>("/api/weibo/search", {

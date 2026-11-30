@@ -1,8 +1,7 @@
 import type { ContactsResponse, UpstreamStatus } from "@/types/api";
 import { expectNoExtraPositionals, parseCommandArgs } from "../args";
-import { ApiClient } from "../client";
+import { connectToDesktop } from "../client";
 import { shouldRenderJson, writeJson, type CliContext } from "../context";
-import { resolveServer } from "../discovery";
 import { EXIT_SUCCESS, RequestFailedError, SessionExpiredError } from "../errors";
 import { WHOAMI_HELP, WHOAMI_USAGE } from "../help";
 import { isSessionExpired, normalizeUpstream, reportUpstream } from "../upstream";
@@ -30,9 +29,7 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
   }
   expectNoExtraPositionals(parsed.positionals, 0, WHOAMI_USAGE);
 
-  const { baseUrl } = resolveServer(context, parsed.global.server);
-  const client = new ApiClient(baseUrl);
-  const health = await client.probeHealth();
+  const { client, health } = await connectToDesktop(context, parsed.global.server);
 
   let report: WhoamiReport;
   let exitCode = EXIT_SUCCESS;
@@ -42,7 +39,7 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
     const upstream = normalizeUpstream(response.upstream);
     report = {
       ok: true,
-      server: baseUrl,
+      server: client.baseUrl,
       service: health.service,
       buildId: health.buildId,
       revision: health.revision,
@@ -61,7 +58,7 @@ export async function runWhoami(context: CliContext, argv: string[]): Promise<nu
     context.stderr("warning: " + error.message + "\n");
     report = {
       ok: true,
-      server: baseUrl,
+      server: client.baseUrl,
       service: health.service,
       buildId: health.buildId,
       revision: health.revision,

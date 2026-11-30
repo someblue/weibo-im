@@ -1,5 +1,5 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
-import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
+import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domain/im/message-kind";
 import { isMessageMention, resolveImageUrl } from "@/domain/im/message";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { normalizeReactions } from "./reactions";
@@ -162,6 +162,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     type: rawMessage.type,
     sub_type: rawMessage.sub_type,
     recall_status: rawMessage.recall_status,
+    ...(isRecalled && recallTombstoneText(rawMessage) ? { recallNotice: bodyContent.trim() } : {}),
     reactions: normalizeReactions(rawMessage.attitude_info?.attitudes),
     kind,
     isRecalled,

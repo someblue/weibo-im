@@ -640,13 +640,78 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(directMessage).not.toContainText("用户小明：私信最新消息");
   });
 
+  test("current account supplies the sidebar and outgoing message avatar", async ({ page }) => {
+    const own = {
+      ...SYNTHETIC_MESSAGES_GROUP_101.messages[0],
+      sender_id: SYNTHETIC_ACCOUNT_ID,
+      from_uid: SYNTHETIC_ACCOUNT_ID,
+      isSelf: true,
+    };
+    await setupDeterministicMocks(page, {
+      messagesMap: { "101": { ...SYNTHETIC_MESSAGES_GROUP_101, messages: [own] } },
+    });
+    await page.goto("/");
+    const identity = page.getByTestId("account-identity");
+    await expect(identity).toContainText("测试账号");
+    const ownAvatar = getMessageItem(page, own.id).getByRole("img", { name: "测试账号" });
+    await expect(ownAvatar).toBeVisible();
+    await expect(identity.getByRole("img")).toHaveAttribute("src", await ownAvatar.getAttribute("src") ?? "");
+  });
+
+  test("a profile for a different account never replaces the fallback", async ({ page }) => {
+    await setupDeterministicMocks(page);
+    await page.route("**/api/weibo/profile", route => route.fulfill({
+      json: { ok: true, accountId: "other", profile: { name: "别的账号", screen_name: "别的账号", avatar: "" } },
+    }));
+    const response = page.waitForResponse("**/api/weibo/profile");
+    await page.goto("/");
+    await response;
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+    await expect(page.getByTestId("account-identity")).toContainText("我的微博");
+    await expect(page.getByText("别的账号")).toHaveCount(0);
+  });
+
+  test("switching and signing out clear the previous profile before the next one arrives", async ({ page }) => {
+    await setupDeterministicMocks(page);
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+        invoke: async () => ({ has_session: true, cookie_count: 2 }),
+      } });
+    });
+    await page.goto("/");
+    const identity = page.getByTestId("account-identity");
+    await expect(identity).toContainText("测试账号");
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+
+    const accountId = "second-test-account";
+    await page.route("**/api/weibo/contacts*", route => route.fulfill({
+      json: { ...SYNTHETIC_CONTACTS_RESPONSE, accountId, contacts: [] },
+    }));
+    let release: () => void = () => {};
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/weibo/profile", async route => {
+      await pending;
+      await route.fulfill({
+        json: { ok: true, accountId, profile: { name: "新昵称", screen_name: "新昵称", avatar: "" } },
+      });
+    });
+    const lookup = page.waitForRequest("**/api/weibo/profile");
+    await page.getByTestId("settings-login").click();
+    await lookup;
+    await expect(identity).toContainText("我的微博");
+    release();
+    await expect(identity).toContainText("新昵称");
+    await page.getByTestId("settings-logout").click();
+    await expect(identity).toContainText("我的微博");
+  });
+
   test("UX-02: the offline banner appears only while the upstream is unreachable", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     await page.goto("/");
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
     const onlineBadge = page.getByText("在线", { exact: true });
-    await expect(onlineBadge).toBeVisible();
+    await expect(onlineBadge).toHaveCount(0);
 
     // Every read-through route reports the same reachability, so the banner cannot be
     // flipped back by whichever response happens to land last.
@@ -672,7 +737,6 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(banner).toContainText("本地历史");
     await expect(onlineBadge).toHaveCount(0);
     await expect(page.getByText("● 微博数据已连通")).toHaveCount(0);
-    await expect(getMessagePane(page).getByText("连接异常", { exact: true })).toBeVisible();
     // Conversations still render from the served history while the banner is up.
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
@@ -874,7 +938,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
-  test("BUILD-01: the corner names the build this window is actually talking to", async ({ page }, testInfo: TestInfo) => {
+  test("BUILD-01: settings identifies the build serving this window", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     // A packaged build: the stamp must show the short revision and the packaging time, because
     // telling two identical-looking builds apart is the entire point of it existing.
@@ -894,6 +958,8 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     await page.goto("/");
     const stamp = page.getByTestId("build-stamp");
+    await expect(stamp).toHaveCount(0);
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
     await expect(stamp).toBeVisible();
     await expect(stamp).toContainText("99fbe9d");
     await expect(stamp).toContainText("构建");
@@ -922,6 +988,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
     const stamp = page.getByTestId("build-stamp");
     await expect(stamp).toBeVisible();
     await expect(stamp).toContainText("开发模式");

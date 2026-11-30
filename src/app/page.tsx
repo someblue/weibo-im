@@ -4,11 +4,11 @@ import React, { useState, useCallback } from "react";
 import { IMFilterType, IMSettings } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
+import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { SettingsModal } from "@/components/im/SettingsModal";
-import { FeasibilityModal } from "@/components/im/FeasibilityModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import { AgentPanel } from "@/components/agent/AgentPanel";
 import {
@@ -71,7 +71,6 @@ export default function Home() {
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [feasibilityOpen, setFeasibilityOpen] = useState<boolean>(false);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(false);
   const [loginPending, setLoginPending] = useState<boolean>(false);
   // Restored on expand only. The panel mounts fresh every time it opens, so this is the width it
@@ -106,10 +105,6 @@ export default function Home() {
 
   const handleOpenSettings = useCallback(() => {
     setSettingsOpen(true);
-  }, []);
-
-  const handleOpenFeasibility = useCallback(() => {
-    setFeasibilityOpen(true);
   }, []);
 
   const {
@@ -187,7 +182,7 @@ export default function Home() {
     });
   }, [addToast, sessionChanged]);
 
-  const isLive = Boolean(accountId) && !contactsError && upstream?.status === "ok";
+  const currentUser = useAccountProfile(accountId);
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
   const handleExtendHistory = useCallback(() => {
@@ -218,9 +213,7 @@ export default function Home() {
         globalDnd={settings.doNotDisturb}
         onToggleGlobalDnd={handleToggleGlobalDnd}
         onOpenSettings={handleOpenSettings}
-        onOpenFeasibility={handleOpenFeasibility}
-        isLive={isLive}
-        accountId={accountId}
+        currentUser={currentUser}
         contactsLoading={contactsLoading}
         contactsError={contactsError}
         contactsErrorCode={contactsErrorCode}
@@ -276,7 +269,7 @@ export default function Home() {
             onToggleMute={toggleMute}
             onMarkRead={markCurrentConversationAsRead}
             onRetryMessages={retryActiveConversationMessages}
-            isLive={isLive && !activeState.error}
+            currentUser={currentUser}
           />
         </ResizablePanel>
 
@@ -314,11 +307,6 @@ export default function Home() {
         onLogin={handleLogin}
         onLogout={handleLogout}
         loginPending={loginPending}
-      />
-
-      <FeasibilityModal
-        isOpen={feasibilityOpen}
-        onClose={() => setFeasibilityOpen(false)}
       />
 
       <NotificationToastContainer

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { BuildStamp } from "./BuildStamp";
 import { Bell, BellOff, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -316,6 +317,7 @@ export function SettingsModal({
         )}
 
         <DialogFooter className="border-t border-border bg-background p-3.5">
+          <BuildStamp />
           <DialogClose render={<Button type="button" size="sm" />}>完成</DialogClose>
         </DialogFooter>
       </DialogContent>

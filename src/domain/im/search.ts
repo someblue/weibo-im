@@ -1,6 +1,6 @@
 import type { WeiboMessage } from "@/types/im";
 import { buildMessageBody, messageBodyPlainText } from "./message-body";
-import { getMessageId } from "./message";
+import { getMessageId, getRecallNotice } from "./message";
 
 /**
  * In-conversation keyword search over the messages already loaded for the active conversation.
@@ -44,12 +44,12 @@ function foldCase(value: string): string {
   return folded;
 }
 
-function getPlainText(message: WeiboMessage): string {
+export function getMessageSearchText(message: WeiboMessage): string {
   const cached = searchableTextCache.get(message);
   if (cached !== undefined) {
     return cached;
   }
-  const text = messageBodyPlainText(buildMessageBody(message));
+  const text = getRecallNotice(message) ?? messageBodyPlainText(buildMessageBody(message));
   searchableTextCache.set(message, text);
   return text;
 }
@@ -88,7 +88,7 @@ export function searchLoadedMessages(
   }
   const matches: SearchMatch[] = [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const ranges = highlightRanges(getPlainText(messages[index]), needle);
+    const ranges = highlightRanges(getMessageSearchText(messages[index]), needle);
     if (ranges.length > 0) {
       matches.push({ messageId: getMessageId(messages[index]), index, ranges });
       if (matches.length >= limit) {

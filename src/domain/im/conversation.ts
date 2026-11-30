@@ -1,5 +1,6 @@
 import type { WeiboContact, WeiboMessage, IMFilterType } from "@/types/im";
 import { buildMessageBody } from "./message-body";
+import { getRecallNotice } from "./message";
 import { areStructurallyEqual } from "./structural-equality";
 
 export function makeConversationKey(isGroup: boolean, id: string | number): string {
@@ -23,6 +24,8 @@ export function getConversationTestId(isGroup: boolean, id: string | number): st
 }
 
 export function getConversationPreview(message?: WeiboMessage): string {
+  const notice = message && getRecallNotice(message);
+  if (notice) return notice;
   const text = (message?.text || message?.content || "").trim();
   if (!message?.url_objects?.length || (text && !/^(?:https?:\/\/)?t\.cn\/[a-z\d]+$/i.test(text))) {
     return text;
@@ -73,7 +76,8 @@ export function filterContacts(
   return contacts.filter((contact) => {
     if (trimmedQuery.length > 0) {
       const contactName = (contact.user.name || contact.user.screen_name || "").toLowerCase();
-      const messageText = (contact.message?.text || contact.message?.content || "").toLowerCase();
+      const messageText = contact.message && !getRecallNotice(contact.message)
+        ? (contact.message.text || contact.message.content || "").toLowerCase() : "";
       const matchesName = contactName.includes(trimmedQuery);
       const matchesMessage = messageText.includes(trimmedQuery) ||
         getConversationPreview(contact.message).toLowerCase().includes(trimmedQuery);

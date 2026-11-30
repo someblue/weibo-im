@@ -3,7 +3,7 @@
 import React from "react";
 import { Download, ExternalLink, FileArchive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { MessageSegment, TextSegment } from "@/domain/im/message-body";
+import { DEFAULT_POST_COVER, type MessageSegment, type TextSegment } from "@/domain/im/message-body";
 import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
@@ -49,6 +49,30 @@ export function HighlightedText({ text, ranges }: HighlightedTextProps) {
 /** Weibo image hosts reject cross-origin reads, so every remote image goes through the proxy. */
 function toProxiedUrl(rawUrl: string): string {
   return "/api/avatar?url=" + encodeURIComponent(rawUrl);
+}
+
+function CardThumbnail({ url, fallbackUrl, width, height }: {
+  url: string; fallbackUrl?: string; width?: number; height?: number;
+}) {
+  const [source, setSource] = React.useState<string | null>(url);
+  if (!source) return null;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- proxied upstream card thumbnail.
+    <img
+      src={toProxiedUrl(source)}
+      alt={source === DEFAULT_POST_COVER ? "" : "缩略图"}
+      width={width ?? 40}
+      height={height ?? 40}
+      loading="lazy"
+      decoding="async"
+      fetchPriority="low"
+      className="h-10 w-10 flex-shrink-0 rounded object-cover"
+      onError={() => {
+        if (source === url && fallbackUrl) setSource(fallbackUrl);
+        else setSource(source === DEFAULT_POST_COVER ? null : DEFAULT_POST_COVER);
+      }}
+    />
+  );
 }
 
 interface MessageEmoticonProps {
@@ -488,17 +512,8 @@ export function MessageSegments({
             className="group/card mt-2 flex items-center gap-2.5 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-primary/50"
           >
             {segment.imageUrl && (
-              // eslint-disable-next-line @next/next/no-img-element -- proxied remote thumbnail.
-              <img
-                src={toProxiedUrl(segment.imageUrl)}
-                alt="缩略图"
-                width={segment.imageWidth ?? 40}
-                height={segment.imageHeight ?? 40}
-                loading="lazy"
-                decoding="async"
-                fetchPriority="low"
-                className="h-10 w-10 flex-shrink-0 rounded object-cover"
-              />
+              <CardThumbnail key={segment.imageUrl} url={segment.imageUrl} fallbackUrl={segment.fallbackImageUrl}
+                width={segment.imageWidth} height={segment.imageHeight} />
             )}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-foreground transition-colors group-hover/card:text-primary">

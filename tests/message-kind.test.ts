@@ -70,6 +70,15 @@ describe("classifyMessage", () => {
     ).toBe("system-notice");
   });
 
+  it("recognizes a group withdrawal even when the generic notice subtype and zero flag are present", () => {
+    const normalized = normalizeMessage({
+      type: 344, sub_type: 101, recall_status: 0, content: "成员甲 撤回了一条消息",
+      from_uid: 1234, id: "9088",
+    });
+    expect(normalized.kind).toBe("recalled");
+    expect(normalized.recallNotice).toBe("成员甲 撤回了一条消息");
+  });
+
   it("recognizes typed join notices and ranks them below system notices", () => {
     expect(classifyMessage({ type: 322, content: "新成员加入群聊" })).toBe("join-notice");
     // Join phrase plus a system sender: the system notice wins.
@@ -311,6 +320,21 @@ describe("buildMessageBody", () => {
       { kind: "text", text: " for context" },
     ] }]);
     expect(messageBodyPlainText(segments)).toBe(body);
+  });
+
+  it("uses HTTPS for shared post pictures and falls back to the next available size", () => {
+    const picture = "http://wx4.sinaimg.cn/thumbnail/example.jpg";
+    const url = "https://weibo.com/123456/example";
+    const build = (status: { thumbnail_pic?: string; bmiddle_pic?: string; original_pic?: string }) =>
+      buildMessageBody({ content: url, url_objects: [{ url_ori: url, status }] })[0];
+    expect(build({ thumbnail_pic: picture })).toMatchObject({
+      imageUrl: "https://wx4.sinaimg.cn/thumb150/example.jpg",
+      fallbackImageUrl: "https://wx4.sinaimg.cn/thumbnail/example.jpg",
+    });
+    expect(build({ thumbnail_pic: "http://wx4.sinaimg.cn.invalid/a", bmiddle_pic: "//wx4.sinaimg.cn/bmiddle/b.jpg" }))
+      .toMatchObject({ imageUrl: "https://wx4.sinaimg.cn/thumb150/b.jpg", fallbackImageUrl: "https://wx4.sinaimg.cn/bmiddle/b.jpg" });
+    expect(build({ thumbnail_pic: "http://wx4.sinaimg.cn:8080/a", original_pic: "http://wx4.sinaimg.cn/large/c.jpg" }))
+      .toMatchObject({ imageUrl: "https://wx4.sinaimg.cn/thumb150/c.jpg", fallbackImageUrl: "https://wx4.sinaimg.cn/large/c.jpg" });
   });
 
   it("builds the same segments from the raw record and its normalized form", () => {

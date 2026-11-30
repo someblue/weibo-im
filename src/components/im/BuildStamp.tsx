@@ -66,7 +66,7 @@ export function BuildStamp() {
           <p
             data-testid="build-stamp"
             data-revision={health.revision}
-            className="shrink-0 cursor-default border-t border-border px-3 py-1.5 text-center font-mono text-3xs text-muted-foreground select-text"
+            className="mr-auto self-center font-mono text-3xs text-muted-foreground select-text"
           />
         }
       >

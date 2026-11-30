@@ -11,12 +11,10 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Users,
   X,
 } from "lucide-react";
 
-import { BuildStamp } from "./BuildStamp";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
@@ -38,12 +36,11 @@ import {
 import { getMessageSenderName } from "@/domain/im/message";
 import { cn, formatConversationTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
-import type { UpstreamStatus } from "@/types/api";
+import type { AccountProfileResponse, UpstreamStatus } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
 interface ConversationListProps {
-  isLive?: boolean;
   contacts: WeiboContact[];
   selectedKey: string | null;
   onSelectKey: (conversationKey: string) => void;
@@ -54,9 +51,7 @@ interface ConversationListProps {
   globalDnd: boolean;
   onToggleGlobalDnd: () => void;
   onOpenSettings: () => void;
-  onOpenFeasibility: () => void;
-  accountId?: string;
-  accountName?: string;
+  currentUser: AccountProfileResponse["profile"] | null;
   contactsLoading?: boolean;
   contactsError?: string | null;
   /** `SESSION_MISSING` / `SESSION_EXPIRED` turn the error banner into a login prompt. */
@@ -250,10 +245,7 @@ export const ConversationList = React.memo(function ConversationList({
   globalDnd,
   onToggleGlobalDnd,
   onOpenSettings,
-  onOpenFeasibility,
-  isLive = true,
-  accountId = "",
-  accountName = "",
+  currentUser,
   contactsLoading = false,
   contactsError = null,
   contactsErrorCode = null,
@@ -279,38 +271,14 @@ export const ConversationList = React.memo(function ConversationList({
   );
 
   const displayedContacts = filterContacts(contacts, filter, searchQuery);
-  const displayName = accountName || (accountId ? "账号: " + accountId : "我的微博");
+  const displayName = currentUser?.screen_name || currentUser?.name || "我的微博";
 
   return (
     <aside className="flex h-full w-80 shrink-0 flex-col border-r border-border bg-secondary select-none md:w-88">
       <div className="flex items-center justify-between border-b border-border p-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="relative shrink-0">
-            <WeiboAvatar name={displayName} size="sm" />
-            {isLive && (
-              <span className="absolute right-0 bottom-0 size-2.5 rounded-full bg-success ring-2 ring-card" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
-              {isLive && (
-                <Badge
-                  variant="outline"
-                  className="h-3.5 shrink-0 border-primary/40 bg-accent px-1 py-0 text-3xs font-semibold text-accent-foreground"
-                >
-                  在线
-                </Badge>
-              )}
-            </div>
-            <p className="max-w-35 truncate text-2xs text-muted-foreground">
-              {isLive
-                ? "● 微博数据已连通"
-                : globalDnd
-                  ? "🔕 全局免打扰已开启"
-                  : "微博私信桌面端"}
-            </p>
-          </div>
+        <div className="flex min-w-0 items-center gap-2.5" data-testid="account-identity">
+          <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />
+          <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -322,13 +290,6 @@ export const ConversationList = React.memo(function ConversationList({
             }
           >
             {globalDnd ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
-          </IconAction>
-          <IconAction
-            label="查看可行性调研与架构文档"
-            onClick={onOpenFeasibility}
-            className="hover:text-primary"
-          >
-            <Sparkles className="size-3.5" />
           </IconAction>
           <IconAction label="通知与系统偏好设置" onClick={onOpenSettings}>
             <SlidersHorizontal className="size-3.5" />
@@ -483,7 +444,6 @@ export const ConversationList = React.memo(function ConversationList({
         )}
       </div>
 
-      <BuildStamp />
     </aside>
   );
 });

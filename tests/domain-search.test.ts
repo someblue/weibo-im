@@ -1,10 +1,27 @@
 import { describe, it, expect } from "vitest";
 import { searchLoadedMessages, highlightRanges } from "@/domain/im/search";
 import { WeiboMessage } from "@/types/im";
+import { getConversationPreview } from "@/domain/im/conversation";
 
 const message = (id: string, text: string, time = 10): WeiboMessage => ({ id, time, text });
 
 describe("In-conversation message search", () => {
+  it("uses the withdrawal notice in the visible search and the conversation preview", () => {
+    const archived: WeiboMessage = {
+      id: "19", type: 344, sub_type: 101, recall_status: 0,
+      text: "Archived text", recallNotice: "成员甲 撤回了一条消息",
+    };
+    expect(getConversationPreview(archived)).toBe(archived.recallNotice);
+    expect(searchLoadedMessages([archived], "Archived")).toHaveLength(0);
+    expect(searchLoadedMessages([archived], "撤回")).toHaveLength(1);
+    const article = {
+      id: "20", text: "官方账号分享", recall_status: 1, media_type: 13,
+      url_objects: [{ url_ori: "https://weibo.com/example" }],
+    };
+    expect(getConversationPreview(article)).toBe("官方账号分享");
+    expect(searchLoadedMessages([article], "分享")).toHaveLength(1);
+  });
+
   it("returns matches newest first with the index into the searched array", () => {
     const messages = [
       message("1", "deploy the store", 1),

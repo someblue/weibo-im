@@ -30,6 +30,12 @@ export interface UpstreamStatus {
 
 export type ConversationKey = `group:${string}` | `dm:${string}`;
 
+export interface AccountProfileResponse {
+  ok: true;
+  accountId: string;
+  profile: { name: string; screen_name: string; avatar: string };
+}
+
 export interface ContactsResponse {
   ok: true;
   accountId: string;

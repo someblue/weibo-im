@@ -7,8 +7,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { getMessageSenderName, getMessageTimestamp } from "@/domain/im/message";
-import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
-import type { SearchMatch } from "@/domain/im/search";
+import { getMessageSearchText, type SearchMatch } from "@/domain/im/search";
 import { Spinner } from "@/components/ui/spinner";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
@@ -247,7 +246,7 @@ export function MessageSearch({
                   return null;
                 }
                 const snippet = buildSearchSnippet(
-                  messageBodyPlainText(buildMessageBody(message)),
+                  getMessageSearchText(message),
                   match.ranges
                 );
                 const isActive = matchIndex === activeIndex;

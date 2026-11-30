@@ -23,6 +23,8 @@ export interface WeiboUrlObject {
     text?: string;
     user?: { screen_name?: string };
     thumbnail_pic?: string;
+    bmiddle_pic?: string;
+    original_pic?: string;
   };
   info?: { url_long?: string; url_short?: string; title?: string; description?: string };
   object?: {
@@ -57,6 +59,8 @@ export interface WeiboMessage {
   type?: number;
   sub_type?: number;
   recall_status?: number;
+  /** Upstream withdrawal notice, kept separate from an archived body for the same ID. */
+  recallNotice?: string;
   reactions?: WeiboReaction[];
   /**
    * The one kind this message has (ADR-0004 §I). Populated by `normalizeMessage`; consumers read

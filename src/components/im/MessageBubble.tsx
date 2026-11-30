@@ -1,13 +1,13 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Badge } from "@/components/ui/badge";
 import { buildMessageBody } from "@/domain/im/message-body";
-import { getMessageId, getMessageSenderAvatar, getMessageSenderName } from "@/domain/im/message";
-import type { MessageKind } from "@/domain/im/message-kind";
+import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
+import { recallTombstoneText, type MessageKind } from "@/domain/im/message-kind";
+import { highlightRanges } from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
-import { MessageSegments } from "./MessageSegments";
+import { HighlightedText, MessageSegments } from "./MessageSegments";
 import { MessageReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
@@ -15,14 +15,11 @@ import { WeiboAvatar } from "./WeiboAvatar";
  * One row of the conversation stream.
  *
  * The kind decides the shape of the row, and it is decided once, upstream, by the classifier
- * (ADR-0004 §I): a platform notice is a centred hint, a recall is a bubble carrying the tombstone
- * badge and whatever body was archived before the recall, and everything else is an ordinary
+ * (ADR-0004 §I): a platform notice is a centred hint, a recall shows the withdrawal notice with
+ * any existing archive behind a disclosure, and everything else is an ordinary
  * bubble. Nothing here re-derives a kind from `sub_type` or from the body text, and nothing here
  * drops a message because of a word it contains.
  */
-
-const DEFAULT_SELF_AVATAR =
-  "https://tvax1.sinaimg.cn/default/images/default_avatar_male_50.gif";
 
 export interface MessagePresentation {
   /** The one kind this message has; the pane resolves it so grouping can read it too. */
@@ -127,7 +124,27 @@ export const MessageBubble = React.memo(function MessageBubble({
 }: MessageBubbleProps) {
   const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
-  const isRecalled = presentation.kind === "recalled";
+  const notice = presentation.kind === "recalled" && getRecallNotice(message);
+  if (notice) {
+    const label = <HighlightedText text={notice} ranges={highlightRanges(notice, highlightQuery || "")} />;
+    const hasArchive = segments.some(segment => segment.kind !== "text" || !recallTombstoneText(segment));
+    return (
+      <div data-testid={presentation.testId} data-message-kind="recalled" id={presentation.domId}
+        className="my-2 flex justify-center">
+        <div className={cn("max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-xs text-notice-foreground",
+          isFlashed && "bg-highlight text-highlight-foreground")}>
+          {hasArchive ? (
+            <details>
+              <summary title="查看撤回前的存档" className="cursor-pointer text-center">{label}</summary>
+              <div className="mt-1 border-t border-border py-1">
+                <MessageSegments messageId={getMessageId(message)} segments={segments} onOpenImage={onOpenImage} />
+              </div>
+            </details>
+          ) : label}
+        </div>
+      </div>
+    );
+  }
   const rawTime = message.time || message.created_at;
   // `formatSmartTime` and not a bare clock: a message from another day has to say which day, the
   // same way it did before the timestamp moved into the corner. Today's rows stay at `17:28`.
@@ -176,10 +193,10 @@ export const MessageBubble = React.memo(function MessageBubble({
         <WeiboAvatar
           src={
             isSelf
-              ? currentUser?.avatar || DEFAULT_SELF_AVATAR
+              ? currentUser?.avatar || getMessageSenderAvatar(message)
               : getMessageSenderAvatar(message)
           }
-          name={isSelf ? currentUser?.name || "我" : senderName}
+          name={isSelf ? currentUser?.screen_name || currentUser?.name || "我" : senderName}
           size="sm"
           className="mt-0.5"
         />
@@ -200,9 +217,7 @@ export const MessageBubble = React.memo(function MessageBubble({
               ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
               : isMentioned
                 ? "rounded-tl-xs border-bubble-mention-border bg-bubble-mention text-foreground ring-1 ring-bubble-mention-border/40"
-                : isRecalled
-                  ? "rounded-tl-xs border-bubble-recalled-border bg-bubble-recalled text-secondary-foreground"
-                  : "rounded-tl-xs border-border bg-card text-foreground",
+                : "rounded-tl-xs border-border bg-card text-foreground",
             // The jump flash: a tint that is repainted away by the transition above once the pane
             // clears the flag, so the row announces itself and then settles back.
             isFlashed && "border-highlight bg-highlight text-highlight-foreground ring-2 ring-highlight"
@@ -214,16 +229,8 @@ export const MessageBubble = React.memo(function MessageBubble({
             </div>
           )}
 
-          {isRecalled && (
-            <div className="mb-1 flex items-center gap-1">
-              <Badge
-                variant="destructive"
-                className="h-auto px-1.5 py-0 text-3xs font-bold select-none"
-              >
-                已撤回
-              </Badge>
-              <span className="text-2xs text-destructive/80">(历史存档内容)</span>
-            </div>
+          {presentation.kind === "recalled" && (
+            <span className="mb-1 block text-2xs text-muted-foreground">已撤回 · 历史存档</span>
           )}
 
           <MessageSegments
@@ -235,7 +242,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           />
           {!endsInText && timestamp}
         </div>
-        {!isRecalled && !!message.reactions?.length && <MessageReactions reactions={message.reactions} />}
+        {!!message.reactions?.length && <MessageReactions reactions={message.reactions} />}
       </div>
     </div>
   );

@@ -50,13 +50,15 @@ const CLASSIFICATION_MESSAGES = {
       id: "9104",
       mid: "9104",
       type: 344,
-      text: "成员乙撤回了一条消息",
-      content: "成员乙撤回了一条消息",
+      sub_type: 101,
+      recallNotice: "成员乙 撤回了一条消息",
+      text: "撤回前的原文",
+      content: "撤回前的原文",
       time: 1700000540,
       sender_id: "9002",
       from_uid: "9002",
       sender_screen_name: "成员乙",
-      recall_status: 1,
+      recall_status: 0,
       isSelf: false,
     },
     {
@@ -100,7 +102,11 @@ test("phrase-matching chat stays an authored bubble while typed notices keep the
 
   const recall = page.getByTestId("message-9104");
   await expect(recall).toHaveAttribute("data-message-kind", "recalled");
-  await expect(recall).toContainText("已撤回");
+  const tombstone = recall.getByText("成员乙 撤回了一条消息");
+  await expect(tombstone).toBeVisible();
+  await expect(recall.getByText("撤回前的原文")).toBeHidden();
+  await tombstone.click();
+  await expect(recall.getByText("撤回前的原文")).toBeVisible();
 
   const systemNotice = page.getByTestId("message-9105");
   await expect(systemNotice).toHaveAttribute("data-message-kind", "system-notice");

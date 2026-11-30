@@ -70,6 +70,14 @@ export async function setupDeterministicMocks(
     });
   });
 
+  await page.route("**/api/weibo/profile", route => route.fulfill({
+    json: {
+      ok: true,
+      accountId: SYNTHETIC_ACCOUNT_ID,
+      profile: { name: "测试账号", screen_name: "测试账号", avatar: "https://tvax1.sinaimg.cn/test-self.jpg" },
+    },
+  }));
+
   await page.route("**/api/weibo/contacts*", async (route: Route) => {
     const payload = options.contactsResponse || SYNTHETIC_CONTACTS_RESPONSE;
     await route.fulfill({

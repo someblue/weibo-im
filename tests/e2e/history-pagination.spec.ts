@@ -159,7 +159,7 @@ test.describe("automatic older-message pagination", () => {
     await page.goto("/");
     await page.getByTestId("conversation-dm-303").click();
     const header = page.getByTestId("message-pane").locator("header");
-    await expect(header.getByText("私信会话", { exact: true })).toBeVisible();
+    await expect(header.getByRole("heading", { name: "用户小明" })).toBeVisible();
     await expect(header).not.toContainText("认证");
   });
 
@@ -626,6 +626,12 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 960, height: 640 
   test(`continues through 200 and 240 to 320 at ${viewport.width} without losing the reading anchor`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     const initial = messagePage(1001, 20, true, "1001");
+    // Ensure the initial page scrolls even at 1000px, so each viewport exercises
+    // the same upward crossing and has enough content below the anchor to hold it.
+    for (const message of initial.messages) {
+      message.text += "\n第二行";
+      message.content = message.text;
+    }
     const requests: string[] = [];
     let releasePage: (() => void) | null = null;
     await setupDeterministicMocks(page, {
@@ -661,7 +667,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 960, height: 640 
     }
     await testInfo.attach("deep-history-320", { body: await page.screenshot(), contentType: "image/png" });
     expect(new Set(requests).size).toBe(15);
-    await expect(page.getByTestId("message-window-summary")).toContainText("/ 320 条");
+    await expect(page.getByTestId("message-701")).toBeAttached();
     await page.getByRole("button", { name: "回到最新", exact: true }).click();
     await expect(page.getByTestId("message-1020")).toBeInViewport();
     // Re-enter already loaded history from the latest window: do not fetch another page.

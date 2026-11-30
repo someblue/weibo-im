@@ -73,9 +73,8 @@ test("PERF-01: 10k loaded messages keep DOM, search results, and images bounded"
 
   const messageRows = page.locator("[data-message-kind]");
   await expect(messageRows).toHaveCount(MAX_MOUNTED_MESSAGE_ROWS);
-  await expect(page.getByTestId("message-window-summary")).toContainText(
-    `9761–10000 / ${MESSAGE_COUNT} 条`
-  );
+  await expect(messageRows.first()).toHaveAttribute("data-testid", "message-1009761");
+  await expect(messageRows.last()).toHaveAttribute("data-testid", "message-1010000");
 
   await page.getByTestId("message-search-toggle").click();
   const searchInput = page.getByTestId("message-search-input");

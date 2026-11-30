@@ -28,6 +28,7 @@ export type MessageSegment =
       sourceText?: string;
       summary?: string;
       imageUrl?: string;
+      fallbackImageUrl?: string;
       imageWidth?: number;
       imageHeight?: number;
     };
@@ -110,12 +111,40 @@ function toTextSegment(text: string, knownNames: readonly string[], expansions: 
 
 type LinkCard = Extract<MessageSegment, { kind: "link-card" }>;
 
-const DEFAULT_POST_COVER = "https://h5.sinaimg.cn/m/pcweibochat/img/card_default.db1db0bb.gif";
+export const DEFAULT_POST_COVER = "https://h5.sinaimg.cn/m/pcweibochat/img/card_default.db1db0bb.gif";
+
+const SINA_CARD_IMAGE_HOST = /^([a-z0-9-]+\.)?sinaimg\.cn$/i;
+
+function cardImageUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  // Old shared posts still return HTTP or scheme-relative Sina CDN URLs.
+  // Keep the proxy's HTTPS-only policy and all of its destination checks intact.
+  const candidate = raw.startsWith("//") ? "https:" + raw : raw;
+  if (!URL.canParse(candidate)) return undefined;
+  const url = new URL(candidate);
+  if (url.username || url.password || url.port) return undefined;
+  if (url.protocol === "http:" && SINA_CARD_IMAGE_HOST.test(url.hostname)) {
+    url.protocol = "https:";
+  }
+  return url.protocol === "https:" ? url.href : undefined;
+}
+
+function sharedPostCover(post: NonNullable<WeiboUrlObject["status"]>): Pick<LinkCard, "imageUrl" | "fallbackImageUrl"> {
+  const source = cardImageUrl(post.thumbnail_pic) || cardImageUrl(post.bmiddle_pic) || cardImageUrl(post.original_pic);
+  if (!source) return { imageUrl: DEFAULT_POST_COVER };
+  const cover = new URL(source);
+  if (SINA_CARD_IMAGE_HOST.test(cover.hostname) && /^\/(?:thumbnail|bmiddle|large)\/[^/]+$/.test(cover.pathname)) {
+    cover.pathname = cover.pathname.replace(/^\/[^/]+\//, "/thumb150/");
+    return { imageUrl: cover.href, fallbackImageUrl: source };
+  }
+  return { imageUrl: source };
+}
 
 function toLinkCard(urlObject: WeiboUrlObject, body: string): LinkCard | null {
   const article = urlObject.object?.object;
   const post = urlObject.status;
   const image = article?.image;
+  const articleCover = cardImageUrl(image?.url);
   const url = [article?.target_url, urlObject.info?.url_long, urlObject.url_ori]
     .find(candidate => candidate && /^https?:\/\//i.test(candidate) && URL.canParse(candidate));
   if (!url) {
@@ -128,7 +157,7 @@ function toLinkCard(urlObject: WeiboUrlObject, body: string): LinkCard | null {
     // belongs to the render layer, not to the domain.
     title: post?.user?.screen_name || article?.display_name || urlObject.object?.display_name || urlObject.info?.title || "",
     summary: post?.text || article?.summary || urlObject.info?.description,
-    imageUrl: image?.url || (post ? post.thumbnail_pic || DEFAULT_POST_COVER : undefined),
+    ...(post && !articleCover ? sharedPostCover(post) : { imageUrl: articleCover }),
     imageWidth: image?.width,
     imageHeight: image?.height,
     ...(body && [url, urlObject.url_ori, urlObject.info?.url_short].includes(body) ? { sourceText: body } : {}),

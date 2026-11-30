@@ -29,6 +29,7 @@ export interface ClassifiableMessage {
   type?: number;
   sub_type?: number;
   recall_status?: number;
+  recallNotice?: string;
   from_uid?: number | string;
   sender_id?: number | string;
   from_user?: ClassifiableSender;
@@ -89,6 +90,11 @@ function bodyOf(message: ClassifiableMessage): string {
   return (message.content || message.text || "").trim();
 }
 
+export function recallTombstoneText(message: ClassifiableMessage): string | undefined {
+  const text = bodyOf(message);
+  return RECALL_TOMBSTONE_PATTERN.test(text) ? text : undefined;
+}
+
 function senderNameOf(message: ClassifiableMessage): string {
   return (
     message.from_user?.screen_name ||
@@ -130,10 +136,7 @@ function hasRecallEvidence(message: ClassifiableMessage): boolean {
   if (message.recall_status === 1) {
     return true;
   }
-  if (message.type === RECALL_TYPE) {
-    return true;
-  }
-  return RECALL_TOMBSTONE_PATTERN.test(bodyOf(message));
+  return Boolean(recallTombstoneText(message));
 }
 
 /**
@@ -146,6 +149,11 @@ export function classifyMessage(message: ClassifiableMessage): MessageKind {
   }
   if (message.type === JOIN_NOTICE_TYPE) {
     return "join-notice";
+  }
+  // Group recalls share subtype 101 with other group events, even with recall_status 0.
+  if (message.type === RECALL_TYPE && (message.sub_type !== 101 ||
+      recallTombstoneText(message) || RECALL_TOMBSTONE_PATTERN.test(message.recallNotice || ""))) {
+    return "recalled";
   }
   if (message.sub_type !== undefined && CONVERSATION_NOTICE_SUB_TYPES.has(message.sub_type)) {
     return "system-notice";

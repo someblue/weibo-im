@@ -17,20 +17,17 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronUp,
-  Radio,
   RefreshCw,
   Search,
-  Users,
   Volume2,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import {
   getBoundedMessageWindow,
@@ -45,7 +42,7 @@ import {
   searchLoadedMessages,
   type SearchMatch,
 } from "@/domain/im/search";
-import { cn, dayKeyOf, formatDayLabel, formatSmartTime } from "@/lib/utils";
+import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
 import {
@@ -130,7 +127,6 @@ interface MessagePaneProps {
   onToggleMute: (conversationKey: string) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
-  isLive?: boolean;
   currentUser?: CurrentUserSummary | null;
   /** A search-driven backward extension is paging right now (`ConversationViewState`). */
   searchExtending?: boolean;
@@ -156,7 +152,6 @@ export const MessagePane = React.memo(function MessagePane({
   onToggleMute,
   onMarkRead,
   onRetryMessages,
-  isLive = true,
   currentUser,
   searchExtending = false,
   searchExtendError = null,
@@ -968,15 +963,7 @@ export const MessagePane = React.memo(function MessagePane({
     return (
       <>
         <Empty className="flex-1 border-0 bg-background p-6 select-none">
-          <EmptyHeader>
-            <EmptyMedia variant="icon" className="size-16 rounded-2xl border border-border bg-card shadow-xs">
-              <Radio className="h-8 w-8 text-primary" />
-            </EmptyMedia>
-            <EmptyTitle className="text-base">微博私信 桌面客户端</EmptyTitle>
-            <EmptyDescription className="text-sm">
-              请在左侧选择会话查看实时消息，支持群聊/私信历史回溯、系统通知推送与消息免打扰。
-            </EmptyDescription>
-          </EmptyHeader>
+          <EmptyDescription>选择一个会话</EmptyDescription>
         </Empty>
         {historyDiagnosticPanel}
       </>
@@ -1004,32 +991,7 @@ export const MessagePane = React.memo(function MessagePane({
             verifiedType={contact.user.verified_type}
             size="default"
           />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-base font-semibold text-foreground">
-                {contact.user.name}
-              </h2>
-              {isGroup && (
-                <Badge variant="secondary" className="border-border px-1.5 py-0 text-2xs">
-                  <Users className="mr-1 h-2.5 w-2.5 text-primary" />
-                  群成员
-                </Badge>
-              )}
-              <Badge
-                variant="outline"
-                className={cn("flex items-center gap-1 px-1.5 py-0 font-mono text-3xs",
-                  isLive ? "text-success" : "text-warning")}
-              >
-                <span className={cn("h-1.5 w-1.5 rounded-full", isLive ? "animate-pulse bg-success" : "bg-warning")} />
-                {isLive ? "真实数据 · 轮询同步" : "连接异常"}
-              </Badge>
-            </div>
-            <p className="truncate text-xs text-muted-foreground">
-              {isGroup
-                ? "群聊会话"
-                : contact.user.description || (contact.user.verified ? "微博认证用户 · 私信会话" : "私信会话")}
-            </p>
-          </div>
+          <h2 className="truncate text-base font-semibold text-foreground">{contact.user.name}</h2>
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-2">
@@ -1258,15 +1220,12 @@ export const MessagePane = React.memo(function MessagePane({
                 {loadingHistory ? (
                   <>
                     <Spinner className="size-3.5 text-primary" />
-                    <span>正在拉取更早消息...</span>
+                    <span>正在加载更早消息…</span>
                   </>
                 ) : (
                   <>
                     <ArrowUp className="h-3 w-3" />
-                    <span>向上滚动自动拉取更早消息</span>
-                    <span className="font-mono text-2xs text-muted-foreground">
-                      (游标 mid: {messages.length > 0 ? getMessageId(messages[0]) || "0" : "0"})
-                    </span>
+                    <span>加载更早消息</span>
                   </>
                 )}
               </Button>
@@ -1288,13 +1247,6 @@ export const MessagePane = React.memo(function MessagePane({
                 <span>显示更早的已加载消息</span>
               </Button>
             )}
-            <span
-              data-testid="message-window-summary"
-              className="font-mono text-2xs text-muted-foreground"
-            >
-              当前显示 {renderedWindow.start + (renderedWindow.messages.length > 0 ? 1 : 0)}–{renderedWindow.end}
-              {" / "}{messages.length} 条
-            </span>
           </div>
 
           {renderedWindow.messages.map((messageItem, renderedIndex) => {
@@ -1334,7 +1286,7 @@ export const MessagePane = React.memo(function MessagePane({
             const isUnreadFirst = hasUnreadAtOpen && messageIndex === unreadBoundaryIndex;
             const previousKind = previousMessage ? resolveMessageKind(previousMessage) : null;
             const isPreviousNotice =
-              previousKind === "system-notice" || previousKind === "join-notice";
+              previousKind === "system-notice" || previousKind === "join-notice" || previousKind === "recalled";
 
             const presentation: MessagePresentation = {
               kind,
@@ -1426,7 +1378,7 @@ export const MessagePane = React.memo(function MessagePane({
           onClick={handleScrollToBottom}
           title="回到最新消息"
           className={cn(
-            "absolute right-6 bottom-12 z-20 rounded-full text-sm font-medium shadow-md select-none",
+            "absolute right-6 bottom-4 z-20 rounded-full text-sm font-medium shadow-md select-none",
             "hover:scale-105 active:scale-95"
           )}
         >
@@ -1434,27 +1386,6 @@ export const MessagePane = React.memo(function MessagePane({
           <span>回到最新</span>
         </Button>
       )}
-
-      <footer className="flex flex-shrink-0 items-center justify-between border-t border-border bg-surface-raised px-4 py-2 text-sm text-muted-foreground select-none">
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className="border-primary/40 bg-accent text-2xs font-semibold text-accent-foreground">
-            微博数据流
-          </Badge>
-          <span className="text-xs text-secondary-foreground">
-            支持真图渲染、撤回存档显示、智能时态与官方已读消除游标
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {messages.length > 0 && (
-            <span className="font-mono text-2xs text-muted-foreground">
-              最早 {formatSmartTime(messages[0].time || messages[0].created_at)}
-            </span>
-          )}
-          <span className="font-mono text-2xs text-muted-foreground">
-            {messages.length} 条消息
-          </span>
-        </div>
-      </footer>
 
       <ImageViewerModal
         isOpen={Boolean(viewingImageUrl)}

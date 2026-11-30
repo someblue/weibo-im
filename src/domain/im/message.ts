@@ -1,5 +1,5 @@
 import { WeiboMessage } from "@/types/im";
-import { classifyMessage } from "./message-kind";
+import { classifyMessage, recallTombstoneText } from "./message-kind";
 import { areStructurallyEqual } from "./structural-equality";
 
 export function getMessageId(message: WeiboMessage): string {
@@ -58,7 +58,17 @@ export function getMessageSenderAvatar(message: WeiboMessage): string | undefine
  * notice is never a recall, whatever `sub_type` it carries.
  */
 export function isMessageRecalled(message: WeiboMessage): boolean {
-  return classifyMessage(message) === "recalled";
+  return (message.kind ?? classifyMessage(message)) === "recalled";
+}
+
+export function getRecallNotice(message: WeiboMessage): string | undefined {
+  if (!isMessageRecalled(message)) return undefined;
+  const upstream = message.recallNotice || recallTombstoneText(message);
+  if (upstream) return upstream;
+  // A flag alone also occurs on ordinary link previews from official accounts.
+  if (message.type !== 344) return undefined;
+  const sender = message.isSelf ? "你" : getMessageSenderName(message);
+  return sender ? sender + " 撤回了一条消息" : "一条消息已撤回";
 }
 
 export function isMessageMention(message: WeiboMessage, selfScreenName?: string): boolean {

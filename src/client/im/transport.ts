@@ -7,14 +7,14 @@ import type {
   UpstreamStatus,
 } from "@/types/api";
 import { makeConversationKey } from "@/domain/im/conversation";
+import type { UploadKind } from "@/domain/im/upload";
 
 export type { ContactsResponse, MessagesResponse, PollResponse, ReadResponse, UpstreamStatus };
 
-export interface SendTextRequest {
+export type SendMessageRequest = {
   accountId: string;
   conversationKey: string;
-  text: string;
-}
+} & ({ text: string } | { kind: UploadKind; file: File });
 
 export class ImTransportError extends Error {
   status: number;
@@ -47,11 +47,24 @@ function assertMessageList(messages: unknown) {
   }
 }
 
-export async function postTextMessage(message: SendTextRequest): Promise<void> {
+export async function postMessage(message: SendMessageRequest): Promise<void> {
+  let body: BodyInit;
+  let headers: HeadersInit | undefined;
+  if ("file" in message) {
+    const data = new FormData();
+    data.set("accountId", message.accountId);
+    data.set("conversationKey", message.conversationKey);
+    data.set("kind", message.kind);
+    data.set("file", message.file);
+    body = data;
+  } else {
+    headers = { "Content-Type": "application/json" };
+    body = JSON.stringify(message);
+  }
   const response = await fetch("/api/weibo/send", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(message),
+    headers,
+    body,
   });
   if (!response.ok) {
     const details = await extractErrorDetails(response);

@@ -198,10 +198,12 @@ function isSavedDownload(payload: unknown): boolean {
 }
 
 function FileSegment({
+  caption,
   label,
   messageId,
+  query,
   url,
-}: Extract<MessageSegment, { kind: "file" }> & { messageId: string }) {
+}: Extract<MessageSegment, { kind: "file" }> & { caption?: TextSegment; messageId: string; query: string }) {
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
@@ -364,8 +366,8 @@ function FileSegment({
             : details?.byteLength == null
               ? "文件附件"
               : formatFileSize(details.byteLength));
-
-  return (
+  const filename = details?.filename || label;
+  const chip = (
     <span
       data-slot="message-file"
       className="mt-1.5 flex w-full max-w-sm items-center gap-2 rounded-lg border border-border bg-secondary px-2.5 py-2"
@@ -373,7 +375,7 @@ function FileSegment({
       <FileArchive className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs font-medium text-foreground">
-          {details?.filename || label}
+          <HighlightedText text={filename} ranges={query ? highlightRanges(filename, query) : []} />
         </span>
         <span
           aria-live="polite"
@@ -397,6 +399,15 @@ function FileSegment({
         {state === "saved" ? "打开" : "下载"}
       </Button>
     </span>
+  );
+  if (!caption || caption.text === filename || caption.text === "文件消息") return chip;
+  return (
+    <>
+      <p data-slot="message-text" className="break-words whitespace-pre-wrap">
+        <TextSegmentContent segment={caption} query={query} />
+      </p>
+      {chip}
+    </>
   );
 }
 
@@ -435,6 +446,10 @@ export function MessageSegments({
     <>
       {segments.map((segment, segmentIndex) => {
         if (segment.kind === "text") {
+          // A file body can be its filename or a caption. Only the file renderer knows the
+          // filename returned by metadata; keep the source text in the searchable message.
+          const next = segments[segmentIndex + 1];
+          if (next?.kind === "file" && next.label === segment.text) return null;
           return (
             <p
               key={segmentIndex}
@@ -493,10 +508,13 @@ export function MessageSegments({
         }
 
         if (segment.kind === "file") {
+          const preceding = segments[segmentIndex - 1];
           return (
             <FileSegment
               key={`${segmentIndex}-${segment.url}`}
               {...segment}
+              caption={preceding?.kind === "text" && preceding.text === segment.label ? preceding : undefined}
+              query={query}
               messageId={messageId}
             />
           );

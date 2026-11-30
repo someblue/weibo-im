@@ -44,7 +44,7 @@ export async function fetchUpstreamJson(
   targetUrl: string,
   cookie: string,
   timeoutMilliseconds: number,
-  form?: URLSearchParams
+  form?: URLSearchParams | FormData
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -89,11 +89,12 @@ export async function fetchUpstreamJson(
   }
 }
 
-/** The two WebIM endpoints acknowledge text with different message-id fields. */
-export async function sendTextMessage(
+/** The two WebIM endpoints acknowledge sends with different message-id fields. */
+export async function sendMessage(
   cookie: string,
   conversationKey: ConversationKey,
-  text: string
+  text: string,
+  attachment?: { fid: string; mediaType: 1 | 5 }
 ): Promise<void> {
   const [kind, id] = conversationKey.split(":");
   const group = kind === "group";
@@ -101,10 +102,15 @@ export async function sendTextMessage(
     ? "https://api.weibo.com/webim/groupchat/send_message.json"
     : "https://api.weibo.com/webim/2/direct_messages/new.json";
   const form = new URLSearchParams({ source: "209678993", is_encoded: "0" });
+  if (attachment) {
+    form.set("fids", attachment.fid);
+    form.set("media_type", String(attachment.mediaType));
+  }
   if (group) {
     form.set("id", id);
     form.set("content", text);
-    form.set("media_type", "0");
+    if (attachment) form.set("return_detail", "1");
+    else form.set("media_type", "0");
     form.set("annotations", JSON.stringify({ webchat: 1, clientid: "" }));
   } else {
     form.set("uid", id);

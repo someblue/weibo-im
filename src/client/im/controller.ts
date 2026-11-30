@@ -356,13 +356,13 @@ export class ImController {
     void this.loadConversation();
   };
 
-  sendMessage = async (message: transport.SendTextRequest): Promise<void> => {
+  sendMessage = async (message: transport.SendMessageRequest): Promise<void> => {
     if (!this.running || this.snapshot.accountId !== message.accountId ||
         this.snapshot.selectedKey !== message.conversationKey) {
       throw new Error("账号或会话已切换，请确认收件人");
     }
     const epoch = this.sessionEpoch;
-    await transport.postTextMessage(message);
+    await transport.postMessage(message);
     if (!this.running || this.sessionEpoch !== epoch || this.snapshot.accountId !== message.accountId) return;
     if (this.snapshot.selectedKey === message.conversationKey) void this.poll();
     void this.refreshContacts();

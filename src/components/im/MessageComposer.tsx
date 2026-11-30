@@ -1,79 +1,196 @@
 "use client";
 
-import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { Send } from "lucide-react";
-import type { SendTextRequest } from "@/client/im/transport";
+import { useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { ChevronDown, ImagePlus, Paperclip, Send } from "lucide-react";
+import type { SendMessageRequest } from "@/client/im/transport";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
+import { IMAGE_ACCEPT, isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
+import { ComposerAttachments, type ComposerAttachment } from "./ComposerAttachments";
+import { ComposerEmotions } from "./ComposerEmotions";
 
-type Draft =
-  | { status: "editing" | "sending"; text: string }
-  | { status: "failed"; text: string; error: string };
-
+interface Draft {
+  text: string;
+  attachments: ComposerAttachment[];
+  sending: boolean;
+  error?: string;
+}
 interface MessageComposerProps {
   accountId: string;
   conversationKey: string;
-  onSend: (message: SendTextRequest) => Promise<void>;
+  onSend: (message: SendMessageRequest) => Promise<void>;
 }
 
-const EMPTY_DRAFT: Draft = { status: "editing", text: "" };
+const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
+const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
+const TEXT_LAYOUT = "w-full min-w-0 whitespace-pre-wrap wrap-break-word px-3 py-2 text-base leading-6";
+
+function readEnterMode() {
+  try {
+    return localStorage.getItem(ENTER_MODE_KEY) === "newline" ? "newline" : "send";
+  } catch {
+    return "send";
+  }
+}
 
 /** The host keys this component by account. Drafts stay in memory across conversation changes. */
 export function MessageComposer({ accountId, conversationKey, onSend }: MessageComposerProps) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [enterMode, setEnterMode] = useState(readEnterMode);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const images = useRef<HTMLInputElement>(null);
+  const files = useRef<HTMLInputElement>(null);
+  const pending = useRef(new Set<string>());
   const draft = drafts[conversationKey] ?? EMPTY_DRAFT;
-  const sending = draft.status === "sending";
 
-  function updateDraft(next: Draft) {
-    setDrafts(previous => ({ ...previous, [conversationKey]: next }));
+  function edit(update: (previous: Draft) => Draft) {
+    setDrafts(previous => ({ ...previous, [conversationKey]: update(previous[conversationKey] ?? EMPTY_DRAFT) }));
+  }
+
+  function attach(selected: FileList, requestedKind?: UploadKind) {
+    if (!selected.length || pending.current.has(conversationKey)) return;
+    const items: ComposerAttachment[] = [];
+    const errors: string[] = [];
+    for (const file of Array.from(selected)) {
+      const kind = requestedKind ?? (isSupportedImage(file) ? "image" : "file");
+      const limit = kind === "image" ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+      if (kind === "image" && !isSupportedImage(file)) {
+        errors.push(`${file.name} 的格式不支持作为图片发送，可使用「添加附件」。`);
+      } else if (file.size === 0 || file.size > limit) {
+        errors.push(file.size ? `${file.name} 超过 ${limit / 1024 / 1024} MB。` : `${file.name} 是空文件。`);
+      } else {
+        items.push({ id: crypto.randomUUID(), kind, file });
+      }
+    }
+    edit(previous => ({ ...previous, attachments: [...previous.attachments, ...items], error: errors.join(" ") }));
+    textarea.current?.focus();
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending || !draft.text.trim()) return;
-    const text = draft.text;
-    updateDraft({ status: "sending", text });
+    if (pending.current.has(conversationKey) || (!draft.text.trim() && !draft.attachments.length)) return;
+    textarea.current?.focus({ preventScroll: true });
+    pending.current.add(conversationKey);
+    edit(previous => ({ ...previous, sending: true, error: undefined }));
     try {
-      await onSend({ accountId, conversationKey, text });
-      updateDraft(EMPTY_DRAFT);
+      const recipient = { accountId, conversationKey };
+      if (draft.text.trim()) {
+        await onSend({ ...recipient, text: draft.text });
+        edit(previous => ({ ...previous, text: "" }));
+      }
+      for (const { id, kind, file } of draft.attachments) {
+        await onSend({ ...recipient, kind, file });
+        edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id) }));
+      }
+      edit(() => EMPTY_DRAFT);
     } catch (error) {
-      updateDraft({
-        status: "failed", text,
-        error: error instanceof Error ? error.message : "请检查网络连接",
-      });
+      const reason = error instanceof Error ? error.message : "请检查网络连接";
+      edit(previous => ({ ...previous, sending: false, error: `发送未确认：${reason}` }));
+    } finally {
+      pending.current.delete(conversationKey);
     }
   }
 
   function handleEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.shiftKey ||
-        event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (!event.metaKey && !event.ctrlKey && (enterMode === "newline" || event.shiftKey || event.altKey)) return;
     event.preventDefault();
     if (!event.repeat) event.currentTarget.form?.requestSubmit();
   }
 
+  function insertEmotion(token: string) {
+    const input = textarea.current;
+    if (!input || draft.sending) return;
+    const { selectionStart, selectionEnd } = input;
+    const text = draft.text.slice(0, selectionStart) + token + draft.text.slice(selectionEnd);
+    edit(previous => ({ ...previous, text, error: undefined }));
+    requestAnimationFrame(() => {
+      if (textarea.current !== input) return;
+      input.focus();
+      input.setSelectionRange(selectionStart + token.length, selectionStart + token.length);
+    });
+  }
+
+  function handleDragOver(event: DragEvent<HTMLFormElement>) {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = draft.sending ? "none" : "copy";
+    event.currentTarget.dataset.dragging = String(!draft.sending);
+  }
+
+  const shortcut = enterMode === "send" ? "Enter 发送，Shift+Enter 换行" : "Enter 换行，⌘/Ctrl+Enter 发送";
   return (
-    <form key={conversationKey} onSubmit={submit} className="shrink-0 space-y-1.5 border-t border-border bg-background px-4 py-3">
-      <div className="flex items-end gap-2">
-        <Textarea
-          aria-label="消息内容"
-          placeholder="输入消息"
-          title="Enter 发送，Shift+Enter 换行"
-          rows={1}
-          className="max-h-32 min-h-9 min-w-0 flex-1 resize-none bg-surface-raised"
-          value={draft.text}
-          readOnly={sending}
-          onChange={event => updateDraft({ status: "editing", text: event.target.value })}
-          onKeyDown={handleEnter}
-        />
-        <Button type="submit" size="lg" disabled={sending || !draft.text.trim()}>
-          {sending ? <Spinner /> : <Send />}
-          {sending ? "发送中" : "发送"}
-        </Button>
+    <form key={conversationKey} onSubmit={submit} aria-label="撰写消息"
+      className="shrink-0 border-t border-border bg-background px-3 py-2 sm:px-4"
+      onDragOver={handleDragOver}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
+          delete event.currentTarget.dataset.dragging;
+      }}
+      onDrop={event => {
+        delete event.currentTarget.dataset.dragging;
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        attach(event.dataTransfer.files);
+      }}
+    >
+      <div className="rounded-xl border border-input bg-background focus-within:border-ring/65 [[data-dragging=true]_&]:border-primary [[data-dragging=true]_&]:bg-accent">
+        {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending}
+          onRemove={id => edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id), error: undefined }))} />}
+        <div className="relative">
+          {/* The mirror soft-wraps at the same width, including a trailing blank line, in WKWebView. */}
+          <div aria-hidden="true" className={`${TEXT_LAYOUT} invisible max-h-[min(32vh,14rem)] overflow-hidden`}>{draft.text + "\u200b"}</div>
+          <textarea ref={textarea} aria-label="消息内容" placeholder="输入消息" title={shortcut} rows={1}
+            className={`${TEXT_LAYOUT} absolute inset-0 h-full resize-none overflow-y-auto rounded-t-xl bg-transparent outline-none placeholder:text-muted-foreground`}
+            value={draft.text} readOnly={draft.sending}
+            onChange={event => {
+              const text = event.target.value;
+              edit(previous => ({ ...previous, text, error: undefined }));
+            }}
+            onKeyDown={handleEnter}
+            onPaste={event => {
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              attach(event.clipboardData.files);
+            }}
+          />
+        </div>
+        <div className="flex items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">
+          <ComposerEmotions disabled={draft.sending} onSelect={insertEmotion} />
+          <Button type="button" variant="ghost" size="icon" aria-label="添加图片" title="添加图片"
+            disabled={draft.sending} onClick={() => images.current?.click()}><ImagePlus /></Button>
+          <Button type="button" variant="ghost" size="icon" aria-label="添加附件" title="添加附件"
+            disabled={draft.sending} onClick={() => files.current?.click()}><Paperclip /></Button>
+          <input ref={images} hidden type="file" multiple accept={IMAGE_ACCEPT} onChange={event => {
+            if (event.target.files) attach(event.target.files, "image");
+            event.target.value = "";
+          }} />
+          <input ref={files} hidden type="file" multiple onChange={event => {
+            if (event.target.files) attach(event.target.files, "file");
+            event.target.value = "";
+          }} />
+          <div className="ml-auto flex items-stretch">
+            <Button type="submit" title={shortcut} size="sm" className="rounded-r-none"
+              disabled={draft.sending || (!draft.text.trim() && !draft.attachments.length)}>
+              {draft.sending ? <Spinner /> : <Send />}
+              {draft.sending ? "发送中" : "发送"}
+            </Button>
+            <label title="发送快捷键" className="relative flex w-6 items-center justify-center rounded-r-md border-l border-white/30 bg-primary text-primary-foreground focus-within:ring-2 focus-within:ring-ring">
+              <ChevronDown aria-hidden="true" className="size-3.5" />
+              <select aria-label="发送快捷键" className="absolute inset-0 size-full cursor-pointer opacity-0"
+                value={enterMode} onChange={event => {
+                  const mode = event.target.value === "newline" ? "newline" : "send";
+                  setEnterMode(mode);
+                  try { localStorage.setItem(ENTER_MODE_KEY, mode); } catch { /* Keep the in-memory preference. */ }
+                }}>
+                <option value="send">Enter 发送，Shift+Enter 换行</option>
+                <option value="newline">Enter 换行，⌘/Ctrl+Enter 发送</option>
+              </select>
+            </label>
+          </div>
+        </div>
       </div>
-      {draft.status === "failed" && (
-        <p role="alert" className="text-sm text-destructive">发送未确认：{draft.error}</p>
-      )}
+      {draft.error && <p role="alert" className="mt-1.5 max-h-16 overflow-y-auto text-sm text-destructive">{draft.error}</p>}
     </form>
   );
 }

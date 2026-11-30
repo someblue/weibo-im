@@ -65,6 +65,7 @@ pub fn run() {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("微博私信 · 0.2.0")
                 .visible(false)
+                .disable_drag_drop_handler()
                 .inner_size(1080.0, 720.0)
                 .min_inner_size(840.0, 560.0)
                 .on_navigation(move |target| target.origin() == allowed_origin)

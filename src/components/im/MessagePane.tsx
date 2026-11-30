@@ -34,9 +34,11 @@ import {
   getMessageId,
   getMessageSenderId,
   getMessageSenderName,
+  resolveImageUrl,
   isMessageMention,
   MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
+import { isImageAttachment } from "@/domain/im/message-body";
 import {
   SEARCH_RESULT_LIMIT,
   searchLoadedMessages,
@@ -160,7 +162,16 @@ export const MessagePane = React.memo(function MessagePane({
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
-  const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
+  const [viewingImageId, setViewingImageId] = useState<string | null>(null);
+  const gallery = useMemo(() => {
+    if (!viewingImageId) return [];
+    return messages.flatMap(message => {
+      const id = getMessageId(message);
+      if (resolveMessageKind(message) !== "chat" && id !== viewingImageId) return [];
+      const url = isImageAttachment(message) && resolveImageUrl(message);
+      return url ? [{ id, url }] : [];
+    });
+  }, [messages, viewingImageId]);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
@@ -1345,7 +1356,7 @@ export const MessagePane = React.memo(function MessagePane({
                     presentation={presentation}
                     currentUser={currentUser}
                     highlightQuery={highlightQuery}
-                    onOpenImage={setViewingImageUrl}
+                    onOpenImage={setViewingImageId}
                   />
                 )}
               </React.Fragment>
@@ -1388,11 +1399,10 @@ export const MessagePane = React.memo(function MessagePane({
       )}
 
       <ImageViewerModal
-        isOpen={Boolean(viewingImageUrl)}
-        imageUrl={viewingImageUrl}
-        onClose={() => {
-          setViewingImageUrl(null);
-        }}
+        images={gallery}
+        selectedId={viewingImageId}
+        onSelect={setViewingImageId}
+        onClose={() => setViewingImageId(null)}
       />
     </main>
   );

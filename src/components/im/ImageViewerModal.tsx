@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Move, RotateCcw, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import React, { useCallback, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, RotateCcw, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -14,8 +15,9 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface ImageViewerModalProps {
-  isOpen: boolean;
-  imageUrl: string | null;
+  images: readonly { id: string; url: string }[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
   onClose: () => void;
 }
 
@@ -59,39 +61,46 @@ function ViewerAction({
   );
 }
 
-function ImageViewerContent({ imageUrl, onClose }: { imageUrl: string; onClose: () => void }) {
+function ImageViewerContent({ imageUrl, onClose, previous, next, index, total }: {
+  imageUrl: string; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
+}) {
+  const actions = useImageActions(imageUrl);
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [rotation, setRotation] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0 });
+  const pressedMask = useRef(false);
 
-  // Zoom, pan and reset shortcuts. Escape is deliberately absent: the dialog owns dismissal.
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "+" || event.key === "=") {
-        setScale((previous) => clampScale(previous * 1.25));
-      } else if (event.key === "-") {
-        setScale((previous) => clampScale(previous * 0.8));
-      } else if (event.key === "0") {
-        setScale(1);
-        setPosition({ x: 0, y: 0 });
-      } else if (event.key === "ArrowLeft") {
-        setPosition((previous) => ({ ...previous, x: previous.x + PAN_STEP }));
-      } else if (event.key === "ArrowRight") {
-        setPosition((previous) => ({ ...previous, x: previous.x - PAN_STEP }));
-      } else if (event.key === "ArrowUp") {
-        setPosition((previous) => ({ ...previous, y: previous.y + PAN_STEP }));
-      } else if (event.key === "ArrowDown") {
-        setPosition((previous) => ({ ...previous, y: previous.y - PAN_STEP }));
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, []);
+  function handleKeyDown(event: React.KeyboardEvent) {
+    // Portaled menu events still bubble through the dialog's React tree.
+    if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
+    const pan = event.shiftKey;
+    switch (event.key) {
+      case "ArrowLeft":
+        if (pan) setPosition(point => ({ ...point, x: point.x + PAN_STEP }));
+        else previous?.();
+        break;
+      case "ArrowRight":
+        if (pan) setPosition(point => ({ ...point, x: point.x - PAN_STEP }));
+        else next?.();
+        break;
+      case "ArrowUp":
+        if (pan) { setPosition(point => ({ ...point, y: point.y + PAN_STEP })); break; }
+        setScale(value => clampScale(value * 1.25));
+        break;
+      case "ArrowDown":
+        if (pan) { setPosition(point => ({ ...point, y: point.y - PAN_STEP })); break; }
+        setScale(value => clampScale(value / 1.25));
+        break;
+      case "+": case "=": setScale(value => clampScale(value * 1.25)); break;
+      case "-": setScale(value => clampScale(value / 1.25)); break;
+      case "0": handleReset(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
 
   // Trackpad pinch arrives as a wheel event with `ctrlKey`; it needs a gentler step than a mouse.
   const handleWheel = useCallback((event: React.WheelEvent) => {
@@ -149,6 +158,7 @@ function ImageViewerContent({ imageUrl, onClose }: { imageUrl: string; onClose: 
   return (
     <DialogContent
       showCloseButton={false}
+      onKeyDownCapture={handleKeyDown}
       onWheel={handleWheel}
       // A lightbox is the whole viewport, so the popup's centred card geometry is replaced
       // wholesale. The scrim lives on the popup itself because it covers the backdrop entirely.
@@ -156,7 +166,7 @@ function ImageViewerContent({ imageUrl, onClose }: { imageUrl: string; onClose: 
     >
       <DialogTitle className="sr-only">图片预览</DialogTitle>
       <DialogDescription className="sr-only">
-        滚轮或 +/- 缩放，拖拽或方向键平移，双击切换缩放，0 键复位，ESC 关闭。
+        左右方向键切换图片，滚轮或 +/- 缩放，拖拽平移，双击切换缩放，Esc 关闭。
       </DialogDescription>
 
       <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
@@ -173,32 +183,42 @@ function ImageViewerContent({ imageUrl, onClose }: { imageUrl: string; onClose: 
         </ViewerAction>
       </div>
 
-      <div
-        className="flex size-full cursor-grab items-center justify-center overflow-hidden active:cursor-grabbing"
-        onMouseDown={handleMouseDown}
+      <div className="absolute inset-0 flex items-center justify-center overflow-hidden"
+        onPointerDownCapture={event => { pressedMask.current = event.target === event.currentTarget; }}
+        onClick={event => { if (pressedMask.current && event.target === event.currentTarget) onClose(); }}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        onDoubleClick={handleDoubleClick}
       >
         <div
           style={{
             transform: `translate3d(${String(position.x)}px, ${String(position.y)}px, 0px) scale(${String(scale)}) rotate(${String(rotation)}deg)`,
             transition: isDragging ? "none" : "transform 150ms cubic-bezier(0.2, 0, 0, 1)",
           }}
-          className="flex max-h-full max-w-full items-center justify-center will-change-transform"
+          className="pointer-events-none flex max-h-full max-w-full items-center justify-center will-change-transform"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <ImageActionMenu actions={actions} trigger={
+            // eslint-disable-next-line @next/next/no-img-element -- authenticated message image
+            <img
             src={proxiedUrl}
             alt="图片预览"
             draggable={false}
-            className="pointer-events-none max-h-[85vh] max-w-[85vw] rounded-lg object-contain shadow-2xl"
-          />
+            onMouseDown={handleMouseDown}
+            onDoubleClick={handleDoubleClick}
+            className="pointer-events-auto max-h-[85vh] max-w-[85vw] cursor-grab rounded-lg object-contain shadow-2xl active:cursor-grabbing"
+            />
+          } />
         </div>
       </div>
 
-      <div className="absolute bottom-6 z-50 flex items-center gap-1.5 rounded-full border border-border/20 bg-foreground/90 px-4 py-2 text-background shadow-2xl backdrop-blur-md">
+      {previous && <div className="absolute top-1/2 left-4 -translate-y-1/2 rounded-full bg-foreground/80">
+        <ViewerAction label="上一张" onClick={previous}><ChevronLeft /></ViewerAction>
+      </div>}
+      {next && <div className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full bg-foreground/80">
+        <ViewerAction label="下一张" onClick={next}><ChevronRight /></ViewerAction>
+      </div>}
+      <div className="absolute bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border/20 bg-foreground/90 px-4 py-2 text-background shadow-2xl backdrop-blur-md">
+        {total > 1 && <span aria-live="polite" className="whitespace-nowrap font-mono text-xs">{index + 1} / {total}</span>}
         <span className="min-w-12 px-2 py-0.5 text-center font-mono text-sm font-semibold text-background/80">
           {Math.round(scale * 100)}%
         </span>
@@ -235,19 +255,16 @@ function ImageViewerContent({ imageUrl, onClose }: { imageUrl: string; onClose: 
 
         <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
 
-        <span className="flex items-center gap-1 px-1 text-xs text-background/70">
-          <Move className="size-3" />
-          <span>滚轮缩放 · 拖拽平移</span>
-        </span>
+        <ViewerAction label="保存图片" onClick={actions.save}><Download className="size-4" /></ViewerAction>
       </div>
+      {actions.feedback && <p role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg bg-foreground/90 px-3 py-1.5 text-sm text-background">{actions.feedback}</p>}
     </DialogContent>
   );
 }
 
-export function ImageViewerModal({ isOpen, imageUrl, onClose }: ImageViewerModalProps) {
-  if (!isOpen || !imageUrl) {
-    return null;
-  }
+export function ImageViewerModal({ images, selectedId, onSelect, onClose }: ImageViewerModalProps) {
+  const index = images.findIndex(image => image.id === selectedId);
+  if (index < 0) return null;
 
   return (
     <Dialog
@@ -259,7 +276,10 @@ export function ImageViewerModal({ isOpen, imageUrl, onClose }: ImageViewerModal
       }}
     >
       {/* Remounted per image so zoom, pan and rotation never carry over from the previous one. */}
-      <ImageViewerContent key={imageUrl} imageUrl={imageUrl} onClose={onClose} />
+      <ImageViewerContent key={selectedId} imageUrl={images[index].url} onClose={onClose}
+        index={index} total={images.length}
+        previous={index > 0 ? () => onSelect(images[index - 1].id) : undefined}
+        next={index + 1 < images.length ? () => onSelect(images[index + 1].id) : undefined} />
     </Dialog>
   );
 }

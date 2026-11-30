@@ -7,6 +7,7 @@ import { DEFAULT_POST_COVER, type MessageSegment, type TextSegment } from "@/dom
 import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
+import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 
 /**
  * The body of a message, drawn segment by segment (ADR-0004 §II).
@@ -411,6 +412,27 @@ function FileSegment({
   );
 }
 
+function MessageImage({ url, messageId, onOpen }: {
+  url: string; messageId: string; onOpen: (id: string) => void;
+}) {
+  const actions = useImageActions(url);
+  return (
+    <>
+      <ImageActionMenu actions={actions} trigger={
+        <Button type="button" variant="ghost" data-slot="message-image" onClick={() => onOpen(messageId)}
+          title="点击放大预览" className="mt-1.5 h-auto w-48 max-w-full flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary">
+          <span className="relative block aspect-4/3 w-full overflow-hidden bg-muted">
+            {/* eslint-disable-next-line @next/next/no-img-element -- authenticated message image */}
+            <img src={toProxiedUrl(url)} alt="消息图片" loading="lazy" decoding="async" fetchPriority="low"
+              className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101" />
+          </span>
+        </Button>
+      } />
+      {actions.feedback && <span role="status" className="block text-xs text-muted-foreground">{actions.feedback}</span>}
+    </>
+  );
+}
+
 interface MessageSegmentsProps {
   messageId: string;
   segments: MessageSegment[];
@@ -420,7 +442,7 @@ interface MessageSegmentsProps {
    * only a slice of it.
    */
   highlightQuery?: string;
-  onOpenImage: (url: string) => void;
+  onOpenImage: (messageId: string) => void;
   /**
    * Rendered as the last thing inside the last text segment — the bubble's timestamp.
    *
@@ -465,46 +487,7 @@ export function MessageSegments({
         }
 
         if (segment.kind === "image") {
-          return (
-            <Button
-              key={segmentIndex}
-              type="button"
-              variant="ghost"
-              data-slot="message-image"
-              onClick={() => {
-                onOpenImage(segment.url);
-              }}
-              title="点击放大预览"
-              /*
-               * A fixed edge, not `w-full max-w-48`.
-               *
-               * The bubble is shrink-to-fit, so a percentage width on its only child has nothing
-               * to resolve against and the card collapsed to whatever the image contributed —
-               * roughly 33px while the lazy image was still undecoded, snapping to full size only
-               * once something (opening the viewer) forced the decode. A fixed width is the same
-               * box in both states. `max-w-full` keeps it from overflowing a narrow pane.
-               *
-               * Half the previous edge, and no caption strip: the strip repeated on every
-               * attachment what the cursor and the viewer already say, and cost a row of chrome
-               * per image in a stream that is being compacted.
-               */
-              className="mt-1.5 h-auto w-48 max-w-full flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary"
-            >
-              <span
-                className="relative block aspect-4/3 w-full overflow-hidden bg-muted"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element -- proxied remote image of unknown intrinsic size. */}
-                <img
-                  src={toProxiedUrl(segment.url)}
-                  alt="消息图片"
-                  loading="lazy"
-                  decoding="async"
-                  fetchPriority="low"
-                  className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101"
-                />
-              </span>
-            </Button>
-          );
+          return <MessageImage key={segmentIndex} url={segment.url} messageId={messageId} onOpen={onOpenImage} />;
         }
 
         if (segment.kind === "file") {

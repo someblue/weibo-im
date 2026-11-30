@@ -1,5 +1,6 @@
 import { validateImageUrl, ValidatedImageTarget } from "./validator";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
+import { MAX_IMAGE_BYTES } from "@/domain/im/upload";
 import {
   SessionMissingError,
   UpstreamNetworkError,
@@ -28,7 +29,7 @@ let downloadWaiters: Array<() => void> = [];
 const AVATAR_CACHE_TTL_MS = 60 * 60 * 1000;
 const MAX_AVATAR_CACHE_ITEMS = 200;
 export const DEFAULT_MAX_AVATAR_CACHE_BYTES = 64 * 1024 * 1024;
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export { MAX_IMAGE_BYTES };
 export const DEFAULT_MAX_CONCURRENT_IMAGE_DOWNLOADS = 8;
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);

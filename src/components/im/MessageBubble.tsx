@@ -111,7 +111,7 @@ interface MessageBubbleProps {
   presentation: MessagePresentation;
   currentUser?: CurrentUserSummary | null;
   highlightQuery?: string;
-  onOpenImage: (url: string) => void;
+  onOpenImage: (messageId: string) => void;
 }
 
 export const MessageBubble = React.memo(function MessageBubble({

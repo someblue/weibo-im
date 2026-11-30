@@ -7,6 +7,7 @@ import {
   type DownloadIdentity,
 } from "@/server/file-download/download-records";
 import { inspectFile } from "@/server/file-download/service";
+import { saveOriginalImage } from "@/server/file-download/save-image";
 import { getServerSession } from "@/server/weibo/session";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -93,14 +94,15 @@ export async function POST(request: NextRequest) {
   if (typeof targetUrl !== "string" || targetUrl.length === 0) {
     return toErrorResponse(new InvalidParamsError("Missing url field"));
   }
-  if (typeof messageId !== "string" || messageId.length === 0) {
-    return toErrorResponse(new InvalidParamsError("Missing messageId field"));
-  }
-  if (action !== "download" && action !== "reveal") {
-    return toErrorResponse(new InvalidParamsError("Unknown file action"));
-  }
-
   try {
+    if (action === "saveImage") {
+      const filename = await saveOriginalImage(targetUrl, getServerSession()?.cookie);
+      return jsonResponse({ ok: true, file: { filename } });
+    }
+    if (typeof messageId !== "string" || messageId.length === 0) {
+      throw new InvalidParamsError("Missing messageId field");
+    }
+    if (action !== "download" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
     const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl };
     const file = action === "reveal"
       ? await revealRecordedAttachment(identity)

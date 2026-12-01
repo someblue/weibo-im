@@ -9,6 +9,12 @@ interface StdioAgent {
   executable: string;
   args: readonly string[];
   macHomeBin?: string;
+  macApp?: {
+    name: string;
+    launcher: string;
+    host: string;
+    archive: string;
+  };
 }
 
 // Cursor's official installer exposes both agent and cursor-agent. Only the distinct
@@ -23,22 +29,59 @@ const STDIO_AGENTS: readonly StdioAgent[] = [
   { slug: "qwen-code", name: "Qwen Code", executable: "qwen", args: ["--acp"] },
   { slug: "kimi", name: "Kimi Code", executable: "kimi", args: ["acp"], macHomeBin: ".local/bin" },
   { slug: "mistral-vibe", name: "Mistral Vibe", executable: "vibe-acp", args: [] },
+  { slug: "trae", name: "TRAE CLI", executable: "traecli", args: ["acp", "serve"], macHomeBin: ".local/bin" },
+  { slug: "codebuddy-code", name: "CodeBuddy Code", executable: "codebuddy", args: ["--acp"] },
+  { slug: "qoder-cn", name: "Qoder CN CLI", executable: "qodercn", args: ["--acp"] },
+  { slug: "qoder", name: "Qoder CLI", executable: "qoder", args: ["--acp"] },
+  {
+    slug: "deepseek-harness",
+    name: "DeepSeek Harness",
+    executable: "dsh",
+    args: ["--profile", "acp"],
+    macApp: {
+      name: "DeepSeek Harness.app",
+      // The vendor's terminal shim dispatches the CLI using the app's own installed runtime.
+      launcher: "Contents/Resources/runtime/cli/bin/dsh",
+      host: "Contents/MacOS/DeepSeek Harness",
+      archive: "Contents/Resources/app.asar",
+    },
+  },
 ];
 
 interface DiscoveryEnvironment {
   searchPath?: string;
   homeDirectory?: string;
   platform?: NodeJS.Platform;
+  applicationDirectories?: readonly string[];
+  macSystemDirectories?: readonly string[];
 }
 
-function isExecutableFile(filename: string): boolean {
+function isAccessibleFile(filename: string, mode: number): boolean {
   try {
     if (!fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) return false;
-    fs.accessSync(filename, fs.constants.X_OK);
+    fs.accessSync(filename, mode);
     return true;
   } catch {
     return false;
   }
+}
+
+function findMacAppLauncher(
+  app: NonNullable<StdioAgent["macApp"]>,
+  applicationDirectories: readonly string[],
+): string | undefined {
+  for (const directory of applicationDirectories.filter(path.isAbsolute)) {
+    const bundle = path.join(directory, app.name);
+    const launcher = path.join(bundle, app.launcher);
+    if (
+      isAccessibleFile(launcher, fs.constants.X_OK) &&
+      isAccessibleFile(path.join(bundle, app.host), fs.constants.X_OK) &&
+      isAccessibleFile(path.join(bundle, app.archive), fs.constants.R_OK)
+    ) {
+      return launcher;
+    }
+  }
+  return undefined;
 }
 
 /** Resolves known local ACP commands without starting them or using an installer. */
@@ -46,8 +89,11 @@ export function discoverLocalAgents({
   searchPath = process.env.PATH ?? "",
   homeDirectory = os.homedir(),
   platform = process.platform,
+  applicationDirectories = ["/Applications", path.join(homeDirectory, "Applications")],
+  macSystemDirectories = ["/opt/homebrew/bin", "/usr/local/bin"],
 }: DiscoveryEnvironment = {}): LocalAgentProfile[] {
   const pathDirectories = searchPath.split(path.delimiter).filter(path.isAbsolute);
+  const macDirectories = macSystemDirectories.filter(path.isAbsolute);
   const agents: LocalAgentProfile[] = [];
 
   for (const entry of STDIO_AGENTS) {
@@ -56,22 +102,27 @@ export function discoverLocalAgents({
       if (entry.macHomeBin && path.isAbsolute(homeDirectory)) {
         directories.add(path.join(homeDirectory, entry.macHomeBin));
       }
-      directories.add("/opt/homebrew/bin");
-      directories.add("/usr/local/bin");
+      for (const directory of macDirectories) directories.add(directory);
     }
+    let command: string | undefined;
     for (const directory of directories) {
-      const command = path.join(directory, entry.executable);
-      if (!isExecutableFile(command)) continue;
-      agents.push({
-        id: `custom-detected-${entry.slug}`,
-        name: entry.name,
-        command,
-        args: [...entry.args],
-        env: {},
-        version: "local",
-      });
+      const candidate = path.join(directory, entry.executable);
+      if (!isAccessibleFile(candidate, fs.constants.X_OK)) continue;
+      command = candidate;
       break;
     }
+    if (!command && platform === "darwin" && entry.macApp) {
+      command = findMacAppLauncher(entry.macApp, applicationDirectories);
+    }
+    if (!command) continue;
+    agents.push({
+      id: `custom-detected-${entry.slug}`,
+      name: entry.name,
+      command,
+      args: [...entry.args],
+      env: {},
+      version: "local",
+    });
   }
 
   return agents;

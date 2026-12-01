@@ -12,7 +12,7 @@ macOS arm64 微博群聊和私信客户端，使用 Next.js、React 和 TypeScri
 
 打开右侧的「问 Agent」，可以围绕当前私信直接提问。输入区的「用自己的 Agent」会按本次任务生成可复制的中文指令。侧栏显示提问的会话范围。切换左侧私信后，可以继续使用草稿原来的范围，或明确切到当前会话。应用内回答带消息引用时，点击引用可回到聊天中的原消息。
 
-- **应用内对话**通过 ACP 连接 Agent。侧栏提供 Claude Code 和 Codex 预设，并发现已安装的 Cursor、OpenCode、Gemini CLI 等常见 Agent。首次发送时检查发现的 Agent 能否建立 ACP 会话。也可以在设置中浏览 ACP Registry 或填写自定义 ACP 启动命令。模型和推理强度以该 Agent 为所选模型提供的选项为准。Codex 默认优先使用本机新版，也可以在设置里指定路径。
+- **应用内对话**通过 ACP 连接 Agent。侧栏提供 Claude Code 和 Codex 预设，并发现已安装的 Cursor、OpenCode、Gemini CLI、Kimi Code、Qwen Code、TraeCode CLI、DeepSeek Harness、CodeBuddy Code 和 Qoder CLI 等 Agent。macOS 上也能发现标准应用目录中 DeepSeek Harness 桌面版自带的 CLI。首次发送时检查发现的 Agent 能否建立 ACP 会话。也可以在设置中浏览 ACP Registry 或填写自定义 ACP 启动命令。模型和推理强度以该 Agent 为所选模型提供的选项为准。Codex 默认优先使用本机新版，也可以在设置里指定路径。
 - **用自己的 Agent**提供一段中文指令，包含会话标识及随包只读 CLI 的用法。将它粘贴到能在同一台 Mac 运行命令的 Agent，并保持 Weibo IM 打开。
 
 ACP Registry 提供可发现的条目；在桌面设置确认后，已启用的条目以带版本的本机配置保存。目录可以独立更新，已有会话仍引用原来的 Agent ID。

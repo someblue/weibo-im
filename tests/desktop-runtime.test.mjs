@@ -174,18 +174,23 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
 
 test("payload ships both ACP adapters as a plain node_modules tree the bundled Node resolves (ADR-0003 D7, D10)", () => {
   const root = path.join(directory, "adapters");
-  for (const name of adapterPackages) {
-    const installed = JSON.parse(readFileSync(path.join(root, "node_modules", name, "package.json"), "utf8")).version;
-    assert.equal(manifest.adapters[name], installed, `${name} version recorded in the manifest`);
-    assert.ok(manifest.files[`adapters/node_modules/${name}/dist/index.js`], `${name} entry is listed in the manifest`);
-  }
+  const entries = adapterPackages.map((name) => {
+    const packageRoot = path.join(root, "node_modules", name);
+    const installed = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+    const command = name.split("/").at(-1);
+    const entry = installed.bin?.[command];
+    assert.equal(manifest.adapters[name], installed.version, `${name} version recorded in the manifest`);
+    assert.equal(entry, "dist/index.js", `${name} bin matches the ACP service's entry point`);
+    assert.ok(manifest.files[`adapters/node_modules/${name}/${entry}`], `${name} entry is listed in the manifest`);
+    return path.join(packageRoot, entry);
+  });
   for (const name of [`@openai/codex-${process.platform}-${process.arch}`, `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`]) {
     assert.ok(existsSync(path.join(root, "node_modules", name, "package.json")), `${name} platform package shipped`);
   }
-  // Resolution runs from outside the payload with only the adapter root as a hint, the way the ACP service will look them up.
+  // The ACP service loads the executable via its absolute path. Package exports can keep
+  // the bin private, so resolving a package subpath would test a different API.
   const probe = runBundledNode(
-    ["-p", `JSON.stringify(${JSON.stringify(adapterPackages)}.map(name => require.resolve(name + "/dist/index.js", { paths: [process.env.WEIBO_IM_ADAPTER_ROOT] })))`],
-    { WEIBO_IM_ADAPTER_ROOT: root },
+    ["-p", `JSON.stringify(${JSON.stringify(entries)}.map(entry => require.resolve(entry)))`],
   );
   assert.equal(probe.status, 0, probe.stderr);
   const realRoot = realpathSync(root);

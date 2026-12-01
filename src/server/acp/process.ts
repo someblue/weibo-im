@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
+import { AGENT_METHODS, CLIENT_METHODS, client, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
 import type * as acp from "@agentclientprotocol/sdk";
 import { InvalidParamsError, sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AcpConfigOption, AgentSessionEvent } from "@/types/agent";
@@ -81,7 +81,7 @@ export interface ManagedProcess {
   sessionId: string;
   adapter: ResolvedAdapter;
   child: ChildProcess;
-  connection: ClientSideConnection;
+  connection: acp.ClientConnection;
   state: ProcessState;
   /** Settles once initialization and session setup have completed. */
   ready: Promise<void>;
@@ -184,12 +184,18 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
   );
 
   const eventLog = new BoundedEventLog(maxLoggedEvents(), maxLoggedBytes());
+  // The stdio callbacks start after this synchronous setup. ACP SDK 2 uses its stable
+  // v1 app builder for both legacy agents and the current bundled adapters.
+  const connection = client()
+    .onRequest(CLIENT_METHODS.session_request_permission, ({ params }) => handlePermissionRequest(managed, params))
+    .onNotification(CLIENT_METHODS.session_update, ({ params }) => recordSessionUpdate(managed, params))
+    .connect(stream);
   const managed: ManagedProcess = {
     key: options.key,
     sessionId: options.sessionId,
     adapter: options.adapter,
     child,
-    connection: null as unknown as ClientSideConnection,
+    connection,
     state: "starting",
     ready: Promise.resolve(),
     initializeResponse: null,
@@ -213,8 +219,6 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     retireReason: null,
     hooks: options.hooks ?? {},
   };
-  managed.connection = new ClientSideConnection(() => createClient(managed), stream);
-
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => appendStderr(managed, chunk));
   child.on("error", (error) => handleExit(managed, null, null, error));
@@ -299,15 +303,6 @@ function closeListeners(managed: ManagedProcess): void {
 }
 
 // --- Client side of the protocol -----------------------------------------------------------
-
-function createClient(managed: ManagedProcess): acp.Client {
-  return {
-    requestPermission: (params) => handlePermissionRequest(managed, params),
-    sessionUpdate: (params) => {
-      recordSessionUpdate(managed, params);
-    },
-  };
-}
 
 /**
  * Full access means every permission request is granted without a dialog: `allow_always`
@@ -559,7 +554,7 @@ export function toAcpError(managed: ManagedProcess, error: unknown, label: strin
 export async function initializeAgent(managed: ManagedProcess): Promise<acp.InitializeResponse> {
   const response = await withTimeout(
     managed,
-    managed.connection.initialize({
+    managed.connection.agent.request(AGENT_METHODS.initialize, {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
@@ -585,7 +580,7 @@ export async function createAgentSession(
 ): Promise<acp.NewSessionResponse> {
   const response = await withTimeout(
     managed,
-    managed.connection.newSession({ cwd, mcpServers: [] }),
+    managed.connection.agent.request(AGENT_METHODS.session_new, { cwd, mcpServers: [] }),
     NEW_SESSION_TIMEOUT_MS,
     "session.new"
   );
@@ -606,7 +601,7 @@ export async function loadAgentSession(
   managed.acpSessionId = acpSessionId;
   const response = await withTimeout(
     managed,
-    managed.connection.loadSession({ sessionId: acpSessionId, cwd, mcpServers: [] }),
+    managed.connection.agent.request(AGENT_METHODS.session_load, { sessionId: acpSessionId, cwd, mcpServers: [] }),
     LOAD_SESSION_TIMEOUT_MS,
     "session.load"
   );
@@ -634,7 +629,7 @@ export async function setConfigOption(
       : { sessionId, configId, value };
   const response = await withTimeout(
     managed,
-    managed.connection.setSessionConfigOption(request),
+    managed.connection.agent.request(AGENT_METHODS.session_set_config_option, request),
     CONFIG_TIMEOUT_MS,
     "session.set_config_option"
   );
@@ -646,7 +641,7 @@ export async function setMode(managed: ManagedProcess, modeId: string): Promise<
   const sessionId = requireAcpSessionId(managed);
   await withTimeout(
     managed,
-    managed.connection.setSessionMode({ sessionId, modeId }),
+    managed.connection.agent.request(AGENT_METHODS.session_set_mode, { sessionId, modeId }),
     CONFIG_TIMEOUT_MS,
     "session.set_mode"
   );
@@ -657,10 +652,16 @@ export async function setMode(managed: ManagedProcess, modeId: string): Promise<
 }
 
 /** Sends the prompt; the returned promise settles when the agent ends the turn. */
-export async function sendPrompt(managed: ManagedProcess, text: string): Promise<acp.PromptResponse> {
+export async function sendPrompt(
+  managed: ManagedProcess,
+  text: string
+): Promise<acp.PromptResponse & { usage?: unknown }> {
   const sessionId = requireAcpSessionId(managed);
   try {
-    const response = await managed.connection.prompt({ sessionId, prompt: [{ type: "text", text }] });
+    const response = await managed.connection.agent.request(AGENT_METHODS.session_prompt, {
+      sessionId,
+      prompt: [{ type: "text", text }],
+    });
     if (!isCodexAdapter(managed) || response.stopReason === "cancelled") return response;
     const failure = readCodexDiagnostic(response._meta) ?? managed.turn?.legacyCodexFailure;
     if (failure?.severity === "error") {
@@ -690,7 +691,7 @@ export async function cancelTurn(managed: ManagedProcess): Promise<void> {
   resolvePendingPermissions(managed);
   const sessionId = requireAcpSessionId(managed);
   try {
-    await managed.connection.cancel({ sessionId });
+    await managed.connection.agent.notify(AGENT_METHODS.session_cancel, { sessionId });
   } catch (error: unknown) {
     throw toAcpError(managed, error, "session.cancel");
   }
@@ -722,7 +723,7 @@ export async function closeAgentSession(managed: ManagedProcess): Promise<void> 
   try {
     await withTimeout(
       managed,
-      managed.connection.closeSession({ sessionId }),
+      managed.connection.agent.request(AGENT_METHODS.session_close, { sessionId }),
       CLOSE_TIMEOUT_MS,
       "session.close"
     );
@@ -749,7 +750,7 @@ export async function discardAgentSession(managed: ManagedProcess): Promise<void
   try {
     await withTimeout(
       managed,
-      managed.connection.deleteSession({ sessionId }),
+      managed.connection.agent.request(AGENT_METHODS.session_delete, { sessionId }),
       CLOSE_TIMEOUT_MS,
       "session.delete"
     );

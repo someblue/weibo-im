@@ -52,11 +52,59 @@ describe("local ACP Agent discovery", () => {
   it("checks documented macOS install locations when PATH omits them", () => {
     const homeDirectory = path.join(root, "home");
     const command = executable(path.join(homeDirectory, ".opencode", "bin"), "opencode");
-    const agents = discoverLocalAgents({ searchPath: "", homeDirectory, platform: "darwin" });
+    const agents = discoverLocalAgents({
+      searchPath: "",
+      homeDirectory,
+      platform: "darwin",
+      applicationDirectories: [],
+      macSystemDirectories: [],
+    });
 
     expect(agents.find(({ id }) => id === "custom-detected-opencode")).toMatchObject({
       command,
       args: ["acp"],
     });
+  });
+
+  it("uses the documented stdio launch arguments for China Agent CLIs", () => {
+    const trae = executable(root, "traecli");
+    const codebuddy = executable(root, "codebuddy");
+    const qodercn = executable(root, "qodercn");
+    const qoder = executable(root, "qoder");
+    const deepseek = executable(root, "dsh");
+    executable(root, "workbuddy");
+    executable(root, "zcode");
+
+    expect(discoverLocalAgents({ searchPath: root, platform: "linux" })).toMatchObject([
+      { id: "custom-detected-trae", command: trae, args: ["acp", "serve"] },
+      { id: "custom-detected-codebuddy-code", command: codebuddy, args: ["--acp"] },
+      { id: "custom-detected-qoder-cn", command: qodercn, args: ["--acp"] },
+      { id: "custom-detected-qoder", command: qoder, args: ["--acp"] },
+      { id: "custom-detected-deepseek-harness", command: deepseek, args: ["--profile", "acp"] },
+    ]);
+  });
+
+  it("finds the complete DeepSeek desktop CLI bundle, behind an explicit PATH install", () => {
+    const applicationDirectory = path.join(root, "Applications");
+    const bundle = path.join(applicationDirectory, "DeepSeek Harness.app", "Contents");
+    const resources = path.join(bundle, "Resources");
+    const launcher = executable(path.join(resources, "runtime", "cli", "bin"), "dsh");
+    executable(path.join(bundle, "MacOS"), "DeepSeek Harness");
+    const discovery = {
+      searchPath: "",
+      homeDirectory: root,
+      platform: "darwin",
+      applicationDirectories: [applicationDirectory],
+      macSystemDirectories: [],
+    } satisfies Parameters<typeof discoverLocalAgents>[0];
+    const discoveredDeepSeek = (searchPath: string) =>
+      discoverLocalAgents({ ...discovery, searchPath })
+        .find(({ id }) => id === "custom-detected-deepseek-harness");
+
+    const pathCommand = executable(root, "dsh");
+    expect(discoveredDeepSeek(root)?.command).toBe(pathCommand);
+    expect(discoveredDeepSeek("")).toBeUndefined();
+    fs.writeFileSync(path.join(resources, "app.asar"), "packaged runtime");
+    expect(discoveredDeepSeek("")?.command).toBe(launcher);
   });
 });

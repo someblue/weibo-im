@@ -401,7 +401,8 @@ export const MessagePane = React.memo(function MessagePane({
     recordHistoryScrollDiagnostic("diagnostic-enabled", { trigger });
   }, [recordHistoryScrollDiagnostic]);
 
-  useEffect(() => {
+  // Capture initial positioning, which also runs before the first paint.
+  useLayoutEffect(() => {
     if (window.sessionStorage.getItem(HISTORY_SCROLL_DIAGNOSTIC_FLAG) === "1" &&
         !historyDiagnosticEnabledRef.current) {
       startHistoryScrollDiagnostic("session-flag");

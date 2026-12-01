@@ -23,7 +23,7 @@ import {
   type TranscriptEntry,
   type TranscriptTurn,
 } from "@/client/agent/transcript";
-import { AgentMarkdown } from "@/components/agent/AgentMarkdown";
+import { AgentMarkdown, type OpenAgentMessage } from "@/components/agent/AgentMarkdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
@@ -57,6 +57,7 @@ interface AgentTranscriptProps {
   replaying: boolean;
   replayProgress: number;
   emptyHint: string;
+  onOpenMessage?: OpenAgentMessage;
 }
 
 const TOOL_STATUS_LABEL: Record<string, string> = {
@@ -219,6 +220,7 @@ function OutcomeRow({ entry }: { entry: TranscriptEntry }) {
         <Bubble variant="destructive" className="max-w-full">
           <BubbleContent
             data-testid="agent-entry-error"
+            role="alert"
             className="flex w-full flex-row items-start gap-1.5 border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive select-text"
           >
             <AlertTriangle className="mt-0.5 h-3 w-3 flex-shrink-0" />
@@ -232,6 +234,7 @@ function OutcomeRow({ entry }: { entry: TranscriptEntry }) {
     <AgentRow>
       <p
         data-testid="agent-entry-notice"
+        role="status"
         className="flex items-center gap-1.5 px-0.5 text-2xs text-muted-foreground"
       >
         <Info className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
@@ -327,7 +330,7 @@ function PromptRow({ entry }: { entry: TranscriptEntry }) {
   );
 }
 
-function AnswerRow({ entry }: { entry: TranscriptEntry }) {
+function AnswerRow({ entry, onOpenMessage }: { entry: TranscriptEntry; onOpenMessage?: OpenAgentMessage }) {
   return (
     <Message align="start" className="group/row gap-1.5">
       <MessageAvatar className="size-5 min-w-5 self-start bg-accent text-primary">
@@ -343,7 +346,7 @@ function AnswerRow({ entry }: { entry: TranscriptEntry }) {
             // is what lets the code block scroll horizontally instead of widening the panel.
             className="w-full rounded-bl-sm border-border px-2.5 py-1.5 text-sm leading-relaxed break-words text-foreground select-text"
           >
-            <AgentMarkdown content={entry.text} />
+            <AgentMarkdown content={entry.text} onOpenMessage={onOpenMessage} />
           </BubbleContent>
           <CopyButton text={entry.text} label="复制回复" />
         </Bubble>
@@ -356,13 +359,13 @@ function AnswerRow({ entry }: { entry: TranscriptEntry }) {
 // reparsing all of their Markdown when only the actively streaming answer changed.
 const MemoAnswerRow = React.memo(AnswerRow);
 
-function TurnBlock({ turn, running }: { turn: TranscriptTurn; running: boolean }) {
+function TurnBlock({ turn, running, onOpenMessage }: { turn: TranscriptTurn; running: boolean; onOpenMessage?: OpenAgentMessage }) {
   return (
     <div className="flex flex-col gap-2">
       {turn.prompt && <PromptRow entry={turn.prompt} />}
       {turn.process.length > 0 && <ProcessBlock turn={turn} running={running} />}
       {turn.messages.map((entry) => (
-        <MemoAnswerRow key={entry.id} entry={entry} />
+        <MemoAnswerRow key={entry.id} entry={entry} onOpenMessage={onOpenMessage} />
       ))}
       {turn.outcomes.map((entry) => (
         <OutcomeRow key={entry.id} entry={entry} />
@@ -377,6 +380,7 @@ export function AgentTranscript({
   replaying,
   replayProgress,
   emptyHint,
+  onOpenMessage,
 }: AgentTranscriptProps) {
   // Config, connection and composer patches re-render the panel without changing its entries.
   // Keep the grouped turn graph stable across those renders; live entry changes still regroup.
@@ -419,7 +423,7 @@ export function AgentTranscript({
                   messageId={turn.id}
                   className="[contain-intrinsic-size:auto_2rem]"
                 >
-                  <TurnBlock turn={turn} running={turn.id === runningTurnId} />
+                  <TurnBlock turn={turn} running={turn.id === runningTurnId} onOpenMessage={onOpenMessage} />
                 </MessageScrollerItem>
               ))
             )}

@@ -12,6 +12,8 @@
  *   FAKE_ACP_EXIT_ON_START=1      exit before answering anything (spawn failure path)
  *   FAKE_ACP_NO_LOAD=1            advertise `loadSession: false` and reject `session/load`
  *   FAKE_ACP_NO_DELETE=1          drop the `session/delete` capability, leaving only `session/close`
+ *   FAKE_ACP_CONFIG_EPHEMERAL=1   persist config only after a prompt, not immediately after changes
+ *   FAKE_ACP_MODEL_ECHO=1          mimic a Codex default model missing from the runtime catalog
  *
  * Prompt markers:
  *   [title:Text]        emit `session_info_update` with that title
@@ -44,6 +46,8 @@ const MODE_IDS = (process.env.FAKE_ACP_MODES ?? "default,bypassPermissions,agent
 const AUTH_REQUIRED = process.env.FAKE_ACP_AUTH_REQUIRED === "1";
 const SUPPORTS_LOAD = process.env.FAKE_ACP_NO_LOAD !== "1";
 const SUPPORTS_DELETE = process.env.FAKE_ACP_NO_DELETE !== "1";
+const CONFIG_EPHEMERAL = process.env.FAKE_ACP_CONFIG_EPHEMERAL === "1";
+const MODEL_ECHO = process.env.FAKE_ACP_MODEL_ECHO === "1";
 const MODEL_CHOICES = ["fast-1", "fast-2", "smart-1"];
 
 if (process.env.FAKE_ACP_EXIT_ON_START === "1") {
@@ -128,7 +132,7 @@ function trackSession(id, cwd, config, history, title = null) {
 }
 
 function defaultConfig() {
-  return { mode: MODE_IDS[0] ?? "default", model: "fast-1", effort: "medium", verbose: false };
+  return { mode: MODE_IDS[0] ?? "default", model: MODEL_ECHO ? "missing-model" : "fast-1", effort: "medium", verbose: false };
 }
 
 // --- session shape ---------------------------------------------------------------------------
@@ -142,6 +146,7 @@ function effortChoices(model) {
 }
 
 function buildConfigOptions(session) {
+  const missingDefault = session.config.model === "missing-model";
   const verbose = booleanOptionsSupported()
     ? {
         id: "verbose",
@@ -177,7 +182,10 @@ function buildConfigOptions(session) {
       category: "model",
       type: "select",
       currentValue: session.config.model,
-      options: [
+      options: missingDefault ? [
+        { value: "missing-model", name: "missing-model", description: null },
+        ...MODEL_CHOICES.map((value) => ({ value, name: value, description: "Available model" })),
+      ] : [
         {
           group: "fast",
           name: "Fast",
@@ -202,7 +210,7 @@ function buildConfigOptions(session) {
       options: effortChoices(session.config.model).map((value) => ({ value, name: value })),
     },
     verbose,
-  ];
+  ].filter((option) => !missingDefault || option.id !== "thought_level");
 }
 
 function modeState(session) {
@@ -308,6 +316,37 @@ async function runPrompt(id, params) {
     session.history.push(update);
     notify("session/update", { sessionId: session.id, update });
   };
+
+  if (text.includes("[codex-diagnostic]")) {
+    const providerError = JSON.stringify({
+      error: { code: "model_not_in_accessible_catalog", message: "provider error details" },
+    });
+    const typed = clientCapabilities?._meta?.jetbrains?.air?.capabilities?.includes("sessionFailure");
+    const meta = (severity, title) => ({
+      jetbrains: { air: { version: 1, sessionFailure: { severity, title, category: "service" } } },
+    });
+    const push = (update) => notify("session/update", { sessionId: session.id, update });
+    push({
+      sessionUpdate: "agent_message_chunk",
+      messageId: "ordinary-agent-answer",
+      content: { type: "text", text: `Warning: sample answer\n\n${providerError}\n\n` },
+    });
+    if (typed && !text.includes("[legacy]")) {
+      push({
+        sessionUpdate: "session_info_update",
+        _meta: meta("warning", "Codex setup notice\n\nAdditional details"),
+      });
+      respond(id, { stopReason: "end_turn", _meta: meta("error", providerError) });
+    } else {
+      push({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Config warning: Codex setup notice\n\n" },
+      });
+      push({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${providerError}\n\n` } });
+      respond(id, { stopReason: "end_turn" });
+    }
+    return;
+  }
 
   if (text.includes("[fail]")) {
     fail(id, -32603, "prompt failed on purpose");
@@ -529,7 +568,7 @@ async function handleRequest(id, method, params) {
         fail(id, -32602, error);
         return;
       }
-      persist(session);
+      if (!CONFIG_EPHEMERAL) persist(session);
       respond(id, { configOptions: buildConfigOptions(session) });
       publishConfig(session);
       return;

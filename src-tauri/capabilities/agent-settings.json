@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "agent-settings",
+  "description": "Agent configuration and installation from the desktop main window.",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:43183",
+      "http://localhost:3000",
+      "http://localhost:3108"
+    ]
+  },
+  "permissions": [
+    "allow-get-agent-settings",
+    "allow-list-acp-registry-agents",
+    "allow-install-acp-registry-agent",
+    "allow-save-custom-agent",
+    "allow-save-codex-path",
+    "allow-remove-desktop-agent"
+  ]
+}

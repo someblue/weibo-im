@@ -92,9 +92,29 @@ export async function fetchAgents(refresh: boolean, options: RequestOptions = {}
   return body.agents;
 }
 
+export async function fetchDraftModelOptions(agentId: string, model: string, options: RequestOptions = {}): Promise<AcpConfigOption[]> {
+  const path = `/agents/${encodeURIComponent(agentId)}/options?model=${encodeURIComponent(model)}`;
+  const body = await request<SetSessionConfigResponse>(path, { method: "GET", signal: options.signal });
+  return body.configOptions;
+}
+
 export async function fetchSessions(options: RequestOptions = {}): Promise<AgentSessionRecord[]> {
   const body = await request<AgentSessionsResponse>("/sessions", { method: "GET", signal: options.signal });
   return body.sessions;
+}
+
+export interface AgentCliEndpoint {
+  command: string;
+  server: string;
+}
+
+export async function fetchAgentCli(options: RequestOptions = {}): Promise<AgentCliEndpoint> {
+  const body = await request<Partial<AgentCliEndpoint>>("/cli", { signal: options.signal });
+  if (typeof body.command !== "string" || !body.command.startsWith("/") ||
+    typeof body.server !== "string" || !/^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(body.server)) {
+    throw new AgentTransportError("无法验证本机 CLI 信息", 502, "PROTOCOL_ERROR");
+  }
+  return { command: body.command, server: body.server };
 }
 
 export function createSession(
@@ -138,6 +158,16 @@ export async function cancelTurn(sessionId: string, options: RequestOptions = {}
   });
 }
 
+export async function respondToPermission(
+  sessionId: string,
+  input: { requestId: string; optionId: string | null }
+): Promise<void> {
+  await request(`/sessions/${encodeURIComponent(sessionId)}/permission`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export async function setSessionConfig(
   sessionId: string,
   input: SetSessionConfigRequest,
@@ -165,6 +195,9 @@ const STREAM_EVENT_NAMES: readonly AgentSessionEvent["type"][] = [
   "turn_start",
   "update",
   "permission",
+  "permission_request",
+  "permission_resolved",
+  "session_notice",
   "turn_end",
   "session_error",
   "ping",

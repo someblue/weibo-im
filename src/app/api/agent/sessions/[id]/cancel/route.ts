@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { cancelSession, parseSessionId } from "@/server/acp";
+import { cancelSession, parseSessionId, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import type { AgentAckResponse } from "@/types/agent";
 
@@ -10,8 +10,9 @@ interface RouteContext {
 }
 
 /** `session/cancel`; permission requests still pending are answered `cancelled` (ADR-0003). */
-export async function POST(_request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext) {
   try {
+    requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
     await cancelSession(id);
     const body: AgentAckResponse = { ok: true };

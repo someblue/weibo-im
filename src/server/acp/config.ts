@@ -7,7 +7,8 @@ import type { AcpConfigChoice, AcpConfigOption } from "@/types/agent";
  * group name on each choice for display.
  */
 export function flattenConfigOptions(
-  options: acp.SessionConfigOption[] | null | undefined
+  options: acp.SessionConfigOption[] | null | undefined,
+  codex = false
 ): AcpConfigOption[] {
   if (!options) {
     return [];
@@ -26,9 +27,29 @@ export function flattenConfigOptions(
       ...base,
       type: "select",
       currentValue: option.currentValue,
-      options: flattenChoices(option.options),
+      options: flattenChoices(
+        codex && option.id === "model" && option.category === "model"
+          ? removeCodexFallbackModel(option.options, option.currentValue)
+          : option.options
+      ),
     };
   });
+}
+
+/**
+ * codex-acp prepends an echo of the configured model when its runtime catalog cannot find
+ * the model. Keep currentValue for the UI, but only offer actual catalog entries.
+ */
+function removeCodexFallbackModel(
+  choices: acp.SessionConfigSelectOptions,
+  currentValue: string
+): acp.SessionConfigSelectOptions {
+  const first = choices[0];
+  if (first && "value" in first && first.value === currentValue &&
+      first.name === currentValue && first.description === null) {
+    return choices.slice(1);
+  }
+  return choices;
 }
 
 function flattenChoices(choices: acp.SessionConfigSelectOptions): AcpConfigChoice[] {

@@ -1,3 +1,5 @@
+mod agent_registry;
+mod agent_settings;
 mod login;
 mod login_env;
 mod login_flow;
@@ -28,6 +30,12 @@ pub fn run() {
             login::start_weibo_login,
             login::renew_weibo_session,
             login::weibo_logout,
+            agent_settings::get_agent_settings,
+            agent_settings::list_acp_registry_agents,
+            agent_settings::install_acp_registry_agent,
+            agent_settings::save_custom_agent,
+            agent_settings::save_codex_path,
+            agent_settings::remove_desktop_agent,
             notification_diagnostics::record_notification_diagnostic
         ])
         .setup(|app| {

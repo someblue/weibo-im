@@ -37,6 +37,13 @@ export type SessionPhase =
   /** The session cannot be loaded at all; the panel offers a new one instead. */
   | "unavailable";
 
+export interface AgentConversationScope {
+  key: ConversationKey | null;
+  name: string | null;
+}
+
+export type AgentPermissionRequest = Extract<AgentSessionEvent, { type: "permission_request" }>;
+
 export interface AgentSessionView {
   sessionId: string;
   record: AgentSessionRecord | null;
@@ -55,12 +62,26 @@ export interface AgentSessionView {
   sending: boolean;
   sendError: string | null;
   draft: string;
+  draftScope: AgentConversationScope | null;
+  permissions: AgentPermissionRequest[];
+  permissionError: string | null;
 }
 
 export interface AgentDraftSession {
   agentId: AgentId | null;
   model: string | null;
   effort: string | null;
+}
+
+type DraftModelOptions = { state: "loading" } | { state: "ready"; options: AcpConfigOption[] } | { state: "unavailable" };
+
+export function agentModelOptions(options: AcpConfigOption[] | null) {
+  const selects = options?.filter((option) => option.type === "select");
+  const model = selects?.find((option) => option.category === "model")
+    ?? selects?.find((option) => option.id === "model");
+  const effort = selects?.find((option) => option.category === "thought_level")
+    ?? selects?.find((option) => ["thought_level", "effort", "reasoning_effort"].includes(option.id));
+  return { model, effort };
 }
 
 export interface AgentSnapshot {
@@ -76,12 +97,15 @@ export interface AgentSnapshot {
   creating: boolean;
   createError: string | null;
   draftSession: AgentDraftSession;
+  draftModelOptions: DraftModelOptions | null;
+  newDraft: string;
+  newDraftScope: AgentConversationScope | null;
   view: AgentSessionView | null;
 }
 
 export interface AgentControllerOptions {
-  /** IM conversation bound to the panel; sent with new sessions and with every prompt. */
   conversationKey: ConversationKey | null;
+  conversationName?: string | null;
 }
 
 type RequestKind = "detail" | "prompt" | "cancel" | "config" | "delete";
@@ -119,6 +143,9 @@ function emptyView(sessionId: string, record: AgentSessionRecord | null): AgentS
     sending: false,
     sendError: null,
     draft: "",
+    draftScope: null,
+    permissions: [],
+    permissionError: null,
   };
 }
 
@@ -146,6 +173,9 @@ export class AgentController {
     creating: false,
     createError: null,
     draftSession: { agentId: null, model: null, effort: null },
+    draftModelOptions: null,
+    newDraft: "",
+    newDraftScope: null,
     view: null,
   };
   private listeners = new Set<() => void>();
@@ -153,6 +183,7 @@ export class AgentController {
   private agentsRequest: AbortController | null = null;
   private sessionsRequest: AbortController | null = null;
   private createRequest: AbortController | null = null;
+  private draftOptionsRequest: AbortController | null = null;
   private generation = 0;
   private running = false;
 
@@ -168,6 +199,8 @@ export class AgentController {
    * erase the message the user had just typed; `commitReplay` reconciles them instead.
    */
   private pendingPrompts = new Map<string, PendingPrompt[]>();
+  private sessionDrafts = new Map<string, Pick<AgentSessionView, "draft" | "draftScope">>();
+  private scopeNames = new Map<ConversationKey, string>();
   /** Counter for the local ids of pending prompts, so two sends never share an entry key. */
   private localPrompts = 0;
 
@@ -198,6 +231,9 @@ export class AgentController {
 
   configure = (options: AgentControllerOptions) => {
     this.options = options;
+    if (options.conversationKey && options.conversationName) {
+      this.scopeNames.set(options.conversationKey, options.conversationName);
+    }
   };
 
   private publish(patch: Partial<AgentSnapshot>) {
@@ -308,6 +344,8 @@ export class AgentController {
     this.agentsRequest?.abort();
     this.sessionsRequest?.abort();
     this.createRequest?.abort();
+    this.draftOptionsRequest?.abort();
+    this.publish({ creating: false, draftModelOptions: null });
   };
 
   // --- Agents and session index -----------------------------------------------------------
@@ -323,14 +361,17 @@ export class AgentController {
         return;
       }
       const preferred = agents.find((agent) => agent.available) ?? agents[0] ?? null;
+      const selected = agents.find((agent) => agent.id === this.snapshot.draftSession.agentId);
+      if (force) this.knownOptions.clear();
       this.publish({
         agents,
         agentsLoading: false,
         agentsError: null,
-        draftSession: this.snapshot.draftSession.agentId
+        draftSession: selected?.available || (selected && !preferred?.available)
           ? this.snapshot.draftSession
           : { agentId: preferred?.id ?? null, model: null, effort: null },
       });
+      void this.refreshDraftModelOptions();
     } catch (error: unknown) {
       if (isAbort(error) || !this.running || this.agentsRequest !== request) {
         return;
@@ -372,6 +413,7 @@ export class AgentController {
     if (sessionId) {
       // The session is gone from the server; its unlogged prompts have nowhere left to go.
       this.pendingPrompts.delete(sessionId);
+      this.sessionDrafts.delete(sessionId);
     }
     this.publish({ selectedId: null, view: null });
   }
@@ -389,7 +431,7 @@ export class AgentController {
       selectedId: sessionId,
       composing: false,
       // Coming back to a session shows what the user asked it right away, before the replay.
-      view: { ...view, entries: this.entriesFor(sessionId) },
+      view: { ...view, ...this.sessionDrafts.get(sessionId), entries: this.entriesFor(sessionId) },
     });
     void this.refreshDetail(sessionId);
     this.openStream(sessionId);
@@ -412,20 +454,76 @@ export class AgentController {
   };
 
   updateDraftSession = (patch: Partial<AgentDraftSession>) => {
-    const next = { ...this.snapshot.draftSession, ...patch };
+    const previous = this.snapshot.draftSession;
+    const next = { ...previous, ...patch };
     // A different agent invalidates model and effort, which are per-agent value spaces.
-    if (patch.agentId !== undefined && patch.agentId !== this.snapshot.draftSession.agentId) {
+    if (next.agentId !== previous.agentId) {
       next.model = null;
       next.effort = null;
     }
-    this.publish({ draftSession: next });
+    const modelChanged = next.agentId !== previous.agentId || next.model !== previous.model;
+    if (modelChanged && patch.effort === undefined) next.effort = null;
+    this.publish({ draftSession: next, createError: null, ...(modelChanged ? { draftModelOptions: null } : {}) });
+    if (modelChanged) void this.refreshDraftModelOptions();
   };
 
   /** Model and effort options known for an agent, or null before its first session existed. */
   optionsForAgent = (agentId: AgentId | null): AcpConfigOption[] | null =>
-    agentId ? (this.knownOptions.get(agentId) ?? null) : null;
+    agentId
+      ? this.snapshot.agents.find((agent) => agent.id === agentId)?.configOptions ?? this.knownOptions.get(agentId) ?? null
+      : null;
 
-  createSession = async () => {
+  optionsForDraft = () => {
+    const draft = this.snapshot.draftSession;
+    const baseOptions = this.optionsForAgent(draft.agentId);
+    const { model, effort } = agentModelOptions(baseOptions);
+    if (!baseOptions || !draft.model || draft.model === model?.currentValue) return baseOptions;
+    const options = baseOptions.filter((option) => option !== effort);
+    const activeOptions = this.snapshot.draftModelOptions;
+    if (activeOptions?.state === "ready") {
+      const selectedEffort = agentModelOptions(activeOptions.options).effort;
+      if (selectedEffort) options.push(selectedEffort);
+    }
+    return options;
+  };
+
+  private refreshDraftModelOptions = async () => {
+    this.draftOptionsRequest?.abort();
+    this.draftOptionsRequest = null;
+    const { agentId, model } = this.snapshot.draftSession;
+    const { model: advertised } = agentModelOptions(this.optionsForAgent(agentId));
+    if (!agentId || !model || model === advertised?.currentValue || !advertised?.options?.some(({ value }) => value === model)) {
+      if (this.snapshot.draftModelOptions) this.publish({ draftModelOptions: null });
+      return;
+    }
+    const request = new AbortController();
+    this.draftOptionsRequest = request;
+    this.publish({ draftModelOptions: { state: "loading" } });
+    try {
+      const options = await transport.fetchDraftModelOptions(agentId, model, { signal: request.signal });
+      if (!request.signal.aborted && this.draftOptionsRequest === request) {
+        this.publish({ draftModelOptions: { state: "ready", options } });
+      }
+    } catch {
+      if (!request.signal.aborted && this.draftOptionsRequest === request) {
+        this.publish({ draftModelOptions: { state: "unavailable" } });
+      }
+    } finally {
+      if (this.draftOptionsRequest === request) this.draftOptionsRequest = null;
+    }
+  };
+
+  draftConfigUnavailable = () => {
+    const draft = this.snapshot.draftSession;
+    const { model, effort } = agentModelOptions(this.optionsForDraft());
+    return (draft.model !== null && !model?.options?.some(({ value }) => value === draft.model))
+      || (draft.effort !== null && this.snapshot.draftModelOptions?.state !== "loading"
+        && !effort?.options?.some(({ value }) => value === draft.effort));
+  };
+
+  resetDraftConfig = () => this.updateDraftSession({ model: null, effort: null });
+
+  createSession = async (scope = this.composerScope()) => {
     const draft = this.snapshot.draftSession;
     if (this.snapshot.creating || !draft.agentId) {
       return;
@@ -442,7 +540,7 @@ export class AgentController {
           agentId: draft.agentId,
           model: draft.model ?? undefined,
           effort: draft.effort ?? undefined,
-          conversationKey: this.options.conversationKey ?? undefined,
+          conversationKey: scope.key ?? undefined,
         },
         { signal: request.signal }
       );
@@ -463,6 +561,7 @@ export class AgentController {
       }
       this.selectSession(created.session.id);
       this.patchView(created.session.id, { record: created.session, configOptions: created.configOptions });
+      return created.session.id;
     } catch (error: unknown) {
       if (isAbort(error) || !this.running || this.createRequest !== request) {
         return;
@@ -479,6 +578,7 @@ export class AgentController {
       if (!isAbort(error)) {
         this.publish({ sessionsError: describe(error) });
       }
+      return;
     }
     if (!this.running) {
       return;
@@ -487,12 +587,13 @@ export class AgentController {
       this.detach();
     }
     this.pendingPrompts.delete(sessionId);
+    this.sessionDrafts.delete(sessionId);
     this.publish({ sessions: this.snapshot.sessions.filter((session) => session.id !== sessionId) });
     void this.refreshSessions();
   };
 
   private rememberOptions(agentId: AgentId, options: AcpConfigOption[] | null) {
-    if (options && options.length > 0) {
+    if (options) {
       this.knownOptions.set(agentId, options);
     }
   }
@@ -504,7 +605,8 @@ export class AgentController {
       if (!current() || this.snapshot.selectedId !== sessionId) {
         return;
       }
-      this.rememberOptions(detail.session.agentId, detail.configOptions);
+      const configPending = Boolean(this.snapshot.view?.configPending);
+      if (!configPending) this.rememberOptions(detail.session.agentId, detail.configOptions);
       // While the stream is live the event log is the authority on `busy`. Outside it — the
       // first fetch of a selection, a reconnect, a recycled process — the transcript can be
       // stuck on a `turn_start` whose `turn_end` was never delivered, and the server's answer
@@ -512,7 +614,7 @@ export class AgentController {
       const streamAuthoritative = this.snapshot.view?.phase === "live";
       this.patchView(sessionId, {
         record: detail.session,
-        configOptions: detail.configOptions,
+        ...(configPending ? {} : { configOptions: detail.configOptions }),
         ...(streamAuthoritative ? {} : { busy: detail.busy }),
       });
       this.publish({
@@ -667,7 +769,7 @@ export class AgentController {
         this.cancelTranscriptPublication();
         this.replay = emptyTranscript();
         this.replayCount = 0;
-        this.patchView(sessionId, { replaying: true, replayProgress: 0, phase: "replaying" });
+        this.patchView(sessionId, { replaying: true, replayProgress: 0, phase: "replaying", permissions: [] });
         return;
       case "replay_end":
         this.commitReplay(sessionId);
@@ -676,12 +778,32 @@ export class AgentController {
         return;
       case "session_error":
         this.applyToTranscript(sessionId, event, true);
+        if (event.turnId && (event.code === "MODEL_UNAVAILABLE" || event.code === "PROMPT_FAILED")) {
+          this.restoreFailedPrompt(sessionId, event.turnId);
+        }
         this.handleSessionError(sessionId, event.code, event.message);
         return;
+      case "session_notice":
+        this.applyToTranscript(sessionId, event, true);
+        return;
+      case "permission_request": {
+        const view = this.snapshot.view;
+        if (view && !view.permissions.some(({ requestId }) => requestId === event.requestId)) {
+          this.patchView(sessionId, { permissions: [...view.permissions, event], permissionError: null });
+        }
+        return;
+      }
+      case "permission_resolved":
+        this.dismissPermission(sessionId, event.requestId);
+        return;
+      case "turn_end":
+        if (this.snapshot.view?.permissions.length || this.snapshot.view?.permissionError) {
+          this.patchView(sessionId, { permissions: [], permissionError: null });
+        }
+        this.applyToTranscript(sessionId, event, true);
+        return;
       default:
-        // Turn completion (including cancellation and error stop reasons) must unlock the
-        // composer immediately; ordinary chunks wait for the next coalesced publication.
-        this.applyToTranscript(sessionId, event, event.type === "turn_end");
+        this.applyToTranscript(sessionId, event, false);
     }
   }
 
@@ -795,23 +917,95 @@ export class AgentController {
 
   // --- Composing --------------------------------------------------------------------------
 
-  updateDraft = (draft: string) => {
-    const sessionId = this.snapshot.selectedId;
-    if (sessionId) {
-      this.patchView(sessionId, { draft });
+  currentConversationScope = (): AgentConversationScope => ({
+    key: this.options.conversationKey,
+    name: this.options.conversationName ?? null,
+  });
+
+  composerScope = (current = this.currentConversationScope()): AgentConversationScope => {
+    const { composing, view, newDraftScope } = this.snapshot;
+    if (composing || !view) {
+      return newDraftScope ?? current;
     }
+    if (view.draftScope) {
+      return view.draftScope;
+    }
+    const key = view.record?.conversationKey;
+    return key && key !== current.key ? { key, name: this.scopeNames.get(key) ?? null } : current;
+  };
+
+  private updateSessionDraft(sessionId: string, draft: string, draftScope: AgentConversationScope | null) {
+    if (draft || draftScope) {
+      this.sessionDrafts.set(sessionId, { draft, draftScope });
+    } else {
+      this.sessionDrafts.delete(sessionId);
+    }
+    this.patchView(sessionId, { draft, draftScope });
+  }
+
+  private restoreFailedPrompt(sessionId: string, turnId: string) {
+    const view = this.snapshot.view;
+    if (this.replay || !view || view.draft.trim()) return;
+    const prompts = this.pendingFor(sessionId);
+    const latest = prompts.at(-1);
+    const prompt = prompts.find((item) => item.turnId === turnId)
+      ?? (view.sending && latest?.turnId === null ? latest : undefined);
+    if (prompt) this.updateSessionDraft(sessionId, prompt.text, prompt.scope ?? this.composerScope());
+  }
+
+  updateDraft = (draft: string) => {
+    const { composing, view } = this.snapshot;
+    const scope = draft.trim() ? this.composerScope() : null;
+    if (composing || !view) {
+      this.publish({ newDraft: draft, newDraftScope: scope, createError: null });
+      return;
+    }
+    this.updateSessionDraft(view.sessionId, draft, scope);
+  };
+
+  rebindDraft = () => {
+    if (this.snapshot.creating) return;
+    const { composing, view } = this.snapshot;
+    const scope = this.currentConversationScope();
+    if (composing || !view) {
+      this.publish({ newDraftScope: scope });
+      return;
+    }
+    this.updateSessionDraft(view.sessionId, view.draft, scope);
+  };
+
+  submitDraft = async () => {
+    const { composing, view, newDraft } = this.snapshot;
+    if (!composing && view) {
+      await this.send();
+      return;
+    }
+    const { draftSession, draftModelOptions } = this.snapshot;
+    if (!newDraft.trim() || this.draftConfigUnavailable()
+        || (draftSession.effort !== null && draftModelOptions?.state === "loading")) {
+      return;
+    }
+    const scope = this.composerScope();
+    const sessionId = await this.createSession(scope);
+    if (!sessionId || this.snapshot.selectedId !== sessionId || this.snapshot.composing) {
+      return;
+    }
+    this.publish({ newDraft: "", newDraftScope: null });
+    this.updateSessionDraft(sessionId, newDraft, scope);
+    await this.send();
   };
 
   send = async () => {
     const view = this.snapshot.view;
     const sessionId = this.snapshot.selectedId;
-    if (!view || !sessionId || view.sending || view.busy || view.phase === "unavailable") {
+    if (!view || !sessionId || view.sending || view.busy || view.configPending || view.phase === "unavailable") {
       return;
     }
     const text = view.draft.trim();
     if (text.length === 0) {
       return;
     }
+    const scope = this.composerScope();
     // A recycled or dropped process respawns on the prompt; resubscribe first so the whole
     // turn is observed, replay included.
     if (!this.stream || this.stream.closed) {
@@ -827,22 +1021,25 @@ export class AgentController {
       id: `p${String(this.localPrompts)}`,
       turnId: null,
       text,
+      scope,
       anchor: this.transcript.entries.length,
     };
     this.setPendingPrompts(sessionId, [...this.pendingFor(sessionId), pending]);
     // This user-visible echo includes all live events reduced before the click, so it also
     // supersedes any queued transcript-only publication.
     this.cancelTranscriptPublication();
+    this.sessionDrafts.delete(sessionId);
     this.patchView(sessionId, {
       sending: true,
       sendError: null,
       draft: "",
+      draftScope: scope,
       entries: this.entriesFor(sessionId),
     });
     try {
       const accepted = await transport.sendPrompt(
         sessionId,
-        { text, conversationKey: this.options.conversationKey ?? undefined },
+        { text, conversationKey: scope.key },
         { signal: request.signal }
       );
       if (!current()) {
@@ -856,7 +1053,13 @@ export class AgentController {
           prompt.id === pending.id ? { ...prompt, turnId: accepted.turnId } : prompt
         )
       );
-      this.patchView(sessionId, { sending: false, entries: this.entriesFor(sessionId) });
+      const record = this.snapshot.view?.record;
+      this.patchView(sessionId, {
+        sending: false,
+        entries: this.entriesFor(sessionId),
+        ...(this.snapshot.view?.draftScope === scope && !this.snapshot.view.draft ? { draftScope: null } : {}),
+        ...(record ? { record: { ...record, conversationKey: scope.key } } : {}),
+      });
     } catch (error: unknown) {
       if (isAbort(error) || !current()) {
         return;
@@ -869,9 +1072,29 @@ export class AgentController {
       this.patchView(sessionId, {
         sending: false,
         sendError: describe(error),
-        draft: text,
         entries: this.entriesFor(sessionId),
       });
+      if (!this.snapshot.view?.draft) {
+        this.updateSessionDraft(sessionId, text, scope);
+      }
+    }
+  };
+
+  private dismissPermission(sessionId: string, requestId: string) {
+    const view = this.snapshot.view;
+    if (view?.sessionId === sessionId && view.permissions.some((item) => item.requestId === requestId)) {
+      this.patchView(sessionId, { permissions: view.permissions.filter((item) => item.requestId !== requestId) });
+    }
+  }
+
+  resolvePermission = async (requestId: string, optionId: string | null) => {
+    const sessionId = this.snapshot.selectedId;
+    if (!sessionId) return;
+    try {
+      await transport.respondToPermission(sessionId, { requestId, optionId });
+      this.dismissPermission(sessionId, requestId);
+    } catch (error) {
+      this.patchView(sessionId, { permissionError: describe(error) });
     }
   };
 
@@ -894,7 +1117,8 @@ export class AgentController {
 
   setConfig = async (configId: string, value: string | boolean) => {
     const sessionId = this.snapshot.selectedId;
-    if (!sessionId) {
+    const view = this.snapshot.view;
+    if (!sessionId || !view || view.sending || view.busy || view.configPending || view.phase === "unavailable") {
       return;
     }
     const { request, current } = this.begin("config");
@@ -919,6 +1143,7 @@ export class AgentController {
         return;
       }
       this.patchView(sessionId, { configPending: null, configError: describe(error) });
+      void this.refreshDetail(sessionId);
     }
   };
 }

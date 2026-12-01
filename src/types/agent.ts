@@ -8,18 +8,26 @@ import type { ConversationKey } from "@/types/api";
  * a server-only dependency introduced in stage 2.
  */
 
-export type AgentId = "claude" | "codex";
+export type AgentId = "claude" | "codex" | `custom-${string}` | `registry-${string}`;
+
+export type AgentSource = "builtin" | "custom" | "registry" | "detected";
 
 export interface AgentDescriptor {
   id: AgentId;
   name: string;
-  /** Adapter package version bundled with the app. */
+  source?: AgentSource;
+  /** Bundled adapter version or the version recorded when the profile was installed. */
   adapterVersion: string;
   /** `agentInfo.version` reported during `initialize`, when available. */
   agentVersion: string | null;
+  /** Known version of the executable behind a bundled adapter. */
+  runtimeVersion?: string;
+  /** Config returned by the most recent successful probe. */
+  configOptions?: AcpConfigOption[];
   available: boolean;
   /** Human-readable reason when `available` is false (auth missing, spawn failed, timeout, no full-access mode). */
   reason: string | null;
+  reasonCode?: string;
   /** Unix seconds of the probe this descriptor came from. */
   probedAt: number;
 }
@@ -94,8 +102,8 @@ export interface AgentSessionResponse {
 
 export interface PromptRequest {
   text: string;
-  /** Conversation to inject as context when it differs from the session's current binding. */
-  conversationKey?: ConversationKey;
+  /** Omit to reuse the session binding. Null explicitly clears it. */
+  conversationKey?: ConversationKey | null;
 }
 
 export interface PromptResponse {
@@ -107,6 +115,23 @@ export interface SetSessionConfigRequest {
   configId: string;
   /** Booleans are sent to the agent as the ACP `{ type: "boolean", value }` form. */
   value: string | boolean;
+}
+
+export interface AgentCliResponse {
+  ok: true;
+  command: string;
+  server: string;
+}
+
+export interface ResolveAgentPermissionRequest {
+  requestId: string;
+  optionId: string | null;
+}
+
+export interface AgentPermissionOption {
+  id: string;
+  label: string;
+  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
 }
 
 /**
@@ -133,6 +158,9 @@ export type AgentSessionEvent =
   | { type: "turn_start"; sessionId: string; turnId: string }
   | { type: "update"; sessionId: string; turnId: string | null; update: AcpSessionUpdate }
   | { type: "permission"; sessionId: string; turnId: string | null; title: string; optionId: string }
+  | { type: "permission_request"; sessionId: string; requestId: string; title: string; options: AgentPermissionOption[] }
+  | { type: "permission_resolved"; sessionId: string; requestId: string }
   | { type: "turn_end"; sessionId: string; turnId: string; stopReason: string; usage: unknown | null }
-  | { type: "session_error"; sessionId: string; code: string; message: string }
+  | { type: "session_notice"; sessionId: string; turnId: string | null; code: string; message: string }
+  | { type: "session_error"; sessionId: string; turnId?: string | null; code: string; message: string }
   | { type: "ping"; sessionId: string; at: number };

@@ -1,21 +1,19 @@
 "use client";
 
-import React from "react";
-import { AlertCircle, Link2, Send, Square } from "lucide-react";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupText,
-  InputGroupTextarea,
-} from "@/components/ui/input-group";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
+import { AlertCircle, ArrowUp, Square } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 
 interface AgentComposerProps {
   draft: string;
-  disabled: boolean;
+  inputRef: Ref<HTMLTextAreaElement>;
+  canSend: boolean;
+  creating: boolean;
   running: boolean;
   sendError: string | null;
-  conversationLabel: string | null;
+  options: ReactNode;
+  externalAction: ReactNode;
   onDraftChange: (draft: string) => void;
   onSend: () => void;
   onCancel: () => void;
@@ -23,91 +21,68 @@ interface AgentComposerProps {
 
 export function AgentComposer({
   draft,
-  disabled,
+  inputRef,
+  canSend,
+  creating,
   running,
   sendError,
-  conversationLabel,
+  options,
+  externalAction,
   onDraftChange,
   onSend,
   onCancel,
 }: AgentComposerProps) {
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Enter sends, Shift+Enter keeps the newline; an IME composition must never send.
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
-      return;
-    }
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (!disabled && !running) {
-      onSend();
-    }
+    if (canSend && !running && draft.trim()) onSend();
   };
 
   return (
-    <div className="flex-shrink-0 border-t border-border bg-secondary px-3 py-2">
+    <footer className="shrink-0 border-t border-border bg-background px-3 pt-2 pb-3">
       {sendError && (
         <p
+          role="alert"
           data-testid="agent-send-error"
-          className="mb-1.5 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-2xs text-destructive"
+          className="mb-2 flex items-start gap-1.5 rounded-md bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
         >
-          <AlertCircle className="mt-0.5 h-3 w-3 flex-shrink-0" />
-          <span className="break-words">{sendError}</span>
+          <AlertCircle className="mt-0.5 size-3 shrink-0" />
+          <span className="min-w-0 break-words">{sendError}</span>
         </p>
       )}
-
-      <InputGroup className="bg-card">
-        <InputGroupAddon align="block-start" className="pt-1.5 pb-0">
-          <InputGroupText className="min-w-0 gap-1 text-2xs text-muted-foreground">
-            <Link2 className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
-            <span className="truncate">
-              {conversationLabel ? `上下文：${conversationLabel}` : "未绑定私信会话"}
-            </span>
-          </InputGroupText>
-        </InputGroupAddon>
-
-        <InputGroupTextarea
+      <div className="rounded-xl border border-input bg-card focus-within:border-ring">
+        <textarea
+          ref={inputRef}
           rows={2}
           value={draft}
-          disabled={disabled}
+          readOnly={creating}
+          aria-label="向 Agent 提问"
           data-testid="agent-composer-input"
-          placeholder="向 Agent 描述任务，Enter 发送，Shift+Enter 换行"
-          onChange={(event) => {
-            onDraftChange(event.target.value);
-          }}
+          placeholder="问这段聊天…"
+          onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          className="max-h-32 min-h-[40px] py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground"
+          className="block max-h-36 min-h-16 w-full resize-y rounded-t-xl bg-transparent px-2.5 pt-2.5 pb-1 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
         />
-
-        <InputGroupAddon align="block-end" className="justify-end pt-0 pb-1.5">
-          {running ? (
-            // Distinct keys stop React from morphing one button into the other, which would
-            // cross-fade send into stop and blur the moment the action changes meaning.
-            <InputGroupButton
-              key="stop"
-              size="icon-xs"
-              variant="destructive"
-              onClick={onCancel}
-              data-testid="agent-stop"
-              title="停止当前回合"
-              aria-label="停止当前回合"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </InputGroupButton>
+        <div className="flex min-w-0 flex-wrap items-center gap-1 px-2 py-1.5">{options}</div>
+        <div className="flex items-center justify-between gap-2 border-t border-border px-2 py-1.5">
+          {externalAction}
+          {creating ? (
+            <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Spinner className="size-3" /> 连接中
+            </span>
+          ) : running ? (
+            <Button key="stop" type="button" size="icon-sm" variant="destructive" onClick={onCancel}
+              data-testid="agent-stop" title="停止当前回合" aria-label="停止当前回合">
+              <Square className="size-3 fill-current" />
+            </Button>
           ) : (
-            <InputGroupButton
-              key="send"
-              size="icon-xs"
-              variant="default"
-              onClick={onSend}
-              disabled={disabled || draft.trim().length === 0}
-              data-testid="agent-send"
-              title="发送"
-              aria-label="发送"
-            >
-              <Send className="h-3 w-3" />
-            </InputGroupButton>
+            <Button key="send" type="button" size="icon-sm" onClick={onSend}
+              disabled={!canSend || !draft.trim()} data-testid="agent-send" title="发送" aria-label="发送">
+              <ArrowUp className="size-4" />
+            </Button>
           )}
-        </InputGroupAddon>
-      </InputGroup>
-    </div>
+        </div>
+      </div>
+    </footer>
   );
 }

@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { createSession, listSessions, parseCreateSessionBody, readJsonBody } from "@/server/acp";
+import { createSession, listSessions, parseCreateSessionBody, readJsonBody, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import type { AgentSessionsResponse } from "@/types/agent";
 
@@ -16,6 +16,7 @@ export function GET() {
 
 export async function POST(request: NextRequest) {
   try {
+    requireAgentRequestOrigin(request);
     const input = parseCreateSessionBody(await readJsonBody(request));
     return jsonResponse(await createSession(input));
   } catch (error: unknown) {

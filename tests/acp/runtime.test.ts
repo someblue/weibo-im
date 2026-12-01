@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentUnavailableError,
+  answerSessionPermission,
   NeverPromptedError,
   acpGlobals,
   cancelSession,
@@ -25,6 +26,7 @@ import {
 } from "@/server/store";
 import type { AcpConfigOption } from "@/types/agent";
 import {
+  configureLocalAgent,
   createMemorySink,
   isAgentChunk,
   readFakeState,
@@ -133,24 +135,162 @@ describe("ACP runtime against the fake agent", () => {
 
   it("probes adapters, caches by adapter version, and reports auth failures", async () => {
     harness = setupAcpHarness();
-    const first = await listAgents(false);
+    const builtinAgents = async (refresh: boolean) => (await listAgents(refresh))
+      .filter((agent) => agent.source === "builtin");
+    const first = await builtinAgents(false);
     expect(first.map((agent) => agent.id)).toEqual(["claude", "codex"]);
     expect(first.every((agent) => agent.available)).toBe(true);
     expect(first[0].adapterVersion).toBe("0.0.0-fake");
     expect(first[0].agentVersion).toBe("0.1.0");
     expect(acpGlobals().processes.size).toBe(0);
 
-    const cached = await listAgents(false);
+    const cached = await builtinAgents(false);
     expect(cached[0]).toBe(first[0]);
-    const refreshed = await listAgents(true);
+    const refreshed = await builtinAgents(true);
     expect(refreshed[0]).not.toBe(first[0]);
     expect(refreshed[0].available).toBe(true);
 
     await harness.cleanup();
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_AUTH_REQUIRED: "1" } });
-    const unauthenticated = await listAgents(true);
+    const unauthenticated = await builtinAgents(true);
     expect(unauthenticated[0].available).toBe(false);
+    expect(unauthenticated[0].reasonCode).toBe("AUTH_REQUIRED");
     expect(unauthenticated[0].reason).toMatch(/authentication/i);
+  });
+
+  it("loads a configured Agent, retains its native mode, and re-probes changed launch profiles", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const [descriptor] = (await listAgents(false)).filter((agent) => agent.id === agentId);
+    expect(descriptor).toMatchObject({ source: "custom", available: true, adapterVersion: "0.1" });
+    expect(option(descriptor.configOptions ?? null, "model").currentValue).toBe("fast-1");
+    const { session, configOptions } = await createSession({ agentId, model: "smart-1" });
+    expect(option(configOptions, "mode").currentValue).toBe("default");
+    expect(session.model).toBe("smart-1");
+    configureLocalAgent(harness, { FAKE_ACP_AUTH_REQUIRED: "1" });
+    const [changed] = (await listAgents(false)).filter((agent) => agent.id === agentId);
+    expect(changed).toMatchObject({ source: "custom", available: false, reasonCode: "AUTH_REQUIRED" });
+    expect(changed.configOptions).toBeUndefined();
+  });
+
+  it("reads the executable version for an explicitly configured Codex runtime", async () => {
+    harness = setupAcpHarness();
+    const codexPath = path.join(harness.root, "alternative codex");
+    fs.writeFileSync(codexPath, '#!/bin/sh\nprintf "codex-cli 0.171.0-alpha.13.2\\n"\n', { mode: 0o700 });
+    fs.writeFileSync(path.join(harness.dataDir, "agent-profiles.json"), JSON.stringify({
+      version: 1, agents: [], codexPath,
+    }));
+    const codex = (await listAgents(false)).find(({ id }) => id === "codex");
+    expect(codex).toMatchObject({
+      available: true, agentVersion: "0.1.0", runtimeVersion: "0.171.0-alpha.13.2",
+    });
+  });
+
+  it("only offers genuine Codex model catalog entries and follows real effort metadata", async () => {
+    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_MODEL_ECHO: "1" } });
+    const { session, configOptions } = await createSession({ agentId: "codex" });
+    expect(option(configOptions, "model").currentValue).toBe("missing-model");
+    expect(option(configOptions, "model").options?.map((model) => model.value)).toEqual(["fast-1", "fast-2", "smart-1"]);
+    expect(configOptions?.some((entry) => entry.category === "thought_level")).toBe(false);
+    await expect(promptSession(session.id, { text: "Draft text" }))
+      .rejects.toMatchObject({ errorCode: "MODEL_UNAVAILABLE", statusCode: 409 });
+    expect(getSessionDetail(session.id).session.promptCount).toBe(0);
+    const changed = await setSessionConfig(session.id, { configId: "model", value: "smart-1" });
+    expect(option(changed, "thought_level").options?.map((entry) => entry.value)).toEqual(["medium", "high", "max"]);
+    const sink = createMemorySink();
+    void runSubscription(session.id, sink.sink);
+    const { turnId } = await promptSession(session.id, { text: "Draft text" });
+    await sink.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
+    expect(sink.events.some((event) => isAgentChunk(event) && updateText(event) === "echo: Draft text")).toBe(true);
+  });
+
+  it.each(["", " [legacy]"])("separates Codex diagnostics from assistant content %s", async (mode) => {
+    harness = setupAcpHarness();
+    const { session } = await createSession({ agentId: "codex" });
+    const sink = createMemorySink();
+    void runSubscription(session.id, sink.sink);
+    const { turnId } = await promptSession(session.id, { text: `[codex-diagnostic]${mode}` });
+    const notice = await sink.waitFor((event) => event.type === "session_notice");
+    expect(notice).toMatchObject({ turnId, code: "CODEX_NOTICE", message: "Codex setup notice" });
+    const end = await sink.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
+    expect(end).toMatchObject({ stopReason: "error" });
+    const failure = sink.events.filter((event) => event.type === "session_error");
+    expect(failure).toEqual([expect.objectContaining({
+      turnId, code: "MODEL_UNAVAILABLE", message: expect.stringContaining("请选择其他模型"),
+    })]);
+    const replies = sink.events.filter(isAgentChunk);
+    expect(replies).toHaveLength(1);
+    expect(updateText(replies[0])).toContain("Warning: sample answer");
+    expect(getSessionDetail(session.id).busy).toBe(false);
+  });
+
+  it("blocks new work after profile removal while keeping live history and cancellation", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const { session } = await createSession({ agentId });
+    const live = createMemorySink();
+    void runSubscription(session.id, live.sink);
+    const { turnId } = await promptSession(session.id, { text: "[hang]" });
+    await live.waitFor(isAgentChunk);
+    fs.writeFileSync(path.join(harness.dataDir, "agent-profiles.json"), JSON.stringify({
+      version: 1, agents: [],
+    }));
+
+    await expect(setSessionConfig(session.id, { configId: "model", value: "smart-1" }))
+      .rejects.toMatchObject({ errorCode: "AGENT_UNAVAILABLE" });
+    expect(getSessionDetail(session.id)).toMatchObject({ busy: true, session: { model: "fast-1" } });
+    const history = createMemorySink();
+    void runSubscription(session.id, history.sink);
+    await history.waitFor(isAgentChunk);
+    await history.waitFor((event) => event.type === "replay_end");
+
+    await cancelSession(session.id);
+    await live.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
+    await expect(promptSession(session.id, { text: "new turn" }))
+      .rejects.toMatchObject({ errorCode: "AGENT_UNAVAILABLE" });
+    expect(getSessionDetail(session.id)).toMatchObject({ busy: false, session: { promptCount: 1 } });
+  });
+
+  it("reconnects active permissions, validates a decision, and clears them on cancellation", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const { session } = await createSession({ agentId });
+    const live = createMemorySink();
+    void runSubscription(session.id, live.sink);
+    const first = await promptSession(session.id, { text: "[permission]" });
+    const request = await live.waitFor((event) => event.type === "permission_request");
+    if (request.type !== "permission_request") throw new Error("Missing permission request");
+    expect(request).toMatchObject({
+      title: "Run weibo-im contacts",
+      options: expect.arrayContaining([{ id: "once", label: expect.any(String), kind: "allow_once" }]),
+    });
+    expect(getSessionDetail(session.id).busy).toBe(true);
+
+    const reconnect = createMemorySink();
+    void runSubscription(session.id, reconnect.sink);
+    await reconnect.waitFor((event) => event.type === "replay_end");
+    expect(reconnect.events.filter((event) => event.type === "permission_request")).toEqual([request]);
+    expect(() => answerSessionPermission(session.id, { requestId: request.requestId, optionId: "unknown" }))
+      .toThrow("not offered");
+    answerSessionPermission(session.id, { requestId: request.requestId, optionId: "once" });
+    await live.waitFor((event) => isAgentChunk(event) && updateText(event) === "permission:selected:once");
+    await live.waitFor((event) => event.type === "turn_end" && event.turnId === first.turnId);
+    expect(reconnect.events).toContainEqual({
+      type: "permission_resolved", sessionId: session.id, requestId: request.requestId,
+    });
+
+    const after = createMemorySink();
+    void runSubscription(session.id, after.sink);
+    await after.waitFor((event) => event.type === "replay_end");
+    expect(after.events.some((event) => event.type === "permission_request")).toBe(false);
+    const second = await promptSession(session.id, { text: "[permission]" });
+    const pending = await after.waitFor((event) => event.type === "permission_request");
+    if (pending.type !== "permission_request") throw new Error("Missing permission request");
+    await cancelSession(session.id);
+    await after.waitFor((event) => event.type === "permission_resolved" && event.requestId === pending.requestId);
+    await after.waitFor((event) => event.type === "turn_end" && event.turnId === second.turnId);
+    expect(() => answerSessionPermission(session.id, { requestId: pending.requestId, optionId: "once" }))
+      .toThrow("no longer pending");
   });
 
   it("streams a turn into the event log and replays it to a late subscriber", async () => {
@@ -220,12 +360,13 @@ describe("ACP runtime against the fake agent", () => {
 
     await promptSession(session.id, { text: "first" });
     const first = await sink.waitFor(isAgentChunk);
-    expect(updateText(first)).toBe(
+    expect(updateText(first)?.split("\n")).toEqual(
       [
         "echo: <weibo-im-context conversation=\"group:123\" name=\"Team &quot;Chat&quot; &lt;A&amp;B&gt;\" kind=\"group\" />",
         "Fetch messages with `weibo-im messages group:123`; see `weibo-im --help`.",
+        expect.stringContaining("weibo-im://message/group:123/MESSAGE_ID"),
         "first",
-      ].join("\n")
+      ]
     );
     await sink.waitFor((event) => event.type === "turn_end");
 
@@ -234,16 +375,23 @@ describe("ACP runtime against the fake agent", () => {
     expect(updateText(second)).toBe("echo: second");
     await sink.waitFor((event) => event.type === "turn_end" && event !== sink.events.find((entry) => entry.type === "turn_end"));
 
-    await promptSession(session.id, { text: "third", conversationKey: "dm:456" });
+    const thirdTurn = await promptSession(session.id, { text: "third", conversationKey: "dm:456" });
     const third = await sink.waitFor((event) => isAgentChunk(event) && (updateText(event) ?? "").endsWith("third"));
-    expect(updateText(third)).toBe(
+    expect(updateText(third)?.split("\n")).toEqual(
       [
         "echo: <weibo-im-context conversation=\"dm:456\" kind=\"dm\" />",
         "Fetch messages with `weibo-im messages dm:456`; see `weibo-im --help`.",
+        expect.stringContaining("weibo-im://message/dm:456/MESSAGE_ID"),
         "third",
-      ].join("\n")
+      ]
     );
     expect(getAgentSession(session.id)).toMatchObject({ conversationKey: "dm:456", promptCount: 3 });
+    await sink.waitFor((event) => event.type === "turn_end" && event.turnId === thirdTurn.turnId);
+
+    await promptSession(session.id, { text: "detached", conversationKey: null });
+    const detached = await sink.waitFor((event) => isAgentChunk(event) && updateText(event)?.endsWith("detached") === true);
+    expect(updateText(detached)).toContain('<weibo-im-context scope="none" />');
+    expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 4 });
   });
 
   it("auto-allows permission requests, preferring allow_always", async () => {
@@ -354,6 +502,36 @@ describe("ACP runtime against the fake agent", () => {
     const { turnId } = await promptSession(session.id, { text: "again" });
     const end = await sink.waitFor((event) => event.type === "turn_end");
     expect(end).toMatchObject({ turnId, stopReason: "end_turn" });
+  });
+
+  it("restores saved model then effort after process-local selections and tolerates retired choices", async () => {
+    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_CONFIG_EPHEMERAL: "1" } });
+    const { session } = await createSession({ agentId: "codex" });
+    const first = getLiveProcess(session.id)!;
+    await promptSession(session.id, { text: "Persist the initial model" });
+    await waitUntil(() => first.turn === null, 5000, "turn end");
+    await setSessionConfig(session.id, { configId: "model", value: "smart-1" });
+    await setSessionConfig(session.id, { configId: "thought_level", value: "high" });
+    retireProcess(first, "closed");
+    await waitForExit(first);
+
+    const replay = createMemorySink();
+    void runSubscription(session.id, replay.sink);
+    await replay.waitFor((event) => event.type === "replay_end");
+    const restored = getSessionDetail(session.id);
+    expect(option(restored.configOptions, "model").currentValue).toBe("smart-1");
+    expect(option(restored.configOptions, "thought_level").currentValue).toBe("high");
+    expect(restored.session).toMatchObject({ model: "smart-1", effort: "high" });
+    const second = getLiveProcess(session.id)!;
+    retireProcess(second, "closed");
+    await waitForExit(second);
+
+    updateAgentSession(session.id, { model: "retired-model", effort: "retired-effort" });
+    const fallback = createMemorySink();
+    void runSubscription(session.id, fallback.sink);
+    await fallback.waitFor((event) => event.type === "replay_end");
+    expect(getSessionDetail(session.id).session).toMatchObject({ model: session.model, effort: session.effort });
+    expect(fallback.events.every((event) => event.type !== "session_error")).toBe(true);
   });
 
   it("reports NEVER_PROMPTED for a never-prompted session whose process is gone", async () => {
@@ -641,7 +819,7 @@ describe("ACP runtime against the fake agent", () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_EXIT_ON_START: "1" } });
     await expect(createSession({ agentId: "codex" })).rejects.toMatchObject({ errorCode: "PROCESS_EXITED" });
     await waitUntil(() => acpGlobals().processes.size === 0, 5000, "process cleanup");
-    const agents = await listAgents(true);
+    const agents = (await listAgents(true)).filter((agent) => agent.source === "builtin");
     expect(agents.every((agent) => !agent.available)).toBe(true);
     expect(agents[1].reason).toContain("exited");
   });

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentController } from "@/client/agent/controller";
+import { AgentController, agentModelOptions } from "@/client/agent/controller";
 import * as transport from "@/client/agent/transport";
 import type {
+  AcpConfigOption,
   AgentDescriptor,
   AgentSessionEvent,
   AgentSessionRecord,
@@ -516,6 +517,158 @@ describe("agent sidebar controller", () => {
     expect(controller.getSnapshot().sessions.map((session) => session.id)).toContain("s3");
     expect(controller.getSnapshot().view?.sendError).toBeNull();
     expect(shown()).toEqual([["user", "发给 s2 的提问"]]);
+  });
+
+  it("keeps the first-turn scope while creating an adapter, even after the IM chat changes", async () => {
+    const late = deferred<AgentSessionResponse>();
+    vi.spyOn(transport, "createSession").mockImplementation(() => late.promise);
+    controller.updateDraft("Read the initial conversation");
+    const submitting = controller.submitDraft();
+
+    controller.configure({ conversationKey: "dm:202", conversationName: "Other chat" });
+    controller.rebindDraft();
+    expect(controller.composerScope().key).toBe("group:101");
+    late.resolve({
+      ok: true,
+      session: record("s3", { conversationKey: "group:101" }),
+      configOptions: null,
+      busy: false,
+    });
+    await submitting;
+
+    expect(transport.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationKey: "group:101" }),
+      expect.anything()
+    );
+    expect(transport.sendPrompt).toHaveBeenCalledWith(
+      "s3",
+      { text: "Read the initial conversation", conversationKey: "group:101" },
+      expect.anything()
+    );
+  });
+
+  it("keeps the draft and recovers via Agent defaults if a pinned option disappears", async () => {
+    const model: AcpConfigOption = {
+      id: "model", name: "Model", category: "model", type: "select",
+      currentValue: "first", options: [{ value: "first", name: "First" }],
+    };
+    vi.mocked(transport.fetchAgents).mockResolvedValueOnce([{ ...AGENTS[0], configOptions: [model] }]);
+    await controller.refreshAgents(true);
+    controller.updateDraftSession({ model: "first" });
+    controller.updateDraft("Keep this question");
+    expect(controller.draftConfigUnavailable()).toBe(false);
+
+    vi.mocked(transport.fetchAgents).mockResolvedValueOnce([{ ...AGENTS[0], configOptions: [] }]);
+    await controller.refreshAgents(true);
+    const create = vi.spyOn(transport, "createSession").mockResolvedValue({
+      ok: true, session: record("s3"), configOptions: [], busy: false,
+    });
+    expect(controller.draftConfigUnavailable()).toBe(true);
+    await controller.submitDraft();
+    expect(create).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().newDraft).toBe("Keep this question");
+
+    controller.resetDraftConfig();
+    expect(controller.draftConfigUnavailable()).toBe(false);
+    await controller.submitDraft();
+    expect(create).toHaveBeenCalledWith(
+      { agentId: "claude", model: undefined, effort: undefined, conversationKey: "group:101" },
+      expect.anything()
+    );
+  });
+
+  it("uses the active model's advertised effort choices and ignores a stale draft lookup", async () => {
+    const model: AcpConfigOption = {
+      id: "model", name: "Model", category: "model", type: "select", currentValue: "initial",
+      options: ["initial", "alpha", "beta"].map((value) => ({ value, name: value })),
+    };
+    const effort = (value: string): AcpConfigOption => ({
+      id: "reasoning_effort", name: "Effort", category: "thought_level", type: "select", currentValue: value,
+      options: [{ value, name: value }],
+    });
+    vi.mocked(transport.fetchAgents).mockResolvedValueOnce([{ ...AGENTS[0], configOptions: [model, effort("low")] }]);
+    await controller.refreshAgents(true);
+    controller.updateDraftSession({ effort: "low" });
+    const late = deferred<AcpConfigOption[]>();
+    const current = deferred<AcpConfigOption[]>();
+    const lookup = vi.spyOn(transport, "fetchDraftModelOptions").mockImplementationOnce(() => late.promise)
+      .mockImplementationOnce(() => current.promise);
+
+    controller.updateDraftSession({ model: "alpha" });
+    expect(controller.getSnapshot().draftSession.effort).toBeNull();
+    expect(agentModelOptions(controller.optionsForDraft()).effort).toBeUndefined();
+    controller.updateDraftSession({ model: "beta" });
+    expect(lookup.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    current.resolve([model, effort("xhigh")]);
+    await settle();
+    expect(agentModelOptions(controller.optionsForDraft()).effort?.currentValue).toBe("xhigh");
+
+    late.resolve([model, effort("medium")]);
+    await settle();
+    expect(agentModelOptions(controller.optionsForDraft()).effort?.currentValue).toBe("xhigh");
+  });
+
+  it("prevents another configuration change or prompt while a live model change is pending", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    const config = deferred<AcpConfigOption[]>();
+    const change = vi.spyOn(transport, "setSessionConfig").mockImplementation(() => config.promise);
+    const save = controller.setConfig("model", "smart-1");
+    controller.updateDraft("Wait for the new model");
+    await controller.send();
+    await controller.setConfig("model", "fast-1");
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(transport.sendPrompt).not.toHaveBeenCalled();
+
+    config.resolve([]);
+    await save;
+    await controller.send();
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports ACP model failure separately and restores the initial question for retry", async () => {
+    controller.selectSession("s1");
+    await settle();
+    replay("s1");
+    controller.updateDraft("Retry this question with a different model");
+    await controller.send();
+
+    controller.configure({ conversationKey: "dm:202", conversationName: "Other chat" });
+    emit("s1",
+      { type: "turn_start", sessionId: "s1", turnId: "turn-1" },
+      { type: "session_notice", sessionId: "s1", turnId: "turn-1", code: "CATALOG_WARNING", message: "Catalog warning" },
+      { type: "session_error", sessionId: "s1", turnId: "turn-1", code: "MODEL_UNAVAILABLE", message: "Change model and retry" },
+      { type: "turn_end", sessionId: "s1", turnId: "turn-1", stopReason: "error", usage: null }
+    );
+    expect(shown()).toEqual([
+      ["user", "Retry this question with a different model"],
+      ["notice", "Catalog warning"],
+      ["error", "Change model and retry"],
+    ]);
+    expect(controller.getSnapshot().view).toMatchObject({ draft: "Retry this question with a different model", busy: false });
+    expect(controller.composerScope().key).toBe("group:101");
+  });
+
+  it("exposes pending permission requests and removes them after the response", async () => {
+    const respond = vi.spyOn(transport, "respondToPermission").mockResolvedValue(undefined);
+    controller.selectSession("s1");
+    const permission: AgentSessionEvent = {
+      type: "permission_request",
+      sessionId: "s1",
+      requestId: "permission-1",
+      title: "Read messages",
+      options: [{ id: "once", label: "Allow once", kind: "allow_once" }],
+    };
+    replay("s1", permission);
+    expect(controller.getSnapshot().view?.permissions).toEqual([permission]);
+
+    await controller.resolvePermission("permission-1", "once");
+    expect(respond).toHaveBeenCalledWith("s1", { requestId: "permission-1", optionId: "once" });
+    expect(controller.getSnapshot().view?.permissions).toEqual([]);
+
+    emit("s1", permission, { type: "permission_resolved", sessionId: "s1", requestId: "permission-1" });
+    expect(controller.getSnapshot().view?.permissions).toEqual([]);
   });
 
   it("gives the prompt text back when the server answers 409 SESSION_BUSY", async () => {

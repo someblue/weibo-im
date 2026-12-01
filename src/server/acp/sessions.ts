@@ -14,14 +14,17 @@ import type {
   AgentSessionResponse,
   CreateAgentSessionRequest,
   PromptRequest,
+  ResolveAgentPermissionRequest,
   SetSessionConfigRequest,
 } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
-import { getAdapterSpec, resolveAdapter, type ResolvedAdapter } from "./adapters";
+import { getAdapterSpec, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
+import { CODEX_MODEL_UNAVAILABLE } from "./codex-diagnostics";
 import { currentSelectValue, findConfigOption, selectOffersValue, type ConfigOptionKind } from "./config";
 import { composePrompt } from "./context";
 import { ensureAgentWorkspace } from "./env";
 import {
+  AcpError,
   AgentUnavailableError,
   LoadFailedError,
   NeverPromptedError,
@@ -37,8 +40,11 @@ import {
   endTurn,
   getLiveProcess,
   initializeAgent,
+  isCodexAdapter,
   loadAgentSession,
   markReady,
+  pendingPermissionEvents,
+  resolveInteractivePermission,
   retireProcess,
   sendPrompt,
   setConfigOption,
@@ -74,6 +80,9 @@ const indexHooks: ProcessHooks = {
       updateAgentSession(managed.sessionId, { title, updatedAt: nowSeconds() });
     }
   },
+  onConfig(managed) {
+    if (managed.state === "ready") recordCurrentConfig(managed);
+  },
   onExited(managed) {
     // A session that never received a prompt has nothing to load later; drop it with the
     // process, whatever ended the process.
@@ -84,6 +93,16 @@ const indexHooks: ProcessHooks = {
   },
 };
 
+function recordCurrentConfig(managed: ManagedProcess): void {
+  const record = getAgentSession(managed.sessionId);
+  if (!record) return;
+  const model = currentSelectValue(managed.configOptions, "model");
+  const effort = currentSelectValue(managed.configOptions, "effort");
+  if (model !== record.model || effort !== record.effort) {
+    updateAgentSession(record.id, { model, effort, updatedAt: nowSeconds() });
+  }
+}
+
 function requireSession(id: string): AgentSessionRecord {
   const record = getAgentSession(id);
   if (!record) {
@@ -92,16 +111,21 @@ function requireSession(id: string): AgentSessionRecord {
   return record;
 }
 
-function requireAdapter(agentId: string): ResolvedAdapter {
+function requireAdapterSpec(agentId: string): AdapterSpec {
   const spec = getAdapterSpec(agentId);
   if (!spec) {
-    throw new InvalidParamsError("agentId must be one of: claude, codex");
+    throw new AgentUnavailableError("This Agent has not been configured on this desktop");
   }
-  return resolveAdapter(spec);
+  return spec;
 }
 
-/** Switches the session to full access, refusing to run degraded when the mode is missing. */
+function requireAdapter(agentId: string): ResolvedAdapter {
+  return resolveAdapter(requireAdapterSpec(agentId));
+}
+
+/** Applies the bundled agents' legacy policy. Local profiles keep their own default mode. */
 async function applyFullAccess(managed: ManagedProcess, adapter: ResolvedAdapter): Promise<void> {
+  if (adapter.source !== "builtin") return;
   const modeOption = findConfigOption(managed.configOptions, "mode");
   if (modeOption && selectOffersValue(modeOption, adapter.fullAccessModeId)) {
     await setConfigOption(managed, modeOption.id, adapter.fullAccessModeId);
@@ -122,24 +146,48 @@ async function selectOption(
   value: string
 ): Promise<void> {
   const option = findConfigOption(managed.configOptions, kind);
-  if (!option) {
-    throw new InvalidParamsError(`${kind} is not configurable for this agent`);
+  if (!option || !selectOffersValue(option, value)) {
+    throw new InvalidParamsError(`The requested ${kind} is not available for this Agent`);
   }
   await setConfigOption(managed, option.id, value);
 }
 
-async function awaitReady(managed: ManagedProcess): Promise<void> {
+async function restoreSessionConfig(managed: ManagedProcess, record: AgentSessionRecord): Promise<void> {
+  // Selecting a model can change the set of allowed effort levels. Read the live choices
+  // again before applying the second saved setting.
+  for (const kind of ["model", "effort"] as const) {
+    const saved = record[kind];
+    const option = findConfigOption(managed.configOptions, kind);
+    if (saved === null || !option || option.currentValue === saved || !selectOffersValue(option, saved)) {
+      continue;
+    }
+    try {
+      await setConfigOption(managed, option.id, saved);
+    } catch (error: unknown) {
+      // The catalog can change again while the request is in flight. A stale choice is not
+      // a session load failure, but transport and process errors still need to be surfaced.
+      if (!(error instanceof AcpError) || error.errorCode !== "INVALID_PARAMS") throw error;
+    }
+  }
+}
+
+async function awaitWritableProcess(managed: ManagedProcess): Promise<void> {
+  const external = managed.adapter.source !== "builtin";
+  if (external && managed.state !== "ready") requireAdapterSpec(managed.adapter.id);
   try {
     await managed.ready;
   } catch (error: unknown) {
     throw toAcpError(managed, error, "session setup");
   }
+  // A live session can still replay its transcript or cancel a turn after removal.
+  // Check the native profile again after any wait before allowing new work.
+  if (external) requireAdapterSpec(managed.adapter.id);
 }
 
 /**
  * Returns the live process for a record, spawning and `session/load`ing it when needed. The
  * process object is registered synchronously so subscribers can attach before the load
- * replay starts; `ready` settles when the replay is complete and full access is restored.
+ * replay starts; `ready` settles when the replay and mode setup are complete.
  */
 export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
   const existing = getLiveProcess(record.id);
@@ -165,14 +213,16 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
       await applyFullAccess(managed, adapter);
+      await restoreSessionConfig(managed, record);
       markReady(managed);
+      recordCurrentConfig(managed);
     } catch (error: unknown) {
       const failure = toAcpError(managed, error, "session.load");
       retireProcess(managed, "failed");
       throw failure instanceof NeverPromptedError ? failure : new LoadFailedError(failure.message);
     }
   })();
-  // Callers observe the failure through `awaitReady`; an unobserved rejection must not crash.
+  // Mutations and subscribers await setup, but an unobserved rejection must not crash.
   managed.ready.catch(() => {});
   return managed;
 }
@@ -249,17 +299,23 @@ export function getSessionDetail(id: string): AgentSessionResponse {
  */
 export async function promptSession(id: string, input: PromptRequest): Promise<{ turnId: string }> {
   const managed = acquireProcess(requireSession(id));
-  await awaitReady(managed);
+  await awaitWritableProcess(managed);
   if (managed.turn) {
     throw new SessionBusyError();
+  }
+  const model = isCodexAdapter(managed) ? findConfigOption(managed.configOptions, "model") : null;
+  if (model?.type === "select" && typeof model.currentValue === "string" &&
+      !selectOffersValue(model, model.currentValue)) {
+    throw new AcpError(CODEX_MODEL_UNAVAILABLE, 409, "MODEL_UNAVAILABLE");
   }
   // Re-read after the wait: a `session/load` can take minutes, and a `session_info_update` that
   // landed meanwhile has already written a title the derived one must not clobber.
   const record = requireSession(id);
 
-  const effectiveKey: ConversationKey | null = input.conversationKey ?? record.conversationKey;
-  const inject = effectiveKey !== null && (record.promptCount === 0 || effectiveKey !== record.conversationKey);
-  const text = composePrompt(input.text, inject ? effectiveKey : null);
+  const effectiveKey: ConversationKey | null =
+    input.conversationKey === undefined ? record.conversationKey : input.conversationKey;
+  const inject = effectiveKey !== record.conversationKey || (record.promptCount === 0 && effectiveKey !== null);
+  const text = composePrompt(input.text, inject ? effectiveKey : undefined);
   const turnId = randomUUID();
 
   beginTurn(managed, turnId);
@@ -286,7 +342,8 @@ async function runTurn(managed: ManagedProcess, turnId: string, text: string): P
     emitEvent(managed, {
       type: "session_error",
       sessionId: managed.sessionId,
-      code: "PROMPT_FAILED",
+      turnId,
+      code: failure.errorCode === "MODEL_UNAVAILABLE" ? failure.errorCode : "PROMPT_FAILED",
       message: failure.message,
     });
     endTurn(managed, turnId, "error", null);
@@ -302,13 +359,25 @@ export async function cancelSession(id: string): Promise<void> {
   await cancelTurn(managed);
 }
 
+export function answerSessionPermission(id: string, input: ResolveAgentPermissionRequest): void {
+  requireSession(id);
+  const managed = getLiveProcess(id);
+  if (!managed) throw new SessionNotFoundError("The Agent session is no longer running");
+  resolveInteractivePermission(managed, input.requestId, input.optionId);
+}
+
 export async function setSessionConfig(
   id: string,
   input: SetSessionConfigRequest
 ): Promise<AcpConfigOption[]> {
   const record = requireSession(id);
   const managed = acquireProcess(record);
-  await awaitReady(managed);
+  await awaitWritableProcess(managed);
+  const option = managed.configOptions.find((entry) => entry.id === input.configId);
+  const allowed = option?.type === "boolean"
+    ? typeof input.value === "boolean"
+    : option && typeof input.value === "string" && selectOffersValue(option, input.value);
+  if (!allowed) throw new InvalidParamsError("The Agent did not offer this configuration value");
   const options = await setConfigOption(managed, input.configId, input.value);
   updateAgentSession(id, {
     model: currentSelectValue(options, "model"),
@@ -374,6 +443,16 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
   // Index into the process's logical event stream, dropped entries included: `eventLog` is a
   // bounded circular window over it, so a plain array index would stall once the log rolls.
   let cursor = 0;
+  const shownPermissions = new Set<string>();
+  const sendEvent = (event: AgentSessionEvent) => {
+    if (event.type === "permission_request") {
+      if (!managed.interactivePermissions.has(event.requestId) || shownPermissions.has(event.requestId)) return;
+      shownPermissions.add(event.requestId);
+    } else if (event.type === "permission_resolved") {
+      if (!shownPermissions.delete(event.requestId)) return;
+    }
+    sink.send(event);
+  };
   const reportTruncation = (end: number) => {
     if (cursor >= end || sink.closed) {
       return;
@@ -394,7 +473,7 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
       if (!event) {
         break;
       }
-      sink.send(event);
+      sendEvent(event);
       cursor += 1;
     }
   };
@@ -412,7 +491,7 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
         // still receives it exactly once; only a later reconnect sees LOG_TRUNCATED for this gap.
         reportTruncation(sequence);
         if (!sink.closed && cursor === sequence) {
-          sink.send(event);
+          sendEvent(event);
           cursor += 1;
         }
       }
@@ -438,6 +517,11 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
   }
   flush();
   sink.send({ type: "replay_end", sessionId: id });
+  // Pending permissions can outlive the bounded replay window. Only active requests
+  // are re-sent, and the request id prevents duplicates in a subscriber that saw the log.
+  for (const event of pendingPermissionEvents(managed)) {
+    sendEvent(event);
+  }
   if (sink.closed || managed.state !== "ready") {
     managed.listeners.delete(listener);
     if (managed.state !== "ready") {

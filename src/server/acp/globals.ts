@@ -11,10 +11,10 @@ import type { ManagedProcess } from "./process";
 export interface AcpGlobals {
   /** App session id (or `probe:<agentId>`) -> the adapter process bound to it. */
   processes: Map<string, ManagedProcess>;
-  /** Agent id -> the descriptor of the last probe, keyed on the adapter version it saw. */
-  probes: Map<AgentId, AgentDescriptor>;
-  /** Agent id -> in-flight probe, so concurrent `agents` requests share one adapter spawn. */
-  probing: Map<AgentId, Promise<AgentDescriptor>>;
+  /** Agent id -> the descriptor of the last probe and the launch configuration used. */
+  probes: Map<AgentId, { fingerprint: string; descriptor: AgentDescriptor }>;
+  /** Launch key -> in-flight probe, so concurrent requests share one adapter spawn. */
+  probing: Map<string, Promise<AgentDescriptor>>;
   /** Workspace path whose `AGENTS.md` and `CLAUDE.md` were written by this process. */
   preparedWorkspace: string | null;
   exitHookInstalled: boolean;

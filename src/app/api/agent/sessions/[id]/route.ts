@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { closeSession, getSessionDetail, parseSessionId } from "@/server/acp";
+import { closeSession, getSessionDetail, parseSessionId, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import type { AgentAckResponse } from "@/types/agent";
 
@@ -18,8 +18,9 @@ export async function GET(_request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function DELETE(_request: NextRequest, context: RouteContext) {
+export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
+    requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
     await closeSession(id);
     const body: AgentAckResponse = { ok: true };

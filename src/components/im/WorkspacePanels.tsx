@@ -7,7 +7,9 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import type { ConversationKey } from "@/types/api";
 
 const CONTACT_WIDTH = { key: "weibo-im.contacts.width-px", min: 264, max: 480, initial: 352 };
-const AGENT_WIDTH = { key: "weibo-im.agent-panel.width-percent", min: 20, max: 60, initial: 30 };
+const AGENT_WIDTH = { key: "weibo-im.agent-panel.width-percent", min: 20, max: 60, initial: 41 };
+const AGENT_MIN_WIDTH = 260;
+const MESSAGE_MIN_WIDTH = 300;
 const AGENT_OPEN_KEY = "weibo-im.agent-panel.open";
 const PANEL_STYLE = { overflow: "hidden" } as const;
 
@@ -79,9 +81,10 @@ type WorkspacePanelsProps = {
   children: ReactNode;
   conversationKey: ConversationKey | null;
   conversationName: string | null;
+  onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ conversations, children, conversationKey, conversationName }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -102,6 +105,7 @@ export default function WorkspacePanels({ conversations, children, conversationK
       onToggle={toggleAgent}
       conversationKey={conversationKey}
       conversationName={conversationName}
+      onOpenMessage={onOpenMessage}
     />
   );
 
@@ -134,7 +138,7 @@ export default function WorkspacePanels({ conversations, children, conversationK
         aria-label="调整会话列表宽度"
         className="z-10 after:w-3 hover:bg-primary/40 focus-visible:bg-primary"
       />
-      <ResizablePanel id="workspace" minSize={agentOpen ? 540 : 360} className="flex min-w-0" style={PANEL_STYLE}>
+      <ResizablePanel id="workspace" minSize={agentOpen ? MESSAGE_MIN_WIDTH + AGENT_MIN_WIDTH + 4 : 360} className="flex min-w-0" style={PANEL_STYLE}>
         <ResizablePanelGroup
           orientation="horizontal"
           className="min-w-0 flex-1"
@@ -143,7 +147,7 @@ export default function WorkspacePanels({ conversations, children, conversationK
             if (isUserInteraction && typeof width === "number") saveSetting(AGENT_WIDTH.key, width.toFixed(2));
           }}
         >
-          <ResizablePanel id="im-main-panel" minSize={300} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
+          <ResizablePanel id="im-main-panel" minSize={MESSAGE_MIN_WIDTH} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
             {children}
           </ResizablePanel>
           {agentOpen && (
@@ -160,7 +164,7 @@ export default function WorkspacePanels({ conversations, children, conversationK
                 id="agent-side-panel"
                 panelRef={agentPanel}
                 defaultSize={`${agentWidth}%`}
-                minSize={`${AGENT_WIDTH.min}%`}
+                minSize={AGENT_MIN_WIDTH}
                 maxSize={`${AGENT_WIDTH.max}%`}
                 className="flex min-w-0"
                 style={PANEL_STYLE}

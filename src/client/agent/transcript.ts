@@ -1,4 +1,5 @@
 import type { AcpSessionUpdate, AgentSessionEvent } from "@/types/agent";
+import type { ConversationKey } from "@/types/api";
 
 /**
  * Pure reduction of the session event stream into renderable entries.
@@ -63,6 +64,7 @@ export interface PendingPrompt {
   /** Turn id from `PromptResponse`, null until the prompt round trip answers. */
   turnId: string | null;
   text: string;
+  scope?: { key: ConversationKey | null; name: string | null };
   /** Where the echo belongs among the log-derived entries while its turn is still unknown. */
   anchor: number;
 }
@@ -263,6 +265,8 @@ export function reduceTranscript(state: TranscriptState, event: AgentSessionEven
     case "turn_end": {
       const label = STOP_REASON_LABEL[event.stopReason];
       const ended = { ...state, busy: false };
+      const last = state.entries.at(-1);
+      if (event.stopReason === "error" && last?.kind === "error" && last.turnId === event.turnId) return ended;
       return label
         ? append(ended, { kind: "notice", turnId: event.turnId, text: label, tool: null, code: event.stopReason })
         : ended;
@@ -278,7 +282,15 @@ export function reduceTranscript(state: TranscriptState, event: AgentSessionEven
     case "session_error":
       return append(state, {
         kind: "error",
-        turnId: null,
+        turnId: event.turnId ?? null,
+        text: event.message,
+        tool: null,
+        code: event.code,
+      });
+    case "session_notice":
+      return append(state, {
+        kind: "notice",
+        turnId: event.turnId,
         text: event.message,
         tool: null,
         code: event.code,
@@ -318,7 +330,7 @@ function reduceUpdate(
  * The context prefix the server injects on the first prompt of a session is protocol, not
  * conversation; hide it so the transcript shows what the user typed.
  */
-const CONTEXT_PREFIX = /^<weibo-im-context\b[^>]*\/>\nFetch messages with [^\n]*\n/;
+const CONTEXT_PREFIX = /^<weibo-im-context\b[^>]*\/>\n(?:Fetch messages with [^\n]*\n(?:Cite source messages[^\n]*\n)?|Use no previously bound Weibo conversation unless requested\.\n)/;
 
 export function stripInjectedContext(text: string): string {
   return text.replace(CONTEXT_PREFIX, "");

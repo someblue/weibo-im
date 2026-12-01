@@ -1,19 +1,8 @@
 "use client";
 
-import React from "react";
 import { AlertCircle, MessageSquare, RefreshCw, Trash2 } from "lucide-react";
 import { formatSmartTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
 import type { AgentDescriptor, AgentSessionRecord } from "@/types/agent";
 
@@ -23,117 +12,73 @@ interface AgentSessionListProps {
   loading: boolean;
   error: string | null;
   selectedId: string | null;
-  onSelect: (sessionId: string) => void;
-  onDelete: (sessionId: string) => void;
-  onRetry: () => void;
+  onSelect(sessionId: string): void;
+  onDelete(sessionId: string): void;
+  onRetry(): void;
 }
 
 export function AgentSessionList({
-  sessions,
-  agents,
-  loading,
-  error,
-  selectedId,
-  onSelect,
-  onDelete,
-  onRetry,
+  sessions, agents, loading, error, selectedId, onSelect, onDelete, onRetry,
 }: AgentSessionListProps) {
-  const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name ?? id;
-
   if (error) {
     return (
       <div className="px-3 py-3 text-xs text-destructive" data-testid="agent-sessions-error">
-        <p className="flex items-center gap-1.5">
-          <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
-          <span className="truncate">{error}</span>
+        <p role="alert" className="flex items-start gap-1.5">
+          <AlertCircle className="size-3.5 shrink-0" />
+          <span className="break-words">{error}</span>
         </p>
-        <Button size="xs" variant="outline" onClick={onRetry} className="mt-1.5 text-2xs">
-          <RefreshCw className="h-3 w-3" />
-          重试
+        <Button type="button" size="xs" variant="outline" onClick={onRetry} className="mt-2">
+          <RefreshCw className="size-3" /> 重试
         </Button>
       </div>
     );
   }
 
-  if (loading && sessions.length === 0) {
+  if (loading && !sessions.length) {
     return (
-      <p className="flex items-center gap-1.5 px-3 py-3 text-xs text-muted-foreground">
-        <Spinner className="size-3.5" />
-        正在读取会话索引…
+      <p role="status" className="flex items-center gap-1.5 px-3 py-3 text-xs text-muted-foreground">
+        <Spinner className="size-3.5" /> 正在读取历史对话
       </p>
     );
   }
 
-  if (sessions.length === 0) {
-    return (
-      <Empty className="gap-1 py-5">
-        <EmptyHeader>
-          <EmptyMedia variant="icon" className="bg-muted text-muted-foreground">
-            <MessageSquare />
-          </EmptyMedia>
-          <EmptyDescription className="text-xs leading-relaxed text-muted-foreground">
-            还没有会话。点击「新建会话」选择本机 Agent 开始。
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
-    );
+  if (!sessions.length) {
+    return <p className="px-3 py-4 text-xs text-muted-foreground">还没有历史对话。</p>;
   }
 
   return (
-    <ItemGroup className="max-h-56 gap-0 overflow-y-auto py-1" data-testid="agent-session-list">
+    <ul className="divide-y divide-border border-y border-border" data-testid="agent-session-list">
       {sessions.map((session) => {
         const active = session.id === selectedId;
+        const agentName = agents.find((agent) => agent.id === session.agentId)?.name ?? session.agentId;
+        const detail = [agentName, session.model, formatSmartTime(session.updatedAt)].filter(Boolean).join(" · ");
+        const title = session.title ?? "未命名对话";
+
         return (
-          <Item
-            key={session.id}
-            size="xs"
-            role="listitem"
-            data-testid={`agent-session-${session.id}`}
-            onClick={() => {
-              onSelect(session.id);
-            }}
-            className={`cursor-pointer rounded-none border-l-2 px-3 ${
-              active
-                ? "border-l-primary bg-accent"
-                : "border-l-transparent hover:bg-surface-hover"
-            }`}
-          >
-            <ItemMedia variant="icon">
-              <MessageSquare
-                className={`h-3.5 w-3.5 ${active ? "text-primary" : "text-muted-foreground"}`}
-              />
-            </ItemMedia>
-            <ItemContent className="min-w-0">
-              <ItemTitle className="max-w-full text-sm text-foreground">
-                {session.title ?? "未命名会话"}
-              </ItemTitle>
-              <ItemDescription className="line-clamp-1 text-2xs text-muted-foreground">
-                {agentName(session.agentId)}
-                {session.model ? ` · ${session.model}` : ""}
-                {session.effort ? ` · ${session.effort}` : ""}
-                {" · "}
-                {formatSmartTime(session.updatedAt)}
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                title="删除会话"
-                aria-label="删除会话"
-                data-testid={`agent-session-delete-${session.id}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onDelete(session.id);
-                }}
-                className="size-5 text-muted-foreground opacity-0 transition-opacity group-hover/item:opacity-100 hover:bg-destructive/10 hover:text-destructive"
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
-            </ItemActions>
-          </Item>
+          <li key={session.id} className={`group flex items-center gap-1 pr-2 hover:bg-muted/50 ${active ? "bg-accent" : ""}`}>
+            <button
+              type="button"
+              data-testid={`agent-session-${session.id}`}
+              aria-current={active ? "true" : undefined}
+              onClick={() => onSelect(session.id)}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium text-foreground">{title}</span>
+                <span className="block truncate text-xs text-muted-foreground">{detail}</span>
+              </span>
+            </button>
+            <Button type="button" size="icon-xs" variant="ghost"
+              title="删除对话" aria-label={`删除对话 ${title}`}
+              data-testid={`agent-session-delete-${session.id}`}
+              onClick={() => onDelete(session.id)}
+              className="text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-destructive">
+              <Trash2 className="size-3" />
+            </Button>
+          </li>
         );
       })}
-    </ItemGroup>
+    </ul>
   );
 }

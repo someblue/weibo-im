@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
+import path from "node:path";
 import { NextRequest } from "next/server";
 import { GET as getAgents } from "@/app/api/agent/agents/route";
+import { GET as getModelOptions } from "@/app/api/agent/agents/[id]/options/route";
+import { GET as getCli } from "@/app/api/agent/cli/route";
 import { GET as getSessions, POST as postSession } from "@/app/api/agent/sessions/route";
 import { DELETE as deleteSession, GET as getSession } from "@/app/api/agent/sessions/[id]/route";
 import { GET as getEvents } from "@/app/api/agent/sessions/[id]/events/route";
 import { POST as postPrompt } from "@/app/api/agent/sessions/[id]/prompt/route";
 import { POST as postCancel } from "@/app/api/agent/sessions/[id]/cancel/route";
 import { POST as postConfig } from "@/app/api/agent/sessions/[id]/config/route";
+import { POST as postPermission } from "@/app/api/agent/sessions/[id]/permission/route";
 import type { AgentSessionResponse, AgentsResponse, AgentSessionsResponse } from "@/types/agent";
-import { isAgentChunk, readSse, setupAcpHarness, updateText, type AcpHarness } from "./helpers";
+import { configureLocalAgent, isAgentChunk, readSse, setupAcpHarness, updateText, type AcpHarness } from "./helpers";
 
 const BASE = "http://127.0.0.1:43999";
 
@@ -45,12 +49,27 @@ describe("/api/agent route contracts", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const body = (await response.json()) as AgentsResponse;
     expect(body.ok).toBe(true);
-    expect(body.agents.map((agent) => [agent.id, agent.available])).toEqual([
+    expect(body.agents.filter((agent) => agent.source === "builtin").map((agent) => [agent.id, agent.available])).toEqual([
       ["claude", true],
       ["codex", true],
     ]);
     expect(body.agents[0]).toMatchObject({ name: "Claude Code", adapterVersion: "0.0.0-fake", agentVersion: "0.1.0", reason: null });
     expect(typeof body.agents[0].probedAt).toBe("number");
+  });
+
+  it("reads reasoning choices after configuring the requested model on a disposable ACP session", async () => {
+    harness = setupAcpHarness();
+    const response = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options?model=smart-1`), context("codex"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      configOptions: expect.arrayContaining([
+        expect.objectContaining({ category: "model", currentValue: "smart-1" }),
+        expect.objectContaining({ category: "thought_level", options: expect.arrayContaining([expect.objectContaining({ value: "max" })]) }),
+      ]),
+    });
+    const unavailable = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options?model=missing`), context("codex"));
+    expect(await unavailable.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
   });
 
   it("validates session creation input", async () => {
@@ -66,6 +85,49 @@ describe("/api/agent route contracts", () => {
       jsonRequest("/api/agent/sessions", "POST", { agentId: "claude", conversationKey: "room:1" })
     );
     expect(badKey.status).toBe(400);
+  });
+
+  it("returns only the bundled command path and the loopback origin for Prompt handoff", async () => {
+    harness = setupAcpHarness();
+    const response = getCli();
+    expect(await response.json()).toEqual({
+      ok: true, command: path.join(harness.cliDir, "weibo-im"), server: BASE,
+    });
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("accepts an installed Agent by id and rejects cross-origin launch and permission decisions", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const crossOrigin = (pathname: string, body: unknown) => new NextRequest(`${BASE}${pathname}`, {
+      method: "POST",
+      headers: { "content-type": "text/plain", origin: "https://elsewhere.example" },
+      body: JSON.stringify(body),
+    });
+    const refused = await postSession(crossOrigin("/api/agent/sessions", { agentId }));
+    expect(refused.status).toBe(403);
+
+    const { session } = await createSessionViaRoute({ agentId, command: "/ignored", args: [] });
+    const url = `/api/agent/sessions/${session.id}`;
+    const stream = readSse(await getEvents(new NextRequest(`${BASE}${url}/events`), context(session.id)));
+    try {
+      await stream.until((event) => event.type === "replay_end");
+      const prompt = await postPrompt(jsonRequest(`${url}/prompt`, "POST", { text: "[permission]" }), context(session.id));
+      expect(prompt.status).toBe(200);
+      const event = await stream.until((value) => value.type === "permission_request");
+      if (event.type !== "permission_request") throw new Error("Missing permission request");
+      const input = { requestId: event.requestId, optionId: "once" };
+      const denied = await postPermission(crossOrigin(`${url}/permission`, input), context(session.id));
+      expect(denied.status).toBe(403);
+      const invalid = await postPermission(jsonRequest(`${url}/permission`, "POST", { ...input, optionId: "invalid" }), context(session.id));
+      expect(invalid.status).toBe(400);
+      const decision = await postPermission(jsonRequest(`${url}/permission`, "POST", input), context(session.id));
+      expect(decision.status).toBe(200);
+      await stream.until((value) => value.type === "permission_resolved");
+      await stream.until((value) => isAgentChunk(value) && updateText(value) === "permission:selected:once");
+    } finally {
+      await stream.close();
+    }
   });
 
   it("creates, lists, reads and deletes a session", async () => {

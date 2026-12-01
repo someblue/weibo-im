@@ -3,13 +3,25 @@ import { parseConversationKeyParam } from "@/server/weibo/validation";
 import type {
   CreateAgentSessionRequest,
   PromptRequest,
+  ResolveAgentPermissionRequest,
   SetSessionConfigRequest,
 } from "@/types/agent";
 import { isAgentId } from "./adapters";
+import { AcpError } from "./errors";
 
 const MAX_PROMPT_LENGTH = 200_000;
 const MAX_OPTION_VALUE_LENGTH = 200;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+
+/** A browser from another origin must not trigger an installed Agent or answer its prompts. */
+export function requireAgentRequestOrigin(request: Request): void {
+  const origin = request.headers.get("origin");
+  const addressedHost = request.headers.get("host")?.trim().toLowerCase();
+  const expected = addressedHost ? `http://${addressedHost}` : new URL(request.url).origin;
+  if (request.headers.get("sec-fetch-site") === "cross-site" || (origin && origin !== expected)) {
+    throw new AcpError("The request did not originate from Weibo IM", 403, "ORIGIN_FORBIDDEN");
+  }
+}
 
 export async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
   let body: unknown;
@@ -49,7 +61,7 @@ function optionalShortString(value: unknown, fieldName: string): string | undefi
 
 export function parseCreateSessionBody(body: Record<string, unknown>): CreateAgentSessionRequest {
   if (!isAgentId(body.agentId)) {
-    throw new InvalidParamsError("agentId must be one of: claude, codex");
+    throw new InvalidParamsError("agentId is not a valid Agent identifier");
   }
   const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
   return {
@@ -67,8 +79,20 @@ export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
   if (body.text.length > MAX_PROMPT_LENGTH) {
     throw new InvalidParamsError(`text must be at most ${MAX_PROMPT_LENGTH} characters`);
   }
-  const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
-  return { text: body.text, conversationKey: conversationKey ?? undefined };
+  const conversationKey = body.conversationKey === undefined
+    ? undefined
+    : parseConversationKeyParam(body.conversationKey);
+  return { text: body.text, conversationKey };
+}
+
+export function parsePermissionBody(body: Record<string, unknown>): ResolveAgentPermissionRequest {
+  if (typeof body.requestId !== "string") throw new InvalidParamsError("requestId is required");
+  const requestId = parseSessionId(body.requestId);
+  if (body.optionId === null) return { requestId, optionId: null };
+  if (typeof body.optionId !== "string" || body.optionId.length === 0 || body.optionId.length > 2048) {
+    throw new InvalidParamsError("optionId must be an offered identifier or null");
+  }
+  return { requestId, optionId: body.optionId };
 }
 
 export function parseSetConfigBody(body: Record<string, unknown>): SetSessionConfigRequest {

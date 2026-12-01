@@ -13,6 +13,12 @@ import { acpGlobals } from "./globals";
 
 /** Variables that must never reach an adapter: the agent can read its own environment. */
 const SECRET_VARIABLES = ["WEIBO_COOKIE", "WEIBO_SESSION_FILE", "WEIBO_IM_DB"] as const;
+const DESKTOP_ENVIRONMENT = new Set([
+  "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LANGUAGE",
+  "TERM", "COLORTERM", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR",
+]);
 
 const AGENTS_FILE = "AGENTS.md";
 const CLAUDE_FILE = "CLAUDE.md";
@@ -110,11 +116,20 @@ function linkClaudeInstructions(workspace: string): void {
 /**
  * Environment for an adapter process: the server's own environment (already the captured login
  * shell environment under the desktop app), the CLI directory prepended to `PATH`, the loopback
- * origin and data directory the CLI discovers, and the adapter-specific extras. Secrets that
- * only the server may hold are removed.
+ * origin and data directory the CLI discovers, and adapter-specific extras. Only bundled
+ * adapters inherit the rest of the login environment.
  */
-export function buildChildEnvironment(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const environment: NodeJS.ProcessEnv = { ...process.env };
+export function buildChildEnvironment(
+  extra: Record<string, string>,
+  inheritLoginEnvironment = true
+): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (inheritLoginEnvironment || DESKTOP_ENVIRONMENT.has(name) || name.startsWith("LC_")) {
+      environment[name] = value;
+    }
+  }
+  Object.assign(environment, extra);
   for (const name of SECRET_VARIABLES) {
     delete environment[name];
   }
@@ -126,8 +141,5 @@ export function buildChildEnvironment(extra: Record<string, string>): NodeJS.Pro
       : cliDirectory;
   environment.WEIBO_IM_SERVER = resolveServerUrl();
   environment.WEIBO_IM_DATA_DIR = resolveDataDirectory();
-  for (const [name, value] of Object.entries(extra)) {
-    environment[name] = value;
-  }
   return environment;
 }

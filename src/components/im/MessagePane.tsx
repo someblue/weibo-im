@@ -130,6 +130,8 @@ interface MessagePaneProps {
   onToggleMute: (conversationKey: string) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
+  jumpToMessageId?: string;
+  onMessageJump?: () => void;
   currentUser?: CurrentUserSummary | null;
   /** A search-driven backward extension is paging right now (`ConversationViewState`). */
   searchExtending?: boolean;
@@ -157,6 +159,8 @@ export const MessagePane = React.memo(function MessagePane({
   onToggleMute,
   onMarkRead,
   onRetryMessages,
+  jumpToMessageId,
+  onMessageJump,
   currentUser,
   searchExtending = false,
   searchExtendError = null,
@@ -807,17 +811,14 @@ export const MessagePane = React.memo(function MessagePane({
     setActiveMatchIndex(0);
   }, []);
 
-  const handleJumpToMatch = useCallback((match: SearchMatch) => {
-    if (!match.messageId) {
-      return;
-    }
-    advanceScrollIntent("search-result");
-    focusMessageIndex(match.index, {
-      id: messageDomId(match.messageId),
+  const jumpToMessage = useCallback((index: number, messageId: string, reason: string) => {
+    advanceScrollIntent(reason);
+    focusMessageIndex(index, {
+      id: messageDomId(messageId),
       block: "center",
-      reason: "search-result",
+      reason,
     });
-    setFlashedMessageId(match.messageId);
+    setFlashedMessageId(messageId);
     if (flashTimerRef.current !== null) {
       window.clearTimeout(flashTimerRef.current);
     }
@@ -826,6 +827,21 @@ export const MessagePane = React.memo(function MessagePane({
       flashTimerRef.current = null;
     }, JUMP_FLASH_MS);
   }, [advanceScrollIntent, focusMessageIndex]);
+
+  const handleJumpToMatch = useCallback((match: SearchMatch) => {
+    if (match.messageId) jumpToMessage(match.index, match.messageId, "search-result");
+  }, [jumpToMessage]);
+
+  useEffect(() => {
+    if (!jumpToMessageId) return;
+    const index = messages.findIndex(message => getMessageId(message) === jumpToMessageId);
+    if (index < 0) return;
+    const frame = requestAnimationFrame(() => {
+      jumpToMessage(index, jumpToMessageId, "agent-reference");
+      onMessageJump?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [jumpToMessage, jumpToMessageId, messages, onMessageJump]);
 
   const handleShowOlderWindow = useCallback(() => {
     if (renderedWindow.start <= 0) return;

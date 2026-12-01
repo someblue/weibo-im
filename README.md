@@ -8,6 +8,17 @@ macOS arm64 微博群聊和私信客户端，使用 Next.js、React 和 TypeScri
 
 拖动会话列表右边的分隔线可以调整宽度。重新打开 App 时会恢复窗口大小、会话列表宽度，以及 Agent 面板的宽度和展开状态。
 
+## Agent
+
+打开右侧的「问 Agent」，可以围绕当前私信直接提问。输入区的「用自己的 Agent」会按本次任务生成可复制的中文指令。侧栏显示提问的会话范围。切换左侧私信后，可以继续使用草稿原来的范围，或明确切到当前会话。应用内回答带消息引用时，点击引用可回到聊天中的原消息。
+
+- **应用内对话**通过 ACP 连接 Agent。侧栏提供 Claude Code 和 Codex 预设，并发现已安装的 Cursor、OpenCode、Gemini CLI 等常见 Agent。首次发送时检查发现的 Agent 能否建立 ACP 会话。也可以在设置中浏览 ACP Registry 或填写自定义 ACP 启动命令。模型和推理强度以该 Agent 为所选模型提供的选项为准。Codex 默认优先使用本机新版，也可以在设置里指定路径。
+- **用自己的 Agent**提供一段中文指令，包含会话标识及随包只读 CLI 的用法。将它粘贴到能在同一台 Mac 运行命令的 Agent，并保持 Weibo IM 打开。
+
+ACP Registry 提供可发现的条目；在桌面设置确认后，已启用的条目以带版本的本机配置保存。目录可以独立更新，已有会话仍引用原来的 Agent ID。
+
+## 产品形态
+
 **唯一的使用形态是桌面 App。** 没有面向用户的浏览器入口，登录窗口也只存在于 App 内；`pnpm dev` 是开发与自动化测试的入口，不是使用方式。验收范围见桌面报告，不把浏览器测试当作原生验收。
 
 ## 安装与登录
@@ -79,9 +90,7 @@ pnpm test:desktop
 
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
-- `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权移除的决策与冻结契约。
-
-侧边栏可以直接唤起本机的 Claude Code 或 Codex，通过 ACP 协议交互，Agent 用随包的只读 `weibo-im` CLI 自行查阅会话与消息。Agent 以 full access 运行且不弹权限确认，工作目录是应用数据目录下的 `agent/`。
+- `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权的原始决策。
 - `docs/testing/e2e-acceptance.md`：P0/P1 Given/When/Then 测试规范。
 - `docs/testing/task-breakdown.md`：Astro/Gemini 分工、接口合同。
 - `docs/testing/gemini-*-report.md`：前一轮历史实现记录，不是当前桌面验收依据。

@@ -58,6 +58,32 @@ export interface HarnessOptions {
   agentsTemplate?: string;
 }
 
+export function configureLocalAgent(
+  harness: AcpHarness,
+  env: Record<string, string> = {}
+): "custom-test" {
+  const id = "custom-test";
+  fs.writeFileSync(
+    path.join(harness.dataDir, "agent-profiles.json"),
+    JSON.stringify({
+      version: 1,
+      agents: [{
+        id,
+        name: "Local Test",
+        command: process.execPath,
+        args: [FIXTURE_PATH],
+        env: {
+          FAKE_ACP_STATE_FILE: "local-test.json",
+          FAKE_ACP_MODES: "default",
+          ...env,
+        },
+        version: "0.1",
+      }],
+    })
+  );
+  return id;
+}
+
 /**
  * Lays out `<root>/node_modules/<package>/{package.json,dist/index.js}` the way the packaged
  * `runtime/adapters` tree does, with the shim importing the fake agent. The runtime then

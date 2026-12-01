@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { parsePromptBody, parseSessionId, promptSession, readJsonBody } from "@/server/acp";
+import { parsePromptBody, parseSessionId, promptSession, readJsonBody, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import type { PromptResponse } from "@/types/agent";
 
@@ -11,6 +11,7 @@ interface RouteContext {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
+    requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
     const input = parsePromptBody(await readJsonBody(request));
     const { turnId } = await promptSession(id, input);

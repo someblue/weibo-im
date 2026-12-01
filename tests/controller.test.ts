@@ -104,6 +104,30 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
   });
 
+  it("opens the cited conversation and stops paging when its cited message arrives", async () => {
+    vi.mocked(transport.fetchMessages).mockImplementation(async request =>
+      request.maxMid
+        ? { ...page(String(request.id), [message("2021", 8)]), nextCursor: "90" }
+        : page(String(request.id))
+    );
+
+    await expect(controller.locateMessage("group:202", "2021")).resolves.toBe("found");
+    expect(controller.getSnapshot().selectedKey).toBe("group:202");
+    expect(controller.getSnapshot().conversations["group:202"].messages.map(row => row.id)).toEqual(["2021", "2023"]);
+    expect(vi.mocked(transport.fetchMessages).mock.calls.filter(([request]) => request.maxMid)).toHaveLength(1);
+  });
+
+  it("discards a citation lookup when the reader selects a different chat", async () => {
+    const pending = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);
+    const locating = controller.locateMessage("group:202", "2023");
+    controller.selectConversation("group:101");
+    pending.resolve(page("202"));
+
+    await expect(locating).resolves.toBe("superseded");
+    expect(controller.getSnapshot().selectedKey).toBe("group:101");
+  });
+
   it("retains polling messages when an older history request finishes later", async () => {
     const pending = deferred<transport.MessagesResponse>();
     vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);

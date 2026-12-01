@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
@@ -32,6 +32,8 @@ export default function Home() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [loginPending, setLoginPending] = useState<boolean>(false);
+  const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
+  const messageJumpRequest = useRef(0);
   const addToast = useCallback((toastData: Omit<ToastItem, "id">) => {
     const generatedId =
       "toast-" + String(Date.now()) + "-" + Math.random().toString(36).slice(2, 6);
@@ -64,6 +66,7 @@ export default function Home() {
     activeState,
     upstream,
     selectConversation,
+    locateMessage,
     loadHistory,
     extendHistory,
     markCurrentConversationAsRead,
@@ -135,12 +138,29 @@ export default function Home() {
   const handleExtendHistory = useCallback(() => {
     void extendHistory();
   }, [extendHistory]);
+  const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
+    const request = ++messageJumpRequest.current;
+    setMessageJump(null);
+    void locateMessage(key, messageId).then(outcome => {
+      if (messageJumpRequest.current !== request || outcome === "superseded") return;
+      if (outcome === "found") {
+        setMessageJump({ key, messageId });
+      } else {
+        addToast({
+          title: "定位原消息",
+          body: outcome === "loading" ? "聊天记录正在加载，请稍后再点一次。" : "在可用的聊天记录中找不到这条消息。",
+        });
+      }
+    });
+  }, [addToast, locateMessage]);
+  const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
         conversationKey={agentConversationKey}
         conversationName={selectedContact?.user.name ?? null}
+        onOpenMessage={handleOpenAgentMessage}
         conversations={
           <ConversationList
             contacts={contacts}
@@ -181,6 +201,8 @@ export default function Home() {
           openingLatestId={activeState.openingLatestId}
           searchExtending={activeState.searchExtending}
           searchExtendError={activeState.searchExtendError}
+          jumpToMessageId={messageJump?.key === selectedKey ? messageJump.messageId : undefined}
+          onMessageJump={handleMessageJump}
           onLoadHistory={loadHistory}
           // `extendHistory` takes an optional target count, so the click event must not be
           // forwarded into it as one.

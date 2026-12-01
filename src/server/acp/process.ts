@@ -1,10 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { ClientSideConnection, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
+import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
 import type * as acp from "@agentclientprotocol/sdk";
-import { sanitizeErrorMessage } from "@/server/weibo/errors";
+import { InvalidParamsError, sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AcpConfigOption, AgentSessionEvent } from "@/types/agent";
 import type { ResolvedAdapter } from "./adapters";
+import {
+  CODEX_DIAGNOSTIC_CAPABILITY,
+  CODEX_MODEL_UNAVAILABLE,
+  isCodexModelRejection,
+  readCodexDiagnostic,
+  readLegacyCodexChunk,
+  type CodexDiagnostic,
+} from "./codex-diagnostics";
 import { flattenConfigOptions, withCurrentMode } from "./config";
 import { buildChildEnvironment } from "./env";
 import { BoundedEventLog } from "./event-log";
@@ -38,6 +47,10 @@ export const DEFAULT_MAX_LOGGED_EVENTS = 20_000;
 export const DEFAULT_MAX_LOGGED_BYTES = 16 * 1024 * 1024;
 const STDERR_TAIL_LINES = 40;
 const STDERR_LINE_LIMIT = 400;
+const PERMISSION_TIMEOUT_MS = 120 * 1000;
+const MAX_PENDING_PERMISSIONS = 16;
+const MAX_PERMISSION_OPTIONS = 32;
+type PermissionEvent = Extract<AgentSessionEvent, { type: "permission_request" }>;
 
 export type ProcessState = "starting" | "ready" | "retiring" | "exited";
 export type RetireReason = "idle" | "closed" | "failed" | "crashed";
@@ -49,11 +62,17 @@ export interface ProcessListener {
 
 export interface ProcessHooks {
   onTitle?(managed: ManagedProcess, title: string): void;
+  onConfig?(managed: ManagedProcess): void;
   onExited?(managed: ManagedProcess, reason: RetireReason): void;
 }
 
 interface PendingPermission {
   resolve(response: acp.RequestPermissionResponse): void;
+}
+
+interface InteractivePermission extends PendingPermission {
+  event: PermissionEvent;
+  timer: NodeJS.Timeout;
 }
 
 export interface ManagedProcess {
@@ -64,7 +83,7 @@ export interface ManagedProcess {
   child: ChildProcess;
   connection: ClientSideConnection;
   state: ProcessState;
-  /** Settles once initialize, session setup and full-access mode have all completed. */
+  /** Settles once initialization and session setup have completed. */
   ready: Promise<void>;
   initializeResponse: acp.InitializeResponse | null;
   acpSessionId: string | null;
@@ -80,8 +99,9 @@ export interface ManagedProcess {
    */
   droppedEvents: number;
   listeners: Set<ProcessListener>;
-  turn: { turnId: string; cancelRequested: boolean } | null;
+  turn: { turnId: string; cancelRequested: boolean; legacyCodexFailure: CodexDiagnostic | null } | null;
   pendingPermissions: Set<PendingPermission>;
+  interactivePermissions: Map<string, InteractivePermission>;
   stderrTail: string[];
   connectionClosed: boolean;
   exitCode: number | null;
@@ -146,8 +166,9 @@ function stdinAsWebStream(child: ChildProcess): WritableStream<Uint8Array> {
 }
 
 export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
-  const environment = buildChildEnvironment(options.adapter.extraEnv);
-  const child = spawn(process.execPath, [options.adapter.entryPath], {
+  const adapter = options.adapter;
+  const environment = buildChildEnvironment(adapter.extraEnv, adapter.source === "builtin");
+  const child = spawn(adapter.command, adapter.args, {
     cwd: options.cwd,
     env: environment,
     stdio: ["pipe", "pipe", "pipe"],
@@ -183,6 +204,7 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     listeners: new Set(),
     turn: null,
     pendingPermissions: new Set(),
+    interactivePermissions: new Map(),
     stderrTail: [],
     connectionClosed: false,
     exitCode: null,
@@ -301,6 +323,13 @@ function handlePermissionRequest(
   managed: ManagedProcess,
   params: acp.RequestPermissionRequest
 ): Promise<acp.RequestPermissionResponse> {
+  if (params.sessionId !== managed.acpSessionId || !managed.turn ||
+      managed.turn.cancelRequested || managed.state !== "ready") {
+    return Promise.resolve({ outcome: { outcome: "cancelled" } });
+  }
+  if (managed.adapter.source !== "builtin") {
+    return requestInteractivePermission(managed, params);
+  }
   return new Promise<acp.RequestPermissionResponse>((resolve) => {
     const pending: PendingPermission = { resolve };
     managed.pendingPermissions.add(pending);
@@ -338,16 +367,105 @@ function handlePermissionRequest(
   });
 }
 
+function requestInteractivePermission(
+  managed: ManagedProcess,
+  params: acp.RequestPermissionRequest
+): Promise<acp.RequestPermissionResponse> {
+  const options = params.options
+    .slice(0, MAX_PERMISSION_OPTIONS)
+    .filter((option) => option.optionId.length > 0 && option.optionId.length <= 2048)
+    .map((option) => ({
+      id: option.optionId,
+      label: sanitizeErrorMessage(option.name).slice(0, 256),
+      kind: option.kind,
+    }));
+  if (options.length === 0 || managed.interactivePermissions.size >= MAX_PENDING_PERMISSIONS) {
+    return Promise.resolve({ outcome: { outcome: "cancelled" } });
+  }
+  const requestId = randomUUID();
+  const event: PermissionEvent = {
+    type: "permission_request",
+    sessionId: managed.sessionId,
+    requestId,
+    title: sanitizeErrorMessage(params.toolCall.title ?? params.toolCall.name ?? "Tool call").slice(0, 512),
+    options,
+  };
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finishInteractivePermission(managed, requestId, null), PERMISSION_TIMEOUT_MS);
+    timer.unref();
+    managed.interactivePermissions.set(requestId, { event, timer, resolve });
+    emitEvent(managed, event);
+  });
+}
+
+function finishInteractivePermission(
+  managed: ManagedProcess,
+  requestId: string,
+  optionId: string | null
+): void {
+  const request = managed.interactivePermissions.get(requestId);
+  if (!request) return;
+  managed.interactivePermissions.delete(requestId);
+  clearTimeout(request.timer);
+  request.resolve({
+    outcome: optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId },
+  });
+  emitEvent(managed, { type: "permission_resolved", sessionId: managed.sessionId, requestId });
+}
+
+export function resolveInteractivePermission(
+  managed: ManagedProcess,
+  requestId: string,
+  optionId: string | null
+): void {
+  const request = managed.interactivePermissions.get(requestId);
+  if (!request) throw new AcpError("This permission request is no longer pending", 404, "PERMISSION_NOT_PENDING");
+  if (optionId !== null && !request.event.options.some((option) => option.id === optionId)) {
+    throw new InvalidParamsError("The permission option was not offered by the agent");
+  }
+  finishInteractivePermission(managed, requestId, optionId);
+}
+
+export function pendingPermissionEvents(managed: ManagedProcess): PermissionEvent[] {
+  return [...managed.interactivePermissions.values()].map((permission) => permission.event);
+}
+
 function resolvePendingPermissions(managed: ManagedProcess): void {
   const pending = [...managed.pendingPermissions];
   managed.pendingPermissions.clear();
   for (const entry of pending) {
     entry.resolve({ outcome: { outcome: "cancelled" } });
   }
+  for (const requestId of managed.interactivePermissions.keys()) {
+    finishInteractivePermission(managed, requestId, null);
+  }
 }
 
 function recordSessionUpdate(managed: ManagedProcess, notification: acp.SessionNotification): void {
   const update = notification.update;
+  const codex = isCodexAdapter(managed);
+  if (codex) {
+    const typed = update.sessionUpdate === "session_info_update" ? readCodexDiagnostic(update._meta) : null;
+    if (typed) {
+      if (typed.severity === "warning") {
+        emitCodexNotice(managed, typed);
+      } else {
+        // Codex sends live terminal failures in the prompt response. A failure reported here
+        // belongs to another turn or is session scoped; never treat it as the active result.
+        emitEvent(managed, {
+          type: "session_error", sessionId: managed.sessionId, turnId: null,
+          code: typed.code, message: typed.message,
+        });
+      }
+      return;
+    }
+    const legacy = readLegacyCodexChunk(update);
+    if (legacy) {
+      if (legacy.severity === "warning") emitCodexNotice(managed, legacy);
+      else if (managed.turn) managed.turn.legacyCodexFailure = legacy;
+      return;
+    }
+  }
   switch (update.sessionUpdate) {
     case "session_info_update":
       if (typeof update.title === "string" && update.title.length > 0) {
@@ -355,7 +473,8 @@ function recordSessionUpdate(managed: ManagedProcess, notification: acp.SessionN
       }
       break;
     case "config_option_update":
-      managed.configOptions = flattenConfigOptions(update.configOptions);
+      managed.configOptions = flattenConfigOptions(update.configOptions, codex);
+      managed.hooks.onConfig?.(managed);
       break;
     case "current_mode_update":
       if (managed.modes) {
@@ -371,6 +490,18 @@ function recordSessionUpdate(managed: ManagedProcess, notification: acp.SessionN
     sessionId: managed.sessionId,
     turnId: managed.turn?.turnId ?? null,
     update,
+  });
+}
+
+export function isCodexAdapter(managed: ManagedProcess): boolean {
+  return managed.adapter.id === "codex" ||
+    /(^|\/)codex-acp$/.test(managed.initializeResponse?.agentInfo?.name ?? "");
+}
+
+function emitCodexNotice(managed: ManagedProcess, diagnostic: CodexDiagnostic): void {
+  emitEvent(managed, {
+    type: "session_notice", sessionId: managed.sessionId, turnId: managed.turn?.turnId ?? null,
+    code: diagnostic.code, message: diagnostic.message,
   });
 }
 
@@ -406,14 +537,15 @@ export function toAcpError(managed: ManagedProcess, error: unknown, label: strin
   if (error instanceof AcpError) {
     return error;
   }
+  if (error instanceof InvalidParamsError) {
+    return new AdapterError(error.message, error.errorCode, error.statusCode);
+  }
   if (managed.state === "exited" || managed.connectionClosed) {
     return new ProcessExitedError(describeExit(managed));
   }
   if (error instanceof RequestError) {
     if (error.code === -32000) {
-      return new AgentUnavailableError(
-        `${managed.adapter.name} requires authentication: ${error.message}`
-      );
+      return new AcpError(`${managed.adapter.name} requires authentication: ${error.message}`, 401, "AUTH_REQUIRED");
     }
     if (error.code === -32602) {
       return new AdapterError(`${label} rejected: ${error.message}`, "INVALID_PARAMS", 400);
@@ -428,17 +560,21 @@ export async function initializeAgent(managed: ManagedProcess): Promise<acp.Init
   const response = await withTimeout(
     managed,
     managed.connection.initialize({
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         session: { configOptions: { boolean: {} } },
+        _meta: CODEX_DIAGNOSTIC_CAPABILITY,
       },
       clientInfo: clientInfo(),
     }),
     INITIALIZE_TIMEOUT_MS,
     "initialize"
   );
+  if (response.protocolVersion !== PROTOCOL_VERSION) {
+    throw new AgentUnavailableError(`Unsupported ACP protocol version ${response.protocolVersion}`);
+  }
   managed.initializeResponse = response;
   return response;
 }
@@ -455,7 +591,7 @@ export async function createAgentSession(
   );
   managed.acpSessionId = response.sessionId;
   managed.modes = response.modes ?? null;
-  managed.configOptions = flattenConfigOptions(response.configOptions);
+  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
   return response;
 }
 
@@ -464,6 +600,9 @@ export async function loadAgentSession(
   acpSessionId: string,
   cwd: string
 ): Promise<acp.LoadSessionResponse> {
+  if (managed.adapter.source !== "builtin" && !managed.initializeResponse?.agentCapabilities?.loadSession) {
+    throw new AgentUnavailableError("This Agent does not support reopening a previous ACP session");
+  }
   managed.acpSessionId = acpSessionId;
   const response = await withTimeout(
     managed,
@@ -472,7 +611,7 @@ export async function loadAgentSession(
     "session.load"
   );
   managed.modes = response.modes ?? null;
-  managed.configOptions = flattenConfigOptions(response.configOptions);
+  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
   return response;
 }
 
@@ -499,7 +638,7 @@ export async function setConfigOption(
     CONFIG_TIMEOUT_MS,
     "session.set_config_option"
   );
-  managed.configOptions = flattenConfigOptions(response.configOptions);
+  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
   return managed.configOptions;
 }
 
@@ -518,9 +657,29 @@ export async function setMode(managed: ManagedProcess, modeId: string): Promise<
 }
 
 /** Sends the prompt; the returned promise settles when the agent ends the turn. */
-export function sendPrompt(managed: ManagedProcess, text: string): Promise<acp.PromptResponse> {
+export async function sendPrompt(managed: ManagedProcess, text: string): Promise<acp.PromptResponse> {
   const sessionId = requireAcpSessionId(managed);
-  return managed.connection.prompt({ sessionId, prompt: [{ type: "text", text }] });
+  try {
+    const response = await managed.connection.prompt({ sessionId, prompt: [{ type: "text", text }] });
+    if (!isCodexAdapter(managed) || response.stopReason === "cancelled") return response;
+    const failure = readCodexDiagnostic(response._meta) ?? managed.turn?.legacyCodexFailure;
+    if (failure?.severity === "error") {
+      throw new AcpError(failure.message, 502, failure.code);
+    }
+    return response;
+  } catch (error: unknown) {
+    if (isCodexAdapter(managed) && error instanceof RequestError) {
+      const legacy = managed.turn?.legacyCodexFailure;
+      if (legacy || isCodexModelRejection(error.message) || isCodexModelRejection(JSON.stringify(error.data) ?? "")) {
+        throw new AcpError(CODEX_MODEL_UNAVAILABLE, 502, "MODEL_UNAVAILABLE");
+      }
+      const message = error.code === -32000
+        ? "Codex 需要登录。请在 Codex 登录后重试。"
+        : "Codex 未能完成这次请求。请重试，或在 Agent 设置中检查 Codex 状态。";
+      throw new AcpError(message, 502, "PROMPT_FAILED");
+    }
+    throw error;
+  }
 }
 
 export async function cancelTurn(managed: ManagedProcess): Promise<void> {
@@ -603,7 +762,7 @@ export async function discardAgentSession(managed: ManagedProcess): Promise<void
 
 export function beginTurn(managed: ManagedProcess, turnId: string): void {
   clearIdleTimer(managed);
-  managed.turn = { turnId, cancelRequested: false };
+  managed.turn = { turnId, cancelRequested: false, legacyCodexFailure: null };
   emitEvent(managed, { type: "turn_start", sessionId: managed.sessionId, turnId });
 }
 

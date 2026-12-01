@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-acp-registry-agents"
+description = "Enables the list_acp_registry_agents command without any pre-configured scope."
+commands.allow = ["list_acp_registry_agents"]
+
+[[permission]]
+identifier = "deny-list-acp-registry-agents"
+description = "Denies the list_acp_registry_agents command without any pre-configured scope."
+commands.deny = ["list_acp_registry_agents"]

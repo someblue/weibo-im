@@ -353,7 +353,28 @@ export class ImController {
     this.cancelSelection();
     this.conversationAccess.set(key, ++this.accessSequence);
     this.publish({ selectedKey: key });
-    void this.loadConversation();
+    return this.loadConversation();
+  };
+
+  locateMessage = async (key: string, messageId: string) => {
+    if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) {
+      return "unavailable";
+    }
+    const initialLoad = this.snapshot.selectedKey === key ? undefined : this.selectConversation(key);
+    const generation = this.generation;
+    const selectionIsCurrent = () => this.running && this.generation === generation &&
+      this.snapshot.selectedKey === key;
+    await initialLoad;
+    if (!selectionIsCurrent()) return "superseded";
+    const view = this.snapshot.conversations[key];
+    if (!view) return "unavailable";
+    if (view.messages.some(message => getMessageId(message) === messageId)) return "found";
+    if (view.loading || view.loadingHistory || view.searchExtending) return "loading";
+    await this.extendHistory(500, messageId);
+    if (!selectionIsCurrent()) return "superseded";
+    return this.snapshot.conversations[key].messages.some(message => getMessageId(message) === messageId)
+      ? "found"
+      : "unavailable";
   };
 
   sendMessage = async (message: transport.SendMessageRequest): Promise<void> => {
@@ -431,7 +452,7 @@ export class ImController {
    * cancelled run can leave `searchExtending` true on the conversation it was serving; re-selecting
    * that conversation resets the whole view from EMPTY_VIEW.
    */
-  extendHistory = async (targetCount = 500) => {
+  extendHistory = async (targetCount = 500, targetMessageId?: string) => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
     if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
@@ -457,6 +478,7 @@ export class ImController {
         this.publish({ upstream: result.upstream });
         this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
           nextCursor: result.nextCursor });
+        if (targetMessageId && result.messages.some(message => getMessageId(message) === targetMessageId)) break;
       }
       if (!current()) return;
       this.patchView(key, { searchExtending: false });

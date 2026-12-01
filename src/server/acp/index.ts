@@ -27,6 +27,7 @@ export type { ManagedProcess } from "./process";
 export { listAgents, resetProbeCache } from "./probe";
 export {
   acquireProcess,
+  answerSessionPermission,
   cancelSession,
   closeSession,
   createSession,
@@ -39,8 +40,10 @@ export {
 export { SSE_HEADERS, createEventStream, encodeSseEvent } from "./sse";
 export {
   parseCreateSessionBody,
+  parsePermissionBody,
   parsePromptBody,
   parseSessionId,
   parseSetConfigBody,
   readJsonBody,
+  requireAgentRequestOrigin,
 } from "./validation";

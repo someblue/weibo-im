@@ -20,24 +20,20 @@ async function openPanel(page: Page): Promise<void> {
   await expect(page.getByTestId("agent-panel")).toBeVisible();
 }
 
-/** Creates a session on the fake Claude adapter and waits for its stream to go live. */
-async function createSession(page: Page): Promise<void> {
-  if (!(await page.getByTestId("agent-new-session-form").isVisible())) {
-    await page.getByTestId("agent-new-session").click();
-  }
+async function selectClaude(page: Page): Promise<void> {
+  await page.getByTestId("agent-select").click();
   const claude = page.getByTestId("agent-choice-claude");
   await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
   await claude.click();
-  await page.getByTestId("agent-create-submit").click();
-  await expect(page.getByTestId("agent-transcript")).toBeVisible({ timeout: AGENT_TIMEOUT });
-  await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
-    timeout: AGENT_TIMEOUT,
-  });
 }
 
 async function send(page: Page, text: string): Promise<void> {
   await page.getByTestId("agent-composer-input").fill(text);
-  await page.getByTestId("agent-send").click();
+  await page.getByTestId("agent-send").click({ timeout: AGENT_TIMEOUT });
+}
+
+async function showHistory(page: Page) {
+  await page.getByTestId("agent-history-toggle").click();
 }
 
 function transcript(page: Page) {
@@ -65,11 +61,16 @@ async function chooseOption(page: Page, testId: string, label: string): Promise<
 
 test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   test("AGT-01: create a session, stream a turn and see the reply", async ({ page }, testInfo: TestInfo) => {
+    let sessionCreations = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/agent/sessions") sessionCreations++;
+    });
     await openPanel(page);
-    await createSession(page);
+    await selectClaude(page);
 
-    // A brand new session has no transcript until the first prompt.
+    // The composer is immediately usable without an empty persisted session.
     await expect(page.getByTestId("agent-entry-text")).toHaveCount(0);
+    expect(sessionCreations).toBe(0);
 
     await send(page, "帮我看看这个群在聊什么");
     // The prompt is echoed locally; the adapter only replays it on `session/load`.
@@ -78,13 +79,16 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-entry-user")).not.toContainText("weibo-im-context");
 
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
+    await expect(page.getByTestId("agent-panel").getByText("已连接", { exact: true })).toHaveCount(0);
     // The server injected the IM binding, so the agent saw the conversation identity.
     await expect(transcript(page)).toContainText("group:101");
     // The turn finished normally: the stop button is gone and the busy line cleared.
     await expect(page.getByTestId("agent-send")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId("agent-busy")).toHaveCount(0);
+    expect(sessionCreations).toBe(1);
 
     // The session index picked up the title derived from the first prompt.
+    await showHistory(page);
     await expect(page.getByTestId("agent-session-list")).toContainText("帮我看看这个群在聊什么", {
       timeout: 15000,
     });
@@ -97,7 +101,6 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
   test("AGT-02: the stop button cancels a running turn", async ({ page }) => {
     await openPanel(page);
-    await createSession(page);
 
     // `[hang]` makes the fake agent wait for `session/cancel` before it answers.
     await send(page, "[hang] 慢慢想");
@@ -116,7 +119,6 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
   test("AGT-03: a permission request is one transcript line and never a dialog", async ({ page }) => {
     await openPanel(page);
-    await createSession(page);
 
     let dialogs = 0;
     page.on("dialog", (dialog) => {
@@ -139,11 +141,11 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }, testInfo: TestInfo) => {
     await openPanel(page);
-    await createSession(page);
     await send(page, "[title:回放验收] 第一轮提问");
     // The question is on screen as the user's own bubble from the moment it is sent.
     await expect(page.getByTestId("agent-entry-user")).toContainText("第一轮提问");
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
+    await showHistory(page);
     await expect(page.getByTestId("agent-session-list")).toContainText("回放验收", { timeout: 15000 });
 
     await page.reload();
@@ -151,11 +153,12 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-panel")).toBeVisible();
 
     // The panel stays open. The transcript is replayed from the event stream.
+    await showHistory(page);
     const historic = page.getByTestId("agent-session-list").getByText("回放验收");
     await expect(historic).toBeVisible({ timeout: 15000 });
     await historic.click();
 
-    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+    await expect(page.getByTestId("agent-panel")).toHaveAttribute("data-agent-phase", "live", {
       timeout: AGENT_TIMEOUT,
     });
     // The adapter is still alive, so the replay is its in-memory event log, which holds the
@@ -173,13 +176,12 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }, testInfo: TestInfo) => {
     await openPanel(page);
-    await createSession(page);
     await send(page, "第一轮已落盘");
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
 
     // `[crash]` kills the adapter mid-turn, which is the `PROCESS_EXITED` path.
     await send(page, "[crash]");
-    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "disconnected", {
+    await expect(page.getByTestId("agent-panel")).toHaveAttribute("data-agent-phase", "disconnected", {
       timeout: 15000,
     });
     await expect(page.getByTestId("agent-disconnected")).toBeVisible();
@@ -192,7 +194,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     // Reconnecting respawns the adapter and replays through `session/load`, which is the only
     // path that carries the user's own messages back.
     await page.getByTestId("agent-reconnect").click();
-    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+    await expect(page.getByTestId("agent-panel")).toHaveAttribute("data-agent-phase", "live", {
       timeout: AGENT_TIMEOUT,
     });
     // The replay rebuilt the transcript instead of appending to it: the first prompt comes
@@ -208,15 +210,13 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }, testInfo: TestInfo) => {
     await openPanel(page);
-    await createSession(page);
     await send(page, "会话甲的提问");
     await expect(page.getByTestId("agent-entry-user")).toContainText("会话甲的提问");
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
 
     await page.getByTestId("agent-new-session").click();
-    await createSession(page);
     // The second session starts empty even though the first one is still alive.
-    await expect(transcript(page)).not.toContainText("会话甲的提问");
+    await expect(transcript(page)).toHaveCount(0);
     await send(page, "会话乙的提问");
     await expect(page.getByTestId("agent-entry-user")).toContainText("会话乙的提问");
     await expect(transcript(page)).toContainText("echo:", { timeout: 15000 });
@@ -225,10 +225,11 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     // Back to the first session: its adapter is still alive, so the replay is the event log,
     // which carries the answer but not the question. The panel has to bring its own copy of
     // what the user asked, or the agent is left answering something nobody can see.
+    await showHistory(page);
     const first = page.getByTestId("agent-session-list").getByText("会话甲的提问");
     await expect(first).toBeVisible({ timeout: 15000 });
     await first.click();
-    await expect(page.getByTestId("agent-phase")).toHaveAttribute("data-phase", "live", {
+    await expect(page.getByTestId("agent-panel")).toHaveAttribute("data-agent-phase", "live", {
       timeout: AGENT_TIMEOUT,
     });
     await expect(page.getByTestId("agent-entry-user")).toHaveCount(1);
@@ -245,7 +246,6 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }, testInfo: TestInfo) => {
     await openPanel(page);
-    await createSession(page);
 
     // `[rich]` makes the fake agent emit a thought chunk and a tool call that completes.
     await send(page, "[rich] 帮我整理一下");
@@ -288,7 +288,6 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }, testInfo: TestInfo) => {
     await openPanel(page);
-    await createSession(page);
 
     // `[markdown]` streams one reply covering every construct the transcript renders.
     await send(page, "[markdown] 帮我总结这个群");
@@ -329,7 +328,6 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     page,
   }) => {
     await openPanel(page);
-    await createSession(page);
 
     await send(page, "[unsafe-markdown] 看看这些");
 
@@ -410,20 +408,88 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
-    await createSession(page);
+    await expect(page.getByTestId("agent-draft-model-select")).toContainText("跟随 Agent 默认", { timeout: AGENT_TIMEOUT });
+    const draftOptions = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent/agents/claude/options");
+    await chooseOption(page, "agent-draft-model-select", "Smart · Smart 1");
+    expect((await draftOptions).ok()).toBe(true);
+    const draftEffort = page.getByTestId("agent-draft-effort-select");
+    await expect(draftEffort).toHaveAccessibleName("推理强度");
+    await draftEffort.click();
+    await expect(page.getByRole("option")).toHaveText(["跟随 Agent 默认", "medium", "high", "max"]);
+    await page.getByRole("option", { name: "max", exact: true }).click();
+
+    await send(page, "Check model choices");
+    await expect(page.getByTestId("agent-entry-text").first()).toBeVisible({ timeout: AGENT_TIMEOUT });
 
     const model = page.getByTestId("agent-model-select");
     await expect(model).toBeVisible({ timeout: 15000 });
-    await chooseOption(page, "agent-model-select", "Smart · Smart 1");
-    await expect(model).toContainText("Smart 1", { timeout: 15000 });
+    await expect(model).toContainText("Smart 1");
+    await expect(page.getByTestId("agent-effort-select")).toContainText("max");
+    await chooseOption(page, "agent-model-select", "Fast · Fast 1");
+    await expect(model).toContainText("Fast 1", { timeout: 15000 });
 
     // The fake agent cascades the effort choices from the model, proving the round trip landed.
     await page.getByTestId("agent-effort-select").click();
-    await expect(page.getByRole("option")).toHaveText(["medium", "high", "max"]);
+    await expect(page.getByRole("option")).toHaveText(["low", "medium", "high"]);
     await page.keyboard.press("Escape");
 
     await page.getByTestId("agent-panel-toggle").click();
     await expect(page.getByTestId("agent-panel")).toHaveCount(0);
     await expect(page.getByTestId("message-pane")).toBeVisible();
+  });
+
+  test("a copied prompt and the first ACP turn both use the draft's original scope", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.route("**/api/agent/cli", (route) => route.fulfill({
+      json: { ok: true, command: "/Applications/Weibo IM.app/Contents/Resources/CLI/weibo-im", server: "http://127.0.0.1:43183" },
+    }));
+    await openPanel(page);
+    await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
+    await page.getByTestId("agent-composer-input").fill("挑出今天的待办。");
+    await page.getByTestId("conversation-group-202").click();
+    await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
+    await expect(page.getByTestId("agent-rebind-scope")).toBeVisible();
+
+    await expect(page.getByTestId("agent-panel").locator("header").getByText("用自己的 Agent")).toHaveCount(0);
+    await page.getByTestId("agent-panel").locator("footer").getByRole("button", { name: "用自己的 Agent" }).click();
+    await expect(page.getByTestId("agent-handoff-scope")).toContainText("河湾读书群");
+    await expect(page.getByTestId("agent-handoff-question")).toContainText("挑出今天的待办。");
+    const preview = page.getByTestId("agent-prompt-text");
+    await expect(preview).toHaveValue(/挑出今天的待办。[\s\S]*messages 'group:101'/);
+    await expect(preview).not.toHaveValue(/group:202/);
+    await page.getByTestId("agent-prompt-confirm-copy").click();
+    await expect(page.getByTestId("agent-prompt-dialog")).toContainText("已复制");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await preview.inputValue());
+    await page.keyboard.press("Escape");
+
+    const firstPrompt = page.waitForRequest((request) => request.method() === "POST" && /\/api\/agent\/sessions\/[^/]+\/prompt$/.test(new URL(request.url()).pathname));
+    await page.getByTestId("agent-send").click({ timeout: AGENT_TIMEOUT });
+    expect((await firstPrompt).postDataJSON()).toEqual({ text: "挑出今天的待办。", conversationKey: "group:101" });
+    await expect(transcript(page)).toContainText("echo:", { timeout: AGENT_TIMEOUT });
+    await page.getByTestId("agent-rebind-scope").click();
+    await expect(page.getByTestId("agent-scope")).toContainText("河湾分享群");
+  });
+
+  test("opens an exact original message from an answer citation", async ({ page }) => {
+    await openPanel(page);
+    await send(page, "[查看分享群消息](weibo-im://message/group:202/2001)");
+    await transcript(page).getByRole("button", { name: "查看分享群消息" }).click({ timeout: AGENT_TIMEOUT });
+    await expect(page.getByTestId("message-2001")).toBeVisible();
+  });
+
+  test("an external handoff is available without an installed ACP Agent", async ({ page }) => {
+    await page.route("**/api/agent/agents", (route) => route.fulfill({ json: { ok: true, agents: [] } }));
+    await page.route("**/api/agent/cli", (route) => route.fulfill({
+      json: { ok: true, command: "/Applications/Weibo IM.app/Contents/Resources/CLI/weibo-im", server: "http://127.0.0.1:43183" },
+    }));
+    await openPanel(page);
+    await expect(page.getByTestId("agent-select")).toContainText("未安装 ACP Agent");
+    await page.getByTestId("agent-composer-input").fill("总结待办。");
+    await expect(page.getByTestId("agent-send")).toBeDisabled();
+
+    await page.getByRole("button", { name: "用自己的 Agent" }).click();
+    await expect(page.getByRole("dialog", { name: "用自己的 Agent" })).toContainText("这台 Mac 上能执行命令");
+    await expect(page.getByTestId("agent-handoff-question")).toContainText("总结待办。");
+    await expect(page.getByRole("button", { name: "复制指令" })).toBeEnabled();
   });
 });

@@ -3,6 +3,7 @@
 import React from "react";
 import { Streamdown, defaultRemarkPlugins, type Components } from "streamdown";
 import { cn } from "@/lib/utils";
+import type { ConversationKey } from "@/types/api";
 
 /**
  * Markdown for agent output.
@@ -22,16 +23,28 @@ interface AgentMarkdownProps {
   /** `thinking` runs one step smaller and muted, matching the collapsed reasoning block. */
   variant?: "message" | "thinking";
   className?: string;
+  onOpenMessage?: OpenAgentMessage;
 }
+
+export type OpenAgentMessage = (key: ConversationKey, messageId: string) => void;
 
 /** The subset of mdast this file walks; pulling in `@types/mdast` for two fields is not worth it. */
 interface MarkdownNode {
   type: string;
   value?: string;
   children?: MarkdownNode[];
+  url?: string;
 }
 
 const BLOCK_CONTAINERS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
+const MESSAGE_LINK_PATTERN = /^(?:weibo-im:\/\/message\/|#weibo-im-message\/)(group|dm):([0-9]{1,32})\/([0-9]{1,32})$/;
+
+function messageReference(url: string) {
+  const match = MESSAGE_LINK_PATTERN.exec(url);
+  if (!match) return null;
+  const key: ConversationKey = match[1] === "group" ? `group:${match[2]}` : `dm:${match[2]}`;
+  return { key, messageId: match[3] };
+}
 
 /**
  * Renders raw HTML as literal text instead of parsing it.
@@ -50,6 +63,10 @@ const BLOCK_CONTAINERS = new Set(["root", "blockquote", "listItem", "footnoteDef
 function remarkLiteralHtml() {
   return (tree: MarkdownNode) => {
     const walk = (node: MarkdownNode) => {
+      if (node.type === "link" && node.url) {
+        const source = messageReference(node.url);
+        if (source) node.url = `#weibo-im-message/${source.key}/${source.messageId}`;
+      }
       if (!node.children) {
         return;
       }
@@ -83,14 +100,35 @@ const markdownComponents: Components = {
 // lists, strikethrough) has to be carried over explicitly.
 const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkLiteralHtml];
 
-export function AgentMarkdown({ content, variant = "message", className }: AgentMarkdownProps) {
+export function AgentMarkdown({ content, variant = "message", className, onOpenMessage }: AgentMarkdownProps) {
+  const components = React.useMemo<Components>(() => {
+    if (!onOpenMessage) return markdownComponents;
+    return {
+      ...markdownComponents,
+      a: function AgentAnswerLink({ href, children }) {
+        const source = typeof href === "string" ? messageReference(href) : null;
+        if (source) {
+          return (
+            <button
+              type="button"
+              className="font-medium text-primary underline-offset-3 hover:underline focus-visible:outline-ring"
+              onClick={() => onOpenMessage(source.key, source.messageId)}
+            >
+              {children}
+            </button>
+          );
+        }
+        return <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-3">{children}</a>;
+      },
+    };
+  }, [onOpenMessage]);
   return (
     // The typographic scale lives in `globals.css` under `[data-agent-markdown]`: Streamdown's
     // own classes are written for a full-width page, and retuning them in one place beats
     // re-implementing a dozen renderers through the `components` prop.
     <div data-agent-markdown={variant} className={cn("min-w-0", className)}>
       <Streamdown
-        components={markdownComponents}
+        components={components}
         remarkPlugins={remarkPlugins}
         // A sidebar this narrow has no room for copy / download / fullscreen affordances, and the
         // syntax highlighter is an optional plugin we deliberately do not install.

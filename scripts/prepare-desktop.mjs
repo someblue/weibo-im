@@ -29,7 +29,16 @@ rmSync(path.join(root, ".next/standalone"), { recursive: true, force: true });
 execFileSync("pnpm", ["build:cli"], { stdio: "inherit" });
 execFileSync("pnpm", ["build"], { stdio: "inherit" });
 mkdirSync(runtime, { recursive: true });
-cpSync(".next/standalone", path.join(runtime, "server"), { recursive: true, verbatimSymlinks: true });
+// Next traces runtime filesystem expressions conservatively. Ship only the compiled server,
+// its dependencies and the single workspace template that the Agent reads at runtime.
+const server = path.join(runtime, "server");
+mkdirSync(server, { recursive: true });
+for (const entry of [".next", "node_modules", "package.json", "server.js"]) {
+  cpSync(path.join(".next/standalone", entry), path.join(server, entry), { recursive: true, verbatimSymlinks: true });
+}
+const template = "resources/agent-workspace/AGENTS.md";
+mkdirSync(path.dirname(path.join(server, template)), { recursive: true });
+cpSync(path.join(".next/standalone", template), path.join(server, template));
 cpSync(".next/static", path.join(runtime, "server/.next/static"), { recursive: true });
 cpSync("public", path.join(runtime, "server/public"), { recursive: true });
 cpSync(process.execPath, path.join(runtime, "node"));

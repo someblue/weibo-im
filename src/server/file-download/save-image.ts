@@ -47,8 +47,9 @@ export async function openOriginalImage(url: string, cookie?: string): Promise<v
   });
   const directory = await previewDirectory;
   const digest = createHash("sha256").update(image.bytes).digest("hex");
-  const destination = path.join(directory, `${digest}.${extension}`);
-  const temporary = path.join(directory, `${randomUUID()}.part`);
+  // The OS creates both paths at runtime in a private temporary directory.
+  const destination = path.join(/* turbopackIgnore: true */ directory, `${digest}.${extension}`);
+  const temporary = path.join(/* turbopackIgnore: true */ directory, `${randomUUID()}.part`);
   try {
     await writeFile(temporary, image.bytes, { mode: 0o600, flag: "wx" });
     // Concurrent opens publish complete, identical bytes at the same path.

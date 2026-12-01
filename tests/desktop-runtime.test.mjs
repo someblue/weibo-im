@@ -89,6 +89,12 @@ after(async () => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
+test("the distributed server contains only runtime directories and its Agent template", () => {
+  const server = path.join(directory, "server");
+  assert.deepEqual(readdirSync(server).sort(), [".next", "node_modules", "package.json", "public", "resources", "server.js"]);
+  assert.deepEqual(readdirSync(path.join(server, "resources", "agent-workspace")), ["AGENTS.md"]);
+});
+
 test("relocated bundled Node serves exact build without system Node, pnpm, port 3000, tokens, or cookies", async () => {
   const response = await fetch(`${origin}/api/desktop/health`);
   assert.equal(response.status, 200);

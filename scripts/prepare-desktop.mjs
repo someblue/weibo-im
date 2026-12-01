@@ -65,7 +65,17 @@ function inventory(directory) {
       manifest.files[path.relative(runtime, filename)] = `symlink:${readlinkSync(filename)}`;
     } else if (lstatSync(filename).isDirectory()) inventory(filename);
     else {
-      const bytes = readFileSync(filename);
+      let bytes = readFileSync(filename);
+      // The manifest describes the exact bytes that ship, including nested Developer ID seals.
+      if (process.env.APPLE_SIGNING_IDENTITY && bytes.length >= 4 &&
+          ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf"].includes(bytes.subarray(0, 4).toString("hex")) &&
+          execFileSync("file", ["-b", filename], { encoding: "utf8" }).includes("Mach-O")) {
+        const jit = ["node", "claude", "bun"].includes(path.basename(filename));
+        execFileSync("codesign", ["--force", "--options", "runtime", "--timestamp",
+          ...(jit ? ["--entitlements", "src-tauri/runtime-entitlements.plist"] : []),
+          "--sign", process.env.APPLE_SIGNING_IDENTITY, filename], { stdio: "inherit" });
+        bytes = readFileSync(filename);
+      }
       if (privateCookie && bytes.includes(Buffer.from(privateCookie))) throw new Error("Credential entered payload");
       manifest.files[path.relative(runtime, filename)] = createHash("sha256").update(bytes).digest("hex");
     }

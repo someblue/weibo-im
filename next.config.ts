@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
   // The ACP SDK is ESM and only ever runs in Node; keep it out of the server bundle.
   serverExternalPackages: ["@agentclientprotocol/sdk"],
   outputFileTracingExcludes: {
-    "/*": ["./.local/**/*", "./.env*", "./.git/**/*", "./test-results/**/*", "./docs/**/*", "./tests/**/*", "./gemini-*.log", "./src-tauri/**/*", "./artifacts/**/*"],
+    "/*": ["./.local/**/*", "./log/**/*", "./.github/**/*", "./.env*", "./.git/**/*", "./test-results/**/*", "./docs/**/*", "./tests/**/*", "./gemini-*.log", "./src-tauri/**/*", "./artifacts/**/*"],
   },
   // The agent workspace template is read through `fs` at runtime (ADR-0003 D7), so nothing in
   // the module graph points at it. Pinning it here keeps it in the standalone payload no matter

@@ -1,0 +1,88 @@
+name: macOS release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+      - uses: pnpm/action-setup@v4
+      - name: Check release version and architecture
+        run: |
+          test "$(uname -m)" = arm64
+          node --input-type=module - <<'JS'
+          import fs from 'node:fs';
+          const version = process.env.GITHUB_REF_NAME.slice(1);
+          for (const path of ['package.json','src-tauri/tauri.conf.json']) {
+            if (JSON.parse(fs.readFileSync(path)).version !== version) process.exit(1);
+          }
+          if (!fs.existsSync(`docs/releases/${version}.md`)) process.exit(1);
+          JS
+          test "v$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r '.packages[0].version')" = "$GITHUB_REF_NAME"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install chromium webkit
+      - name: Import signing identity and register notarization credentials
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keypass=$(openssl rand -hex 32)
+          security create-keychain -p "$keypass" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keypass" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keypass" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application:/{print $2;exit}')
+          test -n "$identity"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          xcrun notarytool store-credentials weibo-release --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD"
+      - run: pnpm tauri:build
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+      - run: command -v minisign >/dev/null || brew install minisign
+      - name: Verify DMG and sign updater archive
+        env:
+          NOTARY_PROFILE: weibo-release
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash scripts/package-macos.sh release dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: dist/release/
+          retention-days: 3
+          compression-level: 0
+  draft:
+    needs: package
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: dist/release
+      - name: Create draft with verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist/release && sha256sum --check SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md" dist/release/*

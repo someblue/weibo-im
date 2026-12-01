@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { version } from "../../../package.json";
+import { Button } from "@/components/ui/button";
 import type { HealthResponse } from "@/types/api";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -26,7 +28,7 @@ function formatStamp(iso: string | null | undefined): string | null {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-export function BuildStamp() {
+export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string | null }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
   useEffect(() => {
@@ -46,21 +48,27 @@ export function BuildStamp() {
     };
   }, []);
 
-  if (!health) {
-    return null;
-  }
 
-  const packaged = health.revision !== "development";
+  const packaged = health && health.revision !== "development";
   const shortRevision = packaged ? health.revision.slice(0, 7) : "dev";
-  const builtAt = formatStamp(health.builtAt);
-  const commitAt = formatStamp(health.commitAt);
+  const builtAt = formatStamp(health?.builtAt);
+  const commitAt = formatStamp(health?.commitAt);
 
   const summary = packaged
     ? [shortRevision, builtAt && `构建 ${builtAt}`].filter(Boolean).join(" · ")
     : "开发模式";
 
-  return (
-    <Tooltip>
+  const issue = new URL("https://github.com/someblue/weibo-im/issues/new");
+  issue.searchParams.set("template", "bug_report.yml");
+  const details = [`Weibo IM ${version}`];
+  if (health) details.push(`Build: ${health.buildId}`, `Revision: ${health.revision}`);
+  if (contactsErrorCode && ["SESSION_EXPIRED", "SESSION_MISSING", "UPSTREAM_TIMEOUT", "PROTOCOL_ERROR", "UPSTREAM_BUSINESS_ERROR", "UPSTREAM_ERROR"].includes(contactsErrorCode)) {
+    details.push(`Contacts: ${contactsErrorCode}`);
+  }
+  issue.searchParams.set("diagnostics", details.join("\n"));
+
+  return <>
+    {health && <Tooltip>
       <TooltipTrigger
         render={
           <p
@@ -80,6 +88,9 @@ export function BuildStamp() {
           <span>build {health.buildId}</span>
         </span>
       </TooltipContent>
-    </Tooltip>
-  );
+    </Tooltip>}
+    <Button nativeButton={false} size="sm" variant="ghost" render={<a href={issue.href} target="_blank" rel="noopener noreferrer" />}>
+      反馈问题 ↗
+    </Button>
+  </>;
 }

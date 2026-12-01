@@ -223,6 +223,7 @@ export default function Home() {
         settings={settings}
         onUpdateSettings={setSettings}
         accountId={accountId || null}
+        contactsErrorCode={contactsErrorCode}
         onLogin={handleLogin}
         onLogout={handleLogout}
         loginPending={loginPending}

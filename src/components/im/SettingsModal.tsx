@@ -35,6 +35,7 @@ interface SettingsModalProps {
   onUpdateSettings: (newSettings: IMSettings) => void;
   /** Null before the first successful contacts read; the account namespace once signed in. */
   accountId?: string | null;
+  contactsErrorCode?: string | null;
   onLogin?: () => void;
   onLogout?: () => void;
   loginPending?: boolean;
@@ -113,6 +114,7 @@ export function SettingsModal({
   settings,
   onUpdateSettings,
   accountId = null,
+  contactsErrorCode,
   onLogin,
   onLogout,
   loginPending = false,
@@ -317,7 +319,7 @@ export function SettingsModal({
         )}
 
         <DialogFooter className="border-t border-border bg-background p-3.5">
-          <BuildStamp />
+          <BuildStamp contactsErrorCode={contactsErrorCode} />
           <DialogClose render={<Button type="button" size="sm" />}>完成</DialogClose>
         </DialogFooter>
       </DialogContent>

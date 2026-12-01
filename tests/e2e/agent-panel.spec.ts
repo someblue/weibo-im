@@ -448,7 +448,10 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await page.getByTestId("agent-composer-input").fill("挑出今天的待办。");
     await page.getByTestId("conversation-group-202").click();
     await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
-    await expect(page.getByTestId("agent-rebind-scope")).toBeVisible();
+    const input = page.getByTestId("agent-composer-input");
+    await input.fill("挑出今天的待办。$分享");
+    await page.getByRole("option", { name: "河湾分享群" }).click();
+    await expect(input).toHaveValue("挑出今天的待办。");
 
     await expect(page.getByTestId("agent-panel").locator("header").getByText("用自己的 Agent")).toHaveCount(0);
     await page.getByTestId("agent-panel").locator("footer").getByRole("button", { name: "用自己的 Agent" }).click();
@@ -456,7 +459,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-handoff-question")).toContainText("挑出今天的待办。");
     const preview = page.getByTestId("agent-prompt-text");
     await expect(preview).toHaveValue(/挑出今天的待办。[\s\S]*messages 'group:101'/);
-    await expect(preview).not.toHaveValue(/group:202/);
+    await expect(preview).toHaveValue(/messages 'group:202'/);
     await page.getByTestId("agent-prompt-confirm-copy").click();
     await expect(page.getByTestId("agent-prompt-dialog")).toContainText("已复制");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await preview.inputValue());
@@ -464,9 +467,10 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
     const firstPrompt = page.waitForRequest((request) => request.method() === "POST" && /\/api\/agent\/sessions\/[^/]+\/prompt$/.test(new URL(request.url()).pathname));
     await page.getByTestId("agent-send").click({ timeout: AGENT_TIMEOUT });
-    expect((await firstPrompt).postDataJSON()).toEqual({ text: "挑出今天的待办。", conversationKey: "group:101" });
+    expect((await firstPrompt).postDataJSON()).toEqual({ text: "挑出今天的待办。", conversationKeys: ["group:101", "group:202"] });
     await expect(transcript(page)).toContainText("echo:", { timeout: AGENT_TIMEOUT });
-    await page.getByTestId("agent-rebind-scope").click();
+    await page.getByRole("button", { name: "移除 河湾读书群" }).click();
+    await expect(page.getByTestId("agent-scope")).not.toContainText("河湾读书群");
     await expect(page.getByTestId("agent-scope")).toContainText("河湾分享群");
   });
 

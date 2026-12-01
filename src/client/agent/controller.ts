@@ -12,6 +12,7 @@ import {
 import type {
   AcpConfigOption,
   AgentDescriptor,
+  ConversationReference,
   AgentId,
   AgentSessionEvent,
   AgentSessionRecord,
@@ -37,10 +38,7 @@ export type SessionPhase =
   /** The session cannot be loaded at all; the panel offers a new one instead. */
   | "unavailable";
 
-export interface AgentConversationScope {
-  key: ConversationKey | null;
-  name: string | null;
-}
+export type AgentConversationScope = ConversationReference[];
 
 export type AgentPermissionRequest = Extract<AgentSessionEvent, { type: "permission_request" }>;
 
@@ -200,7 +198,6 @@ export class AgentController {
    */
   private pendingPrompts = new Map<string, PendingPrompt[]>();
   private sessionDrafts = new Map<string, Pick<AgentSessionView, "draft" | "draftScope">>();
-  private scopeNames = new Map<ConversationKey, string>();
   /** Counter for the local ids of pending prompts, so two sends never share an entry key. */
   private localPrompts = 0;
 
@@ -231,9 +228,6 @@ export class AgentController {
 
   configure = (options: AgentControllerOptions) => {
     this.options = options;
-    if (options.conversationKey && options.conversationName) {
-      this.scopeNames.set(options.conversationKey, options.conversationName);
-    }
   };
 
   private publish(patch: Partial<AgentSnapshot>) {
@@ -327,6 +321,9 @@ export class AgentController {
       return;
     }
     this.running = true;
+    if (this.options.conversationKey && !this.snapshot.newDraftScope && !this.snapshot.view) {
+      this.publish({ newDraftScope: this.currentConversationScope() });
+    }
     void this.refreshAgents(false);
     void this.refreshSessions();
     // Reopening the panel resubscribes; the replay rebuilds whatever the transcript held.
@@ -443,7 +440,7 @@ export class AgentController {
   }
 
   openComposer = () => {
-    this.publish({ composing: true, createError: null });
+    this.publish({ composing: true, createError: null, newDraftScope: this.snapshot.newDraftScope ?? this.currentConversationScope() });
     if (this.snapshot.agents.length === 0 && !this.snapshot.agentsLoading) {
       void this.refreshAgents(false);
     }
@@ -540,7 +537,7 @@ export class AgentController {
           agentId: draft.agentId,
           model: draft.model ?? undefined,
           effort: draft.effort ?? undefined,
-          conversationKey: scope.key ?? undefined,
+          conversationKey: scope[0]?.key,
         },
         { signal: request.signal }
       );
@@ -917,21 +914,13 @@ export class AgentController {
 
   // --- Composing --------------------------------------------------------------------------
 
-  currentConversationScope = (): AgentConversationScope => ({
-    key: this.options.conversationKey,
-    name: this.options.conversationName ?? null,
-  });
+  currentConversationScope = (): AgentConversationScope => this.options.conversationKey
+    ? [{ key: this.options.conversationKey, name: this.options.conversationName ?? null }]
+    : [];
 
   composerScope = (current = this.currentConversationScope()): AgentConversationScope => {
     const { composing, view, newDraftScope } = this.snapshot;
-    if (composing || !view) {
-      return newDraftScope ?? current;
-    }
-    if (view.draftScope) {
-      return view.draftScope;
-    }
-    const key = view.record?.conversationKey;
-    return key && key !== current.key ? { key, name: this.scopeNames.get(key) ?? null } : current;
+    return (composing || !view ? newDraftScope : view.draftScope) ?? current;
   };
 
   private updateSessionDraft(sessionId: string, draft: string, draftScope: AgentConversationScope | null) {
@@ -955,7 +944,7 @@ export class AgentController {
 
   updateDraft = (draft: string) => {
     const { composing, view } = this.snapshot;
-    const scope = draft.trim() ? this.composerScope() : null;
+    const scope = this.composerScope();
     if (composing || !view) {
       this.publish({ newDraft: draft, newDraftScope: scope, createError: null });
       return;
@@ -963,10 +952,9 @@ export class AgentController {
     this.updateSessionDraft(view.sessionId, draft, scope);
   };
 
-  rebindDraft = () => {
+  setDraftScope = (scope: AgentConversationScope) => {
     if (this.snapshot.creating) return;
     const { composing, view } = this.snapshot;
-    const scope = this.currentConversationScope();
     if (composing || !view) {
       this.publish({ newDraftScope: scope });
       return;
@@ -1028,7 +1016,7 @@ export class AgentController {
     // This user-visible echo includes all live events reduced before the click, so it also
     // supersedes any queued transcript-only publication.
     this.cancelTranscriptPublication();
-    this.sessionDrafts.delete(sessionId);
+    this.sessionDrafts.set(sessionId, { draft: "", draftScope: scope });
     this.patchView(sessionId, {
       sending: true,
       sendError: null,
@@ -1039,7 +1027,7 @@ export class AgentController {
     try {
       const accepted = await transport.sendPrompt(
         sessionId,
-        { text, conversationKey: scope.key },
+        { text, conversationKeys: scope.map(({ key }) => key) },
         { signal: request.signal }
       );
       if (!current()) {
@@ -1057,8 +1045,7 @@ export class AgentController {
       this.patchView(sessionId, {
         sending: false,
         entries: this.entriesFor(sessionId),
-        ...(this.snapshot.view?.draftScope === scope && !this.snapshot.view.draft ? { draftScope: null } : {}),
-        ...(record ? { record: { ...record, conversationKey: scope.key } } : {}),
+        ...(record ? { record: { ...record, conversationKey: scope[0]?.key ?? null } } : {}),
       });
     } catch (error: unknown) {
       if (isAbort(error) || !current()) {

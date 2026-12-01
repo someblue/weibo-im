@@ -388,10 +388,16 @@ describe("ACP runtime against the fake agent", () => {
     expect(getAgentSession(session.id)).toMatchObject({ conversationKey: "dm:456", promptCount: 3 });
     await sink.waitFor((event) => event.type === "turn_end" && event.turnId === thirdTurn.turnId);
 
-    await promptSession(session.id, { text: "detached", conversationKey: null });
+    const comparison = await promptSession(session.id, { text: "compare", conversationKeys: ["dm:456", "group:123"] });
+    const combined = await sink.waitFor(event => isAgentChunk(event) && updateText(event)?.endsWith("compare") === true);
+    expect(updateText(combined)).toContain('conversation="dm:456"');
+    expect(updateText(combined)).toContain('conversation="group:123"');
+    await sink.waitFor(event => event.type === "turn_end" && event.turnId === comparison.turnId);
+
+    await promptSession(session.id, { text: "detached", conversationKeys: [] });
     const detached = await sink.waitFor((event) => isAgentChunk(event) && updateText(event)?.endsWith("detached") === true);
     expect(updateText(detached)).toContain('<weibo-im-context scope="none" />');
-    expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 4 });
+    expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 5 });
   });
 
   it("auto-allows permission requests, preferring allow_always", async () => {

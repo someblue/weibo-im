@@ -85,9 +85,9 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
           </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-sm">
-          <dt className="text-muted-foreground">会话范围</dt>
-          <dd className="break-words" title={handoff.scope.key ?? undefined} data-testid="agent-handoff-scope">
-            {handoff.scope.name ?? handoff.scope.key ?? "未限定会话"}
+          <dt className="text-muted-foreground">引用的聊天</dt>
+          <dd className="break-words" data-testid="agent-handoff-scope">
+            {handoff.scope.map(({ key, name }) => name ?? key).join("、") || "未添加"}
           </dd>
           <dt className="text-muted-foreground">问题</dt>
           <dd className="line-clamp-3 break-words" data-testid="agent-handoff-question">

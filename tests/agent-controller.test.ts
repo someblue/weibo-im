@@ -283,7 +283,7 @@ describe("agent sidebar controller", () => {
     expect(streams.length).toBe(openedBefore + 1);
     expect(transport.sendPrompt).toHaveBeenCalledWith(
       "s1",
-      { text: "再看一次", conversationKey: "group:101" },
+      { text: "再看一次", conversationKeys: ["group:101"] },
       expect.anything()
     );
   });
@@ -526,8 +526,8 @@ describe("agent sidebar controller", () => {
     const submitting = controller.submitDraft();
 
     controller.configure({ conversationKey: "dm:202", conversationName: "Other chat" });
-    controller.rebindDraft();
-    expect(controller.composerScope().key).toBe("group:101");
+    controller.setDraftScope([{ key: "dm:202", name: "Other chat" }]);
+    expect(controller.composerScope()[0]?.key).toBe("group:101");
     late.resolve({
       ok: true,
       session: record("s3", { conversationKey: "group:101" }),
@@ -542,7 +542,7 @@ describe("agent sidebar controller", () => {
     );
     expect(transport.sendPrompt).toHaveBeenCalledWith(
       "s3",
-      { text: "Read the initial conversation", conversationKey: "group:101" },
+      { text: "Read the initial conversation", conversationKeys: ["group:101"] },
       expect.anything()
     );
   });
@@ -647,7 +647,7 @@ describe("agent sidebar controller", () => {
       ["error", "Change model and retry"],
     ]);
     expect(controller.getSnapshot().view).toMatchObject({ draft: "Retry this question with a different model", busy: false });
-    expect(controller.composerScope().key).toBe("group:101");
+    expect(controller.composerScope()[0]?.key).toBe("group:101");
   });
 
   it("exposes pending permission requests and removes them after the response", async () => {

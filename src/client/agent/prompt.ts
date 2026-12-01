@@ -6,7 +6,7 @@ function shellWord(value: string): string {
 }
 
 export function externalPromptQuestion(scope: AgentConversationScope, draft: string): string {
-  return draft.trim() || (scope.key ? "总结这段会话最近的决定和待办。" : "列出未读私信会话，并询问我想查看哪一段。");
+  return draft.trim() || (scope.length ? "梳理所选聊天最近讨论的核心议题和主要观点，为重点发言附上原消息。" : "列出未读私信会话，并询问我想查看哪一段。");
 }
 
 /** The receiving Agent discovers the same loopback service as the packaged CLI. */
@@ -15,12 +15,12 @@ export function formatExternalPrompt({ command, server }: AgentCliEndpoint, scop
     ? ""
     : ` --server ${shellWord(server)}`;
   const cli = shellWord(command) + serverFlag;
-  const read = scope.key
-    ? `${cli} messages ${shellWord(scope.key)} --count 50 --json`
+  const read = scope.length
+    ? scope.map(({ key }) => `${cli} messages ${shellWord(key)} --count 50 --json`).join("\n")
     : `${cli} contacts --filter unread --json`;
   return [
     externalPromptQuestion(scope, draft),
-    scope.key ? `会话范围：${scope.key}。只读取这个会话。` : "请先确认要读取的私信会话范围。",
+    scope.length ? `本次引用的聊天：${scope.map(({ key }) => key).join("、")}。` : "本次没有引用聊天，请根据问题确认需要查看的会话。",
     "保持 Weibo IM 打开，在同一台 Mac 上使用随 App 提供的只读 CLI：",
     read,
     `需要检查连接时，运行 ${cli} whoami --json。如果 App 未运行或微博登录过期，请提示我处理。`,

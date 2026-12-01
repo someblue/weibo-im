@@ -100,7 +100,14 @@ export interface AgentSessionResponse {
   busy: boolean;
 }
 
+export interface ConversationReference {
+  key: ConversationKey;
+  name: string | null;
+}
+
 export interface PromptRequest {
+  /** Explicit references for this turn. An empty list clears the previous context. */
+  conversationKeys?: ConversationKey[];
   text: string;
   /** Omit to reuse the session binding. Null explicitly clears it. */
   conversationKey?: ConversationKey | null;

@@ -1,10 +1,11 @@
+import type { ConversationKey } from "@/types/api";
 import type { WeiboContact, WeiboMessage, IMFilterType } from "@/types/im";
 import { parseMessageContent } from "./message-content";
 import { getRecallNotice, VIDEO_MEDIA_TYPE } from "./message";
 import { areStructurallyEqual } from "./structural-equality";
 
-export function makeConversationKey(isGroup: boolean, id: string | number): string {
-  return isGroup ? ("group:" + String(id)) : ("dm:" + String(id));
+export function makeConversationKey(isGroup: boolean, id: string | number): ConversationKey {
+  return isGroup ? `group:${id}` : `dm:${id}`;
 }
 
 export function parseConversationKey(conversationKey: string): { isGroup: boolean; id: string } {
@@ -14,7 +15,7 @@ export function parseConversationKey(conversationKey: string): { isGroup: boolea
   return { isGroup, id };
 }
 
-export function getContactConversationKey(contact: WeiboContact): string {
+export function getContactConversationKey(contact: WeiboContact): ConversationKey {
   const isGroup = contact.user.type === 2;
   return makeConversationKey(isGroup, contact.user.id);
 }

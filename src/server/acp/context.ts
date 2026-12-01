@@ -9,9 +9,8 @@ import type { WeiboContact } from "@/types/im";
  * contacts mirror in the store and is omitted when the store does not know the conversation;
  * message bodies never travel this way, the agent fetches them through the CLI.
  */
-export function buildContextPrefix(conversationKey: ConversationKey): string {
+export function buildContextPrefix(conversationKey: ConversationKey, name = lookupConversationName(conversationKey)): string {
   const kind = conversationKey.startsWith("group:") ? "group" : "dm";
-  const name = lookupConversationName(conversationKey);
   const attributes = [`conversation="${escapeAttribute(conversationKey)}"`];
   if (name !== null) {
     attributes.push(`name="${escapeAttribute(name)}"`);
@@ -24,8 +23,17 @@ export function buildContextPrefix(conversationKey: ConversationKey): string {
   ].join("\n");
 }
 
-export function composePrompt(text: string, conversationKey: ConversationKey | null | undefined): string {
+export function composePrompt(text: string, conversationKey: ConversationKey | ConversationKey[] | null | undefined): string {
   if (conversationKey === undefined) return text;
+  if (Array.isArray(conversationKey)) {
+    if (conversationKey.length) {
+      const session = getServerSession();
+      const rows = session ? listStoredContacts(session.accountId) : [];
+      const names = new Map(rows.map(row => [row.conversationKey, contactName(row.rawJson)]));
+      return [...conversationKey.map(key => buildContextPrefix(key, names.get(key) ?? null)), text].join("\n");
+    }
+    conversationKey = null;
+  }
   if (conversationKey === null) {
     return `<weibo-im-context scope="none" />\nUse no previously bound Weibo conversation unless requested.\n${text}`;
   }
@@ -43,8 +51,12 @@ function lookupConversationName(conversationKey: ConversationKey): string | null
   if (!row) {
     return null;
   }
+  return contactName(row.rawJson);
+}
+
+function contactName(raw: string): string | null {
   try {
-    const contact = JSON.parse(row.rawJson) as Partial<WeiboContact>;
+    const contact = JSON.parse(raw) as Partial<WeiboContact>;
     const name = contact.user?.screen_name ?? contact.user?.name;
     return typeof name === "string" && name.length > 0 ? name : null;
   } catch {

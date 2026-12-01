@@ -79,6 +79,15 @@ export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
   if (body.text.length > MAX_PROMPT_LENGTH) {
     throw new InvalidParamsError(`text must be at most ${MAX_PROMPT_LENGTH} characters`);
   }
+  if (body.conversationKeys !== undefined) {
+    if (!Array.isArray(body.conversationKeys)) throw new InvalidParamsError("conversationKeys must be an array");
+    const keys = body.conversationKeys.map((value: unknown) => {
+      const key = parseConversationKeyParam(value);
+      if (!key) throw new InvalidParamsError("A conversation reference requires a key");
+      return key;
+    });
+    return { text: body.text, conversationKeys: [...new Set(keys)] };
+  }
   const conversationKey = body.conversationKey === undefined
     ? undefined
     : parseConversationKeyParam(body.conversationKey);

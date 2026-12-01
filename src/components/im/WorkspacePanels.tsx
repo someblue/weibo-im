@@ -1,5 +1,7 @@
 "use client";
 
+import type { WeiboContact } from "@/types/im";
+
 import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { AgentPanel } from "@/components/agent/AgentPanel";
@@ -77,6 +79,7 @@ function WorkspaceHandle({ panel, side, ...props }: WorkspaceHandleProps) {
 }
 
 type WorkspacePanelsProps = {
+  contacts: WeiboContact[];
   conversations: ReactNode;
   children: ReactNode;
   conversationKey: ConversationKey | null;
@@ -84,7 +87,7 @@ type WorkspacePanelsProps = {
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -101,6 +104,7 @@ export default function WorkspacePanels({ conversations, children, conversationK
 
   const agent = (
     <AgentPanel
+      contacts={contacts}
       open={agentOpen}
       onToggle={toggleAgent}
       conversationKey={conversationKey}

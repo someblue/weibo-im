@@ -1,9 +1,11 @@
 "use client";
 
+import type { WeiboContact } from "@/types/im";
+
 import { useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  AlertCircle, Bot, History, Link2, PanelRightClose, PanelRightOpen, Plus, RefreshCw, ShieldAlert,
+  AlertCircle, Bot, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, ShieldAlert,
 } from "lucide-react";
 import { useAgentController } from "@/client/agent/useAgentController";
 import { AgentComposer } from "@/components/agent/AgentComposer";
@@ -24,6 +26,7 @@ const AgentTranscript = dynamic(
 );
 
 interface AgentPanelProps {
+  contacts: WeiboContact[];
   open: boolean;
   onToggle: () => void;
   conversationKey: ConversationKey | null;
@@ -51,7 +54,7 @@ function AgentSessionStatus({ view, reconnect }: { view: AgentSessionView; recon
 }
 
 const QUICK_PROMPTS = [
-  { label: "总结聊天", prompt: "总结这段聊天最近达成的决定，并附上关键消息。" },
+  { label: "总结聊天", prompt: "群里最近讨论了哪些核心议题？梳理各方的主要观点，并附上关键发言。" },
   { label: "提取待办", prompt: "这段聊天有哪些待办？列出事项、负责人和截止时间。" },
   { label: "查找消息", prompt: "帮我找这段聊天里关于「」的消息。" },
 ];
@@ -131,7 +134,7 @@ function PermissionRequests({
   );
 }
 
-export function AgentPanel({ open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
+export function AgentPanel({ contacts, open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
   const { controller, snapshot } = useAgentController({ conversationKey, conversationName, enabled: open });
   const [historyOpen, setHistoryOpen] = useState(false);
   const [allHistory, setAllHistory] = useState(false);
@@ -148,9 +151,8 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName, 
     );
   }
 
-  const current = { key: conversationKey, name: conversationName };
+  const current = conversationKey ? [{ key: conversationKey, name: conversationName }] : [];
   const scope = controller.composerScope(current);
-  const scopeName = scope.name ?? scope.key ?? "未限定私信会话";
   const view = snapshot.composing ? null : snapshot.view;
   const draft = view ? view.draft : snapshot.newDraft;
   const selectedAgent = snapshot.agents.find((agent) => agent.id === snapshot.draftSession.agentId);
@@ -195,17 +197,6 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName, 
           </Button>
         </div>
       </header>
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-2 text-xs"
-        data-testid="agent-scope">
-        <Link2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-medium" title={scope.key ?? undefined}>{scopeName}</span>
-        {scope.key !== conversationKey && conversationKey && (
-          <Button type="button" size="xs" variant="link" className="h-auto px-0 text-xs"
-            disabled={snapshot.creating} onClick={controller.rebindDraft} data-testid="agent-rebind-scope">
-            改用当前会话
-          </Button>
-        )}
-      </div>
       {historyOpen ? (
         <section className="min-h-0 flex-1 overflow-y-auto" data-testid="agent-history">
           <div className="flex flex-wrap items-center justify-between gap-1 px-3 py-2">
@@ -245,7 +236,7 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName, 
           )}
         </>
       ) : (
-        <EmptyAgentPanel scoped={Boolean(scope.key)} creating={snapshot.creating} onPrompt={(prompt) => {
+        <EmptyAgentPanel scoped={scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
           controller.updateDraft(prompt);
           input.current?.focus();
           const insertion = prompt.indexOf("」");
@@ -257,6 +248,9 @@ export function AgentPanel({ open, onToggle, conversationKey, conversationName, 
         <AgentComposer
           draft={draft}
           inputRef={input}
+          contacts={contacts}
+          references={scope}
+          onReferencesChange={controller.setDraftScope}
           canSend={canSend && !snapshot.creating}
           creating={snapshot.creating}
           running={running}

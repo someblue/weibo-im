@@ -1,5 +1,5 @@
 import type { AcpSessionUpdate, AgentSessionEvent } from "@/types/agent";
-import type { ConversationKey } from "@/types/api";
+import type { ConversationReference } from "@/types/agent";
 
 /**
  * Pure reduction of the session event stream into renderable entries.
@@ -64,7 +64,7 @@ export interface PendingPrompt {
   /** Turn id from `PromptResponse`, null until the prompt round trip answers. */
   turnId: string | null;
   text: string;
-  scope?: { key: ConversationKey | null; name: string | null };
+  scope?: ConversationReference[];
   /** Where the echo belongs among the log-derived entries while its turn is still unknown. */
   anchor: number;
 }
@@ -330,7 +330,7 @@ function reduceUpdate(
  * The context prefix the server injects on the first prompt of a session is protocol, not
  * conversation; hide it so the transcript shows what the user typed.
  */
-const CONTEXT_PREFIX = /^<weibo-im-context\b[^>]*\/>\n(?:Fetch messages with [^\n]*\n(?:Cite source messages[^\n]*\n)?|Use no previously bound Weibo conversation unless requested\.\n)/;
+const CONTEXT_PREFIX = /^(?:<weibo-im-context\b[^>]*\/>\n(?:Fetch messages with [^\n]*\n(?:Cite source messages[^\n]*\n)?|Use no previously bound Weibo conversation unless requested\.\n))+/;
 
 export function stripInjectedContext(text: string): string {
   return text.replace(CONTEXT_PREFIX, "");

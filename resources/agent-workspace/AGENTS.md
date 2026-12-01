@@ -29,8 +29,9 @@ be stale, and the CLI also writes one warning line to stderr. `watch` reports th
 condition on stderr only, because its stdout is one message per line. `search` always reads
 local history.
 
-The user message may start with a `<weibo-im-context conversation="..." />` tag. That is
-the conversation the user has open right now; start there unless they ask otherwise.
+A prompt may start with one or more `<weibo-im-context conversation="..." />` references.
+Use the references attached to this turn. When comparing several chats, attribute each
+finding and citation to the chat it came from.
 
 ## Limits
 

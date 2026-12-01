@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { DesktopUpdateControl } from "./DesktopUpdateControl";
 import { BuildStamp } from "./BuildStamp";
 import { Bell, BellOff, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 
@@ -173,7 +174,7 @@ export function SettingsModal({
         }
       }}
     >
-      <DialogContent className="gap-0 overflow-hidden p-0 select-none sm:max-w-md">
+      <DialogContent className="max-h-[90vh] gap-0 overflow-y-auto p-0 select-none sm:max-w-md">
         <DialogHeader className="border-b border-border bg-background p-4">
           <DialogTitle className="flex items-center gap-2">
             <SlidersHorizontal className="size-4 text-primary" />
@@ -318,6 +319,7 @@ export function SettingsModal({
           </div>
         )}
 
+        <DesktopUpdateControl />
         <DialogFooter className="border-t border-border bg-background p-3.5">
           <BuildStamp contactsErrorCode={contactsErrorCode} />
           <DialogClose render={<Button type="button" size="sm" />}>完成</DialogClose>

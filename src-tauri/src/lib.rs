@@ -6,6 +6,7 @@ mod login_flow;
 mod login_validation;
 mod notification_diagnostics;
 mod runtime;
+mod update;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -21,12 +22,16 @@ fn configured_dev_url(url: Option<tauri::Url>) -> std::io::Result<tauri::Url> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .manage(update::PendingUpdate::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         // The WebView has no usable Web Notification API of its own (WKWebView omits it
         // entirely), so new-message banners reach the notification centre through this plugin.
         // `capabilities/notification.json` is what lets the loopback page call it.
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
+            update::check_desktop_update,
+            update::install_desktop_update,
             login::start_weibo_login,
             login::renew_weibo_session,
             login::weibo_logout,
@@ -71,7 +76,7 @@ pub fn run() {
             app.manage(owner);
             let allowed_origin = url.origin();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("微博私信 · 0.2.0")
+                .title(format!("微博私信 · {}", app.package_info().version))
                 .visible(false)
                 .disable_drag_drop_handler()
                 .inner_size(1080.0, 720.0)

@@ -98,6 +98,17 @@ const MIGRATIONS: Migration[] = [
   // the table above. Keep the original step for version-3 databases and append an idempotent
   // version-5 repair so both schema histories converge without touching existing rows.
   CREATE_DOWNLOADED_FILES_TABLE,
+  // Durable twin of `StoreGlobals.lastFetchMs`, which is memory-only and therefore forgets, on
+  // every restart, when the app last actually reached Weibo. That gap let a relaunched app report
+  // `fetchedAt: null` while serving hours-old rows (S-52). Keyed by the same scope string, and
+  // written only where `lastFetchMs` is, so it inherits its meaning exactly: the last successful
+  // *latest page* fetch, never an older page.
+  `
+  create table if not exists sync_state (
+    scope       text primary key,
+    fetched_at  integer not null
+  );
+  `,
 ];
 
 export function resolveDatabasePath(): string {
@@ -235,6 +246,17 @@ export function resetStoreForTests(): void {
 
 export function currentSchemaVersion(): number {
   return readSchemaVersion(getDatabase());
+}
+
+/**
+ * Schema version recorded once the recall repair has run.
+ *
+ * Derived rather than hardcoded so that appending a migration cannot silently redirect the
+ * suite's "replay the repair" helper at an unrelated step, which is what appending `sync_state`
+ * did when that helper assumed the repair was simply the last migration.
+ */
+export function recallRepairVersion(): number {
+  return MIGRATIONS.indexOf(reclassifyStoredRecalls) + 1;
 }
 
 export function latestSchemaVersion(): number {

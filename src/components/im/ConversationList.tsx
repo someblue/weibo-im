@@ -36,7 +36,8 @@ import {
 import { getMessageSenderName } from "@/domain/im/message";
 import { cn, formatConversationTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
-import type { AccountProfileResponse, UpstreamStatus } from "@/types/api";
+import type { UpstreamSummary } from "@/client/im/controller";
+import type { AccountProfileResponse } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
@@ -59,7 +60,7 @@ interface ConversationListProps {
   onLogin?: () => void;
   loginPending?: boolean;
   /** Server served this read from the local store because Weibo was unreachable (ADR-0003). */
-  upstream?: UpstreamStatus | null;
+  upstream?: UpstreamSummary | null;
   onRetryContacts?: () => void;
 }
 
@@ -73,6 +74,19 @@ const FILTER_ITEMS: { value: IMFilterType; label: string }[] = [
 /** Solid unread pill. `Badge`'s own `destructive` is a tint, and an unread count has to shout. */
 const UNREAD_BADGE_CLASSES =
   "h-4 min-w-4 shrink-0 px-1 font-bold bg-destructive text-destructive-foreground";
+
+function formatSyncTime(unixSeconds: number): string {
+  const syncedAt = new Date(unixSeconds * 1000);
+  const time = syncedAt.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const now = new Date();
+  const sameDay = syncedAt.getFullYear() === now.getFullYear() &&
+    syncedAt.getMonth() === now.getMonth() &&
+    syncedAt.getDate() === now.getDate();
+  if (sameDay) {
+    return time;
+  }
+  return `${String(syncedAt.getMonth() + 1)}月${String(syncedAt.getDate())}日 ${time}`;
+}
 
 function formatUnreadCount(count: number): string {
   return count > 99 ? "99+" : String(count);
@@ -254,10 +268,11 @@ export const ConversationList = React.memo(function ConversationList({
   upstream = null,
   onRetryContacts,
 }: ConversationListProps) {
-  const upstreamOffline = upstream?.status === "unreachable";
+  const upstreamOffline = upstream?.offline;
   // A successful local-history envelope can still require reauthentication.
   // Preserve the error category instead of reducing all degraded reads to "offline".
-  const upstreamErrorCode = upstreamOffline ? upstream.error?.code ?? null : null;
+  const upstreamErrorCode = upstream?.errorCode ?? null;
+  const synced = upstream?.lastSyncedAt == null ? null : formatSyncTime(upstream.lastSyncedAt);
   const sessionFailureCode = isSessionFailure(contactsErrorCode)
     ? contactsErrorCode
     : isSessionFailure(upstreamErrorCode) ? upstreamErrorCode : null;
@@ -367,7 +382,7 @@ export const ConversationList = React.memo(function ConversationList({
       {upstreamOffline && !sessionFailureCode && (
         <ListBanner role="status" data-testid="upstream-offline" tone="warning">
           <CloudOff className="size-4 shrink-0" />
-          <span className="truncate">{offlineMessage}</span>
+          <span className="truncate">{offlineMessage}{synced && `（上次同步于 ${synced}）`}</span>
         </ListBanner>
       )}
 

@@ -18,6 +18,7 @@ import {
   listStoredContacts,
   mergeRange,
   messageOrdFromId,
+  recallRepairVersion,
   replaceContactsSnapshot,
   resetStoreForTests,
   resolveDatabasePath,
@@ -77,7 +78,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(5);
+    expect(latestSchemaVersion()).toBe(6);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -210,7 +211,7 @@ describe("file backed database", () => {
 
     resetStoreForTests();
 
-    expect(currentSchemaVersion()).toBe(5);
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
     const downloadedTable = getDatabase()
       .prepare("select name from sqlite_master where type = 'table' and name = 'downloaded_files'")
       .get() as { name: string } | undefined;
@@ -242,7 +243,7 @@ describe("file backed database", () => {
     delete globals.migrationVersion;
 
     expect(getDatabase()).toBe(legacy);
-    expect(currentSchemaVersion()).toBe(5);
+    expect(currentSchemaVersion()).toBe(latestSchemaVersion());
     expect(legacy.prepare(
       "select count(*) as total from sqlite_master where type = 'table' and name = 'downloaded_files'"
     ).get()).toEqual({ total: 1 });
@@ -378,9 +379,9 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
-    // Version 2 is the state immediately before the recall repair. Later unrelated migrations
-    // may follow it and must remain safe to replay in this focused migration test.
-    getDatabase().prepare("update schema_version set version = ?").run(2);
+    getDatabase()
+      .prepare("update schema_version set version = ?")
+      .run(recallRepairVersion() - 1);
     resetStoreForTests();
   }
 

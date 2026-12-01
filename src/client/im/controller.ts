@@ -39,8 +39,64 @@ export interface ImSnapshot {
   contactsErrorCode: string | null;
   selectedKey: string | null;
   conversations: Record<string, ConversationViewState>;
-  /** Whether the server could reach Weibo for the most recent read; null before the first one. */
-  upstream: UpstreamStatus | null;
+  /**
+   * Reachability of the two upstream channels, kept apart on purpose.
+   *
+   * They were one field, written by both the 12s contact refresh and the 4s message poll, so a
+   * conversation whose messages could not be fetched had its warning erased by the next healthy
+   * contact read and re-raised 4s later — the banner blinked instead of staying on (S-52).
+   */
+  contactsUpstream: UpstreamStatus | null;
+  messagesUpstream: UpstreamStatus | null;
+  /** Derived from the two above; what the UI actually renders. Recomputed on every publish. */
+  upstream: UpstreamSummary;
+}
+
+/** The reachability question the UI asks, answered across both channels at once. */
+export interface UpstreamSummary {
+  errorCode: string | null;
+  /** Either channel failed its most recent upstream read. */
+  offline: boolean;
+  /** The failure is one only a re-login can clear, so the UI must offer that exit. */
+  sessionExpired: boolean;
+  /** Unix seconds of the most recent success across both channels; null if neither ever did. */
+  lastSyncedAt: number | null;
+}
+
+/**
+ * Session failures are the one upstream error a reader cannot wait out. The server may serve them
+ * as a 200 carrying cached rows (ADR-0003), in which case this code inside `upstream.error` is the
+ * only evidence that the session is dead rather than the network being slow.
+ */
+export function isSessionFailureCode(code: string | null | undefined): boolean {
+  return code === "SESSION_MISSING" || code === "SESSION_EXPIRED";
+}
+
+const EMPTY_UPSTREAM_SUMMARY: UpstreamSummary = {
+  errorCode: null, offline: false, sessionExpired: false, lastSyncedAt: null,
+};
+
+function summarizeUpstream(
+  contacts: UpstreamStatus | null,
+  messages: UpstreamStatus | null
+): UpstreamSummary {
+  const channels = [contacts, messages].filter((channel): channel is UpstreamStatus => channel !== null);
+  const failed = channels.filter(channel => channel.status === "unreachable");
+  const expiry = failed.find(channel => isSessionFailureCode(channel.error?.code));
+  const fetchedTimes = (failed.length ? failed : channels)
+    .map(channel => channel.fetchedAt)
+    .filter((fetchedAt): fetchedAt is number => typeof fetchedAt === "number");
+  return {
+    errorCode: (expiry ?? failed[0])?.error?.code ?? null,
+    offline: failed.length > 0,
+    sessionExpired: channels.some(channel => isSessionFailureCode(channel.error?.code)),
+    lastSyncedAt: fetchedTimes.length ? Math.max(...fetchedTimes) : null,
+  };
+}
+
+function sameUpstreamSummary(left: UpstreamSummary, right: UpstreamSummary): boolean {
+  return left.errorCode === right.errorCode && left.offline === right.offline && left.sessionExpired === right.sessionExpired &&
+    left.lastSyncedAt === right.lastSyncedAt;
 }
 
 export interface ControllerOptions {
@@ -87,7 +143,8 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
-    selectedKey: null, conversations: {}, upstream: null,
+    selectedKey: null, conversations: {},
+    contactsUpstream: null, messagesUpstream: null, upstream: EMPTY_UPSTREAM_SUMMARY,
   };
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
@@ -136,11 +193,51 @@ export class ImController {
 
     // A foreground restore should not wait for whichever background deadline happened to be armed.
     void this.refreshContacts();
-    void this.poll();
+    this.resumeActiveConversation();
   };
 
+  /**
+   * Re-enters whichever loop the active conversation belongs in: a conversation whose initial
+   * load failed has no cursors and no messages, so polling it would leave it half-built — it
+   * needs the full load retried instead.
+   */
+  private resumeActiveConversation() {
+    const key = this.snapshot.selectedKey;
+    const view = key ? this.snapshot.conversations[key] : null;
+    if (view && view.error !== null) {
+      void this.loadConversation();
+      return;
+    }
+    void this.poll();
+  }
+
+  /**
+   * Rearms the recovery timer after a failed initial load, at the poll cadence.
+   *
+   * Nothing else will: `loadConversation` enters through `cancelSelection`, which clears the poll
+   * timer, and its failure path used to return without arming anything — so one failed first page
+   * froze that conversation for good, and the reader had to notice and click their way out of it
+   * (S-52). Reusing `pollTimer` keeps cancellation and the hidden/foreground cadence in one place.
+   */
+  private scheduleLoadRetry() {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    if (this.running) {
+      this.pollTimer = setTimeout(
+        () => { void this.loadConversation(); },
+        this.isDocumentHidden() ? HIDDEN_POLL_MS : FOREGROUND_POLL_MS
+      );
+    }
+  }
+
   private publish(patch: Partial<ImSnapshot>) {
-    this.snapshot = { ...this.snapshot, ...patch };
+    const merged = { ...this.snapshot, ...patch };
+    // Derived, so no caller has to remember to update it; kept referentially stable when
+    // unchanged, because `useSyncExternalStore` hands this object straight to React.
+    const summary = summarizeUpstream(merged.contactsUpstream, merged.messagesUpstream);
+    merged.upstream = sameUpstreamSummary(this.snapshot.upstream, summary)
+      ? this.snapshot.upstream
+      : summary;
+    this.snapshot = merged;
     this.listeners.forEach(listener => listener());
   }
 
@@ -221,7 +318,8 @@ export class ImController {
     this.conversationAccess.clear();
     this.accessSequence = 0;
     this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
-      contactsLoading: false, contactsError: message, contactsErrorCode: code, upstream: null });
+      contactsLoading: false, contactsError: message, contactsErrorCode: code,
+      contactsUpstream: null, messagesUpstream: null });
   }
 
   /** A desktop credential change invalidates every outstanding response immediately. */
@@ -302,16 +400,16 @@ export class ImController {
       if (wasEmpty || !existing.size) {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
-      const nextUpstream = sameUpstreamState(this.snapshot.upstream, result.upstream)
-        ? this.snapshot.upstream
+      const nextUpstream = sameUpstreamState(this.snapshot.contactsUpstream, result.upstream)
+        ? this.snapshot.contactsUpstream
         : result.upstream;
       // Local history masked the expiry; the banner already prompts, and a renewal may clear it.
       if (result.upstream.error?.code === "SESSION_EXPIRED") this.renewSession(() => {});
       if (this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
           this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
-          this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.upstream) {
+          this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.contactsUpstream) {
         this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
-          contactsError: null, contactsErrorCode: null, upstream: nextUpstream });
+          contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
@@ -402,7 +500,7 @@ export class ImController {
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const messages = mergeMessages([], result.messages);
-      this.publish({ upstream: result.upstream });
+      this.publish({ messagesUpstream: result.upstream });
       this.patchView(key, { messages, loading: false, hasMoreHistory: result.hasMore,
         nextCursor: result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
@@ -410,7 +508,11 @@ export class ImController {
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);
-      if (current()) this.patchView(key, { loading: false, error: message });
+      // `handleFailure` may have reset the account, which drops the selection entirely; there is
+      // then no conversation left to retry.
+      if (!current()) return;
+      this.patchView(key, { loading: false, error: message });
+      this.scheduleLoadRetry();
     }
   };
 
@@ -426,7 +528,7 @@ export class ImController {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
-      this.publish({ upstream: result.upstream });
+      this.publish({ messagesUpstream: result.upstream });
       this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
         loadingHistory: false, error: null, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
         nextCursor: result.nextCursor });
@@ -475,7 +577,7 @@ export class ImController {
         const before = this.snapshot.conversations[key].messages;
         const messages = mergeMessages(before, result.messages);
         appended += messages.length - before.length;
-        this.publish({ upstream: result.upstream });
+        this.publish({ messagesUpstream: result.upstream });
         this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
           nextCursor: result.nextCursor });
         if (targetMessageId && result.messages.some(message => getMessageId(message) === targetMessageId)) break;
@@ -514,10 +616,10 @@ export class ImController {
       const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
       const messages = mergeMessages(before, incoming);
       const activeView = this.snapshot.conversations[key];
-      const upstreamChanged = !sameUpstreamState(this.snapshot.upstream, result.upstream);
+      const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
       if (messages !== before || activeView.error !== null || upstreamChanged) {
         this.publish({
-          upstream: upstreamChanged ? result.upstream : this.snapshot.upstream,
+          messagesUpstream: upstreamChanged ? result.upstream : this.snapshot.messagesUpstream,
           conversations: {
             ...this.snapshot.conversations,
             [key]: { ...activeView, messages, error: null },

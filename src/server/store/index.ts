@@ -2,6 +2,7 @@ export {
   currentSchemaVersion,
   getDatabase,
   latestSchemaVersion,
+  recallRepairVersion,
   resetStoreForTests,
   resolveDatabasePath,
   runInTransaction,
@@ -32,6 +33,7 @@ export { findRangeContaining, listRanges, mergeRange, rangesOverlap } from "./ra
 export type { MessageRange } from "./ranges";
 export { countStoredContacts, listStoredContacts, replaceContactsSnapshot } from "./contacts";
 export type { ContactSnapshotRow, StoredContactRow } from "./contacts";
+export { readSyncState, writeSyncState } from "./sync-state";
 export {
   deleteAgentSession,
   getAgentSession,

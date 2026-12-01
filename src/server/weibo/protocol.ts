@@ -41,6 +41,25 @@ export function buildDirectMessageReadRequest(id: string): { url: string; body: 
   };
 }
 
+/**
+ * Weibo auth-family error codes: every one of them means "this credential is no longer usable",
+ * which the app must surface as a re-login prompt rather than as a transient upstream failure.
+ *
+ * 21301 is the one this list was missing, and it is the code a plainly expired web session
+ * actually returns — its absence is what let a dead session look like a network blip for hours
+ * (S-52). Weibo answers these with HTTP 200 and an `error_code` body, so this table, not the
+ * status code, is the only place the distinction can be made.
+ */
+const SESSION_EXPIRED_CODES = new Set([
+  "21301", // 认证失败 — the expired-session code in practice
+  "21314", // token used
+  "21315", // token expired
+  "21316", // illegal token
+  "21317", // unknown token
+  "21327", // expired token
+  "21332", // invalid access token
+]);
+
 export function checkBusinessError(payload: unknown): void {
   if (!payload || typeof payload !== "object") {
     throw new UpstreamProtocolError("Invalid response from Weibo upstream");
@@ -50,13 +69,7 @@ export function checkBusinessError(payload: unknown): void {
 
   if (record.error_code !== undefined || record.error !== undefined) {
     const errorCodeString = String(record.error_code || "UPSTREAM_ERROR");
-    if (
-      // WebIM returns HTTP 200 with 21301 for an expired/invalid Cookie.
-      errorCodeString === "21301" ||
-      errorCodeString === "21315" ||
-      errorCodeString === "21327" ||
-      errorCodeString === "21332"
-    ) {
+    if (SESSION_EXPIRED_CODES.has(errorCodeString)) {
       throw new SessionExpiredError();
     }
     throw new UpstreamBusinessError("Weibo rejected the operation", /^[A-Za-z0-9_-]{1,64}$/.test(errorCodeString) ? errorCodeString : "UPSTREAM_ERROR");

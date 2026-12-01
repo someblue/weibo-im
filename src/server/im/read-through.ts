@@ -15,6 +15,7 @@ import {
   sanitizeErrorMessage,
 } from "@/server/weibo/errors";
 import { buildConversationKey } from "@/server/weibo/validation";
+import { recordUpstreamOutcome } from "@/server/observability/upstream-log";
 import type { ServerSession } from "@/server/weibo/session";
 import {
   ContactSnapshotRow,
@@ -36,6 +37,7 @@ import {
   mergeRange,
   messageOrdFromId,
   minOrd,
+  readSyncState,
   replaceContactsSnapshot,
   searchPreservedText,
   searchPreservedTextAsync,
@@ -43,6 +45,7 @@ import {
   storeGlobals,
   tryMessageOrdFromId,
   upsertMessages,
+  writeSyncState,
 } from "@/server/store";
 
 const CONTACTS_TTL_MS = 3000;
@@ -89,7 +92,10 @@ function isStale(scope: string, ttlMilliseconds: number): boolean {
 }
 
 function markFetched(scope: string): void {
-  storeGlobals().lastFetchMs.set(scope, Date.now());
+  const now = Date.now();
+  storeGlobals().lastFetchMs.set(scope, now);
+  // Mirrored to disk so the answer survives a restart; see `sync-state`.
+  writeSyncState(scope, Math.floor(now / 1000));
 }
 
 function fetchedAtSeconds(scope: string): number | null {
@@ -97,13 +103,26 @@ function fetchedAtSeconds(scope: string): number | null {
   return lastFetchMs === undefined ? null : Math.floor(lastFetchMs / 1000);
 }
 
+/**
+ * When upstream last served a successful latest page for this scope, surviving a restart.
+ *
+ * The in-memory clock is authoritative while the process lives, but it is deliberately reset on
+ * every start (`StoreGlobals.lastFetchMs`), which left `fetchedAt: null` on a relaunched app that
+ * was in fact showing hours-old rows (S-52). `sync_state` is written from the same place, so the
+ * fallback carries the same meaning and an older-page fetch still does not refresh it.
+ */
+function effectiveFetchedAt(scope: string): number | null {
+  return fetchedAtSeconds(scope) ?? readSyncState(scope);
+}
+
 function upstreamStatusFor(scope: string, failure: WeiboApiError | null): UpstreamStatus {
+  const fetchedAt = effectiveFetchedAt(scope);
   if (!failure) {
-    return { status: "ok", fetchedAt: fetchedAtSeconds(scope) };
+    return { status: "ok", fetchedAt };
   }
   return {
     status: "unreachable",
-    fetchedAt: fetchedAtSeconds(scope),
+    fetchedAt,
     error: { code: failure.errorCode, message: sanitizeErrorMessage(failure.message) },
   };
 }
@@ -481,9 +500,13 @@ export async function readMessages(
 
   let failure: WeiboApiError | null = null;
   let reachedStartHint = false;
+  // A store-only read is not evidence about upstream either way, so it must not clear or
+  // extend the failure streak the log tracks.
+  let attemptedUpstream = false;
 
   const fetchPage = needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope);
   if (fetchPage) {
+    attemptedUpstream = true;
     try {
       // Scheduling lives inside the shared call so joiners inherit the leader's decision instead
       // of each queuing an identical walk.
@@ -540,6 +563,7 @@ export async function readMessages(
   let window = storedWindow();
   if (!fetchPage && beforeOrd !== null && params.isGroup &&
       window.some(row => nowSeconds() - row.lastSeenAt >= HISTORY_METADATA_TTL_SECONDS)) {
+    attemptedUpstream = true;
     try {
       await refreshCachedGroupPage(session, params.id, conversationKey, String(beforeOrd), window);
       window = storedWindow();
@@ -547,6 +571,8 @@ export async function readMessages(
       failure = classifyFailure(error, window.length);
     }
   }
+  if (attemptedUpstream) recordUpstreamOutcome(scope, "messages", failure);
+
   if (failure && beforeOrd !== null) {
     // A failed gap fill can leave the newest available row in a disjoint older interval.
     // Only rows continuously covered from the requested cursor are safe to advance past.
@@ -644,8 +670,10 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
   adoptCookieNamespaces(session.accountId);
   const scope = contactsScope(session.accountId);
   let failure: WeiboApiError | null = null;
+  let attemptedUpstream = false;
 
   if (isStale(scope, CONTACTS_TTL_MS)) {
+    attemptedUpstream = true;
     try {
       await singleFlight(scope, async () => {
         const rawContacts = await fetchRawContacts(session.cookie);
@@ -658,6 +686,10 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
     } catch (error: unknown) {
       failure = classifyFailure(error, countStoredContacts(session.accountId));
     }
+  }
+
+  if (attemptedUpstream) {
+    recordUpstreamOutcome(scope, "contacts", failure);
   }
 
   const storedContacts = listStoredContacts(session.accountId).map(

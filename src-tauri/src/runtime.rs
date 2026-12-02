@@ -13,7 +13,27 @@ use tauri::Manager;
 
 use crate::login_env;
 
-const PORT: u16 = 43183;
+pub const PORT: u16 = 43183;
+
+fn lock_startup(data: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("startup.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|error| {
+        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                "another desktop instance is starting",
+            )
+        } else {
+            error
+        }
+    })?;
+    Ok(file)
+}
 
 fn open_desktop_log(data: &Path) -> std::io::Result<File> {
     let path = data.join("desktop.log");
@@ -32,7 +52,6 @@ pub struct DesktopRuntime {
 
 impl DesktopRuntime {
     pub fn start(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
-        let runtime = app.path().resource_dir()?.join("runtime");
         let data = app.path().app_data_dir()?;
         fs::create_dir_all(&data)?;
         #[cfg(unix)]
@@ -40,10 +59,13 @@ impl DesktopRuntime {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
         }
-        let mut log = open_desktop_log(&data)?;
+        // Serialize the gap between releasing the port reservation and Node taking it.
+        // Keep the lock file in place so all launches lock the same inode.
+        let _startup_lock = lock_startup(&data)?;
         let address = format!("127.0.0.1:{PORT}");
-        // Fail fast on a port conflict before spending the environment capture budget.
         let reservation = TcpListener::bind(&address)?;
+        let runtime = app.path().resource_dir()?.join("runtime");
+        let mut log = open_desktop_log(&data)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(runtime.join("manifest.json"))?)?;
         let shell = login_env::login_shell();
@@ -135,6 +157,18 @@ impl Drop for DesktopRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_startup_is_rejected_until_the_first_launch_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = lock_startup(dir.path()).unwrap();
+        assert_eq!(
+            lock_startup(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        drop(first);
+        assert!(lock_startup(dir.path()).is_ok());
+    }
 
     #[test]
     fn desktop_log_truncates_previous_run_and_preserves_interleaved_writes() {

@@ -40,75 +40,139 @@ pub fn run() {
             notification_diagnostics::record_notification_diagnostic
         ])
         .setup(|app| {
-            // The notification plugin's NSUserNotificationCenter delegate omits the optional
-            // foreground-presentation callback. macOS therefore records notifications while the
-            // app is frontmost but suppresses their banners. Install that one callback before the
-            // main window can send anything; failure leaves the plugin's original behavior intact.
-            let _ = notification_diagnostics::enable_foreground_notification_presentation();
-            let (url, owner) = if cfg!(debug_assertions) {
-                // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
-                // config here is essential: a hard-coded port can silently display an unrelated
-                // local service while the intended frontend is healthy on a different port.
-                (
-                    configured_dev_url(app.config().build.dev_url.clone())?,
-                    None,
-                )
-            } else {
-                let service = runtime::DesktopRuntime::start(app.handle()).map_err(|error| {
-                    use std::io::Write;
-                    if let Ok(data) = app.path().app_data_dir() {
-                        if let Ok(mut log) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(data.join("desktop.log"))
-                        {
-                            let _ = writeln!(log, "Desktop startup failed: {error}");
-                        }
-                    }
-                    error
-                })?;
-                (service.url.clone(), Some(service))
-            };
-            app.manage(owner);
-            let allowed_origin = url.origin();
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title(format!("微博私信 · {}", app.package_info().version))
-                .visible(false)
-                .disable_drag_drop_handler()
-                .inner_size(1080.0, 720.0)
-                .min_inner_size(840.0, 560.0)
-                .on_navigation(move |target| target.origin() == allowed_origin)
-                .build()?;
-            #[cfg(target_os = "macos")]
-            {
-                let name = objc2_foundation::NSString::from_str("WeiboIMMain");
-                // Tauri setup runs on the main thread. The WebviewWindow owns this NSWindow.
-                let native: &objc2_app_kit::NSWindow = unsafe { &*window.ns_window()?.cast() };
-                native.setFrameUsingName(&name);
-                native.setFrameAutosaveName(&name);
-                window.with_webview(|webview| {
-                    // The main WKWebView owns its preferences. Enable WebKit's video fullscreen control.
-                    unsafe {
-                        let view = &*webview.inner().cast::<objc2_web_kit::WKWebView>();
-                        view.configuration()
-                            .preferences()
-                            .setElementFullscreenEnabled(true);
-                    }
-                })?;
+            if let Err(error) = setup_desktop(app) {
+                // Tauri panics if setup returns Err from the native launch callback.
+                let busy = error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
+                #[cfg(target_os = "macos")]
+                if busy && activate_existing_instance(app) {
+                    app.handle().exit(0);
+                    return Ok(());
+                }
+                report_startup_failure(app, error.as_ref(), busy);
+                app.handle().exit(1);
             }
-            window.show()?;
-            login::start_renewal(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("Desktop startup failed; see application data directory desktop.log");
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(service) = app.state::<Option<runtime::DesktopRuntime>>().inner() {
+            if let Some(service) = app.try_state::<runtime::DesktopRuntime>() {
                 service.stop();
             }
         }
     });
+}
+
+fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // The notification plugin's NSUserNotificationCenter delegate omits the optional
+    // foreground-presentation callback. macOS therefore records notifications while the
+    // app is frontmost but suppresses their banners. Install that one callback before the
+    // main window can send anything; failure leaves the plugin's original behavior intact.
+    let _ = notification_diagnostics::enable_foreground_notification_presentation();
+    let (url, owner) = if cfg!(debug_assertions) {
+        // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
+        // config here is essential: a hard-coded port can silently display an unrelated
+        // local service while the intended frontend is healthy on a different port.
+        (
+            configured_dev_url(app.config().build.dev_url.clone())?,
+            None,
+        )
+    } else {
+        let service = runtime::DesktopRuntime::start(app.handle())?;
+        (service.url.clone(), Some(service))
+    };
+    if let Some(service) = owner {
+        app.manage(service);
+    }
+    let allowed_origin = url.origin();
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title(format!("微博私信 · {}", app.package_info().version))
+        .visible(false)
+        .disable_drag_drop_handler()
+        .inner_size(1080.0, 720.0)
+        .min_inner_size(840.0, 560.0)
+        .on_navigation(move |target| target.origin() == allowed_origin)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    {
+        let name = objc2_foundation::NSString::from_str("WeiboIMMain");
+        // Tauri setup runs on the main thread. The WebviewWindow owns this NSWindow.
+        let native: &objc2_app_kit::NSWindow = unsafe { &*window.ns_window()?.cast() };
+        native.setFrameUsingName(&name);
+        native.setFrameAutosaveName(&name);
+        window.with_webview(|webview| {
+            // The main WKWebView owns its preferences. Enable WebKit's video fullscreen control.
+            unsafe {
+                let view = &*webview.inner().cast::<objc2_web_kit::WKWebView>();
+                view.configuration()
+                    .preferences()
+                    .setElementFullscreenEnabled(true);
+            }
+        })?;
+    }
+    window.show()?;
+    login::start_renewal(app.handle().clone());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn activate_existing_instance(app: &tauri::App) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::NSString;
+
+    let id = NSString::from_str(&app.config().identifier);
+    for other in NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).iter() {
+        if other.processIdentifier() == std::process::id() as i32 || other.isTerminated() {
+            continue;
+        }
+        if let Some(path) = other.bundleURL().and_then(|url| url.to_file_path()) {
+            // Ask LaunchServices to reopen the exact running copy (it may be installed elsewhere).
+            // This restores its window even when the duplicate has no active window of its own.
+            if std::process::Command::new("/usr/bin/open")
+                .arg("-a")
+                .arg(path)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy: bool) {
+    use std::io::Write;
+    eprintln!("Desktop startup failed: {error}");
+    if let Ok(data) = app.path().app_data_dir() {
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data.join("desktop.log"))
+        {
+            let _ = writeln!(log, "Desktop startup failed: {error}");
+        }
+    }
+    let message = if busy {
+        format!(
+            "另一个客户端正在启动，或本地端口 {} 已被占用。请稍后重试。",
+            runtime::PORT
+        )
+    } else {
+        format!("启动失败：{error}")
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(main) = objc2_foundation::MainThreadMarker::new() {
+        let alert = objc2_app_kit::NSAlert::new(main);
+        alert.setMessageText(&objc2_foundation::NSString::from_str("Weibo IM 无法启动"));
+        alert.setInformativeText(&objc2_foundation::NSString::from_str(&message));
+        alert.runModal();
+    }
+    #[cfg(not(target_os = "macos"))]
+    eprintln!("{message}");
 }
 
 #[cfg(test)]

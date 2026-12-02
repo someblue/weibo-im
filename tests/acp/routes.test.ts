@@ -28,7 +28,7 @@ function jsonRequest(pathname: string, method: string, body?: unknown): NextRequ
   });
 }
 
-async function createSessionViaRoute(body: unknown = { agentId: "claude" }): Promise<AgentSessionResponse> {
+async function createSessionViaRoute(body: unknown = { agentId: "custom-claude" }): Promise<AgentSessionResponse> {
   const response = await postSession(jsonRequest("/api/agent/sessions", "POST", body));
   expect(response.status).toBe(200);
   return (await response.json()) as AgentSessionResponse;
@@ -49,9 +49,9 @@ describe("/api/agent route contracts", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     const body = (await response.json()) as AgentsResponse;
     expect(body.ok).toBe(true);
-    expect(body.agents.filter((agent) => agent.source === "builtin").map((agent) => [agent.id, agent.available])).toEqual([
-      ["claude", true],
-      ["codex", true],
+    expect(body.agents.filter((agent) => agent.source === "custom").map((agent) => [agent.id, agent.available])).toEqual([
+      ["custom-claude", true],
+      ["custom-codex", true],
     ]);
     expect(body.agents[0]).toMatchObject({ name: "Claude Code", adapterVersion: "0.0.0-fake", agentVersion: "0.1.0", reason: null });
     expect(typeof body.agents[0].probedAt).toBe("number");
@@ -59,7 +59,7 @@ describe("/api/agent route contracts", () => {
 
   it("reads reasoning choices after configuring the requested model on a disposable ACP session", async () => {
     harness = setupAcpHarness();
-    const response = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options?model=smart-1`), context("codex"));
+    const response = await getModelOptions(new Request(`${BASE}/api/agent/agents/custom-codex/options?model=smart-1`), context("custom-codex"));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       ok: true,
@@ -68,7 +68,7 @@ describe("/api/agent route contracts", () => {
         expect.objectContaining({ category: "thought_level", options: expect.arrayContaining([expect.objectContaining({ value: "max" })]) }),
       ]),
     });
-    const unavailable = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options?model=missing`), context("codex"));
+    const unavailable = await getModelOptions(new Request(`${BASE}/api/agent/agents/custom-codex/options?model=missing`), context("custom-codex"));
     expect(await unavailable.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
   });
 
@@ -82,7 +82,7 @@ describe("/api/agent route contracts", () => {
     expect(badJson.status).toBe(400);
 
     const badKey = await postSession(
-      jsonRequest("/api/agent/sessions", "POST", { agentId: "claude", conversationKey: "room:1" })
+      jsonRequest("/api/agent/sessions", "POST", { agentId: "custom-claude", conversationKey: "room:1" })
     );
     expect(badKey.status).toBe(400);
   });
@@ -132,13 +132,13 @@ describe("/api/agent route contracts", () => {
 
   it("creates, lists, reads and deletes a session", async () => {
     harness = setupAcpHarness();
-    const created = await createSessionViaRoute({ agentId: "codex", model: "fast-2" });
+    const created = await createSessionViaRoute({ agentId: "custom-codex", model: "fast-2" });
     expect(created).toMatchObject({
       ok: true,
       busy: false,
-      session: { agentId: "codex", model: "fast-2", promptCount: 0, conversationKey: null },
+      session: { agentId: "custom-codex", model: "fast-2", promptCount: 0, conversationKey: null },
     });
-    expect(created.configOptions?.find((option) => option.id === "mode")?.currentValue).toBe("agent-full-access");
+    expect(created.configOptions?.find((option) => option.id === "mode")?.currentValue).toBe("default");
 
     const list = await getSessions();
     const listBody = (await list.json()) as AgentSessionsResponse;
@@ -181,15 +181,10 @@ describe("/api/agent route contracts", () => {
     const first = await stream.next(1000);
     expect(Date.now() - startedAt).toBeLessThan(1000);
     expect(first).toEqual({ type: "replay_start", sessionId: session.id });
-    // Setting full access, model and effort each publish an update, and how many have
-    // landed by the time this subscriber attaches is a matter of timing. What the replay
-    // window guarantees is its shape: the two markers, with nothing but updates between.
     const replayEnd = await stream.until((event) => event.type === "replay_end");
     expect(replayEnd).toEqual({ type: "replay_end", sessionId: session.id });
     const replayed = stream.events.map((event) => event.type);
-    expect(replayed[0]).toBe("replay_start");
-    expect(replayed[replayed.length - 1]).toBe("replay_end");
-    expect(new Set(replayed.slice(1, -1))).toEqual(new Set(["update"]));
+    expect(replayed).toEqual(["replay_start", "replay_end"]);
 
     const prompted = await postPrompt(
       jsonRequest(`/api/agent/sessions/${session.id}/prompt`, "POST", { text: "hello over http" }),

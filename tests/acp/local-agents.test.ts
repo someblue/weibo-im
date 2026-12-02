@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveAdapter } from "@/server/acp/adapters";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
 
 describe("local ACP Agent discovery", () => {
@@ -42,12 +43,31 @@ describe("local ACP Agent discovery", () => {
 
   it("does not list generic aliases, missing commands, directories, or non-executables", () => {
     executable(root, "agent");
+    executable(root, "codex");
+    executable(root, "claude");
     fs.mkdirSync(path.join(root, "opencode"));
     fs.writeFileSync(path.join(root, "goose"), "not executable", { mode: 0o600 });
     fs.symlinkSync(path.join(root, "missing"), path.join(root, "kiro-cli"));
 
     expect(discoverLocalAgents({ searchPath: root, platform: "linux" })).toEqual([]);
   });
+
+  it("reconnects historical IDs only when a local ACP bridge exists", () => {
+    const codex = executable(root, "codex-acp");
+    const claude = executable(root, "claude-agent-acp");
+    expect(discoverLocalAgents({ searchPath: root, platform: "linux" })).toMatchObject([
+      { id: "claude", command: claude, args: [] },
+      { id: "codex", command: codex, args: [] },
+    ]);
+  });
+
+  it.each([["npx", "NPM_CONFIG_OFFLINE", "true"], ["uvx", "UV_OFFLINE", "1"]])(
+    "keeps previously registered %s packages offline", (runner, flag, value) => {
+      const spec = { id: "registry-old", source: "registry", version: "1.0.0", name: "Old profile",
+        command: path.join(root, runner), args: ["old-agent"], env: {} } as const;
+      expect(resolveAdapter({ ...spec, args: [...spec.args] }).extraEnv[flag]).toBe(value);
+    }
+  );
 
   it("checks documented macOS install locations when PATH omits them", () => {
     const homeDirectory = path.join(root, "home");

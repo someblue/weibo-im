@@ -1,4 +1,3 @@
-use crate::agent_registry::{self, RegistryAgentView};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -22,7 +21,6 @@ static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 struct AgentSettings {
     version: u32,
     agents: Vec<AgentProfile>,
-    codex_path: Option<String>,
 }
 
 impl Default for AgentSettings {
@@ -30,7 +28,6 @@ impl Default for AgentSettings {
         Self {
             version: SETTINGS_VERSION,
             agents: Vec::new(),
-            codex_path: None,
         }
     }
 }
@@ -61,7 +58,6 @@ pub struct DesktopAgent {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAgentSettings {
     agents: Vec<DesktopAgent>,
-    codex_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -156,33 +152,6 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
             .all(|arg| arg.len() <= 8192 && !arg.contains('\0'))
 }
 
-pub(crate) fn valid_env(env: &BTreeMap<String, String>) -> bool {
-    env.len() <= 48
-        && env.iter().all(|(name, value)| {
-            let mut bytes = name.bytes();
-            let canonical = name.to_ascii_uppercase();
-            name.len() <= 128
-                && bytes
-                    .next()
-                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-                && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                && value.len() <= 8192
-                && !value.contains('\0')
-                && !["WEIBO_", "DYLD_", "LD_", "NODE_", "NPM_CONFIG_"]
-                    .iter()
-                    .any(|prefix| canonical.starts_with(prefix))
-                && ![
-                    "PATH",
-                    "HOME",
-                    "SHELL",
-                    "PNPM_HOME",
-                    "UV_TOOL_DIR",
-                    "PROXY_ORIGIN",
-                ]
-                .contains(&canonical.as_str())
-        })
-}
-
 pub(crate) fn executable(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
@@ -268,34 +237,7 @@ pub fn get_agent_settings(app: tauri::AppHandle) -> Result<DesktopAgentSettings,
             version: profile.version,
         })
         .collect();
-    Ok(DesktopAgentSettings {
-        agents,
-        codex_path: settings.codex_path,
-    })
-}
-
-#[tauri::command]
-pub async fn list_acp_registry_agents() -> Result<Vec<RegistryAgentView>, String> {
-    agent_registry::list_official().await
-}
-
-#[tauri::command]
-pub async fn install_acp_registry_agent(
-    app: tauri::AppHandle,
-    id: String,
-    version: String,
-) -> Result<(), String> {
-    let profile_id = format!("registry-{id}");
-    if !is_profile_id(&profile_id) || version.len() > 64 {
-        return Err("Registry 条目标识无效。".into());
-    }
-    let directory = data_directory(&app)?;
-    let previous = read_settings(&directory)?
-        .agents
-        .into_iter()
-        .find(|agent| agent.id == profile_id);
-    let profile = agent_registry::prepare_official(&directory, &id, &version).await?;
-    commit_profile(&directory, previous.as_ref(), profile)
+    Ok(DesktopAgentSettings { agents })
 }
 
 #[tauri::command]
@@ -326,27 +268,6 @@ pub fn save_custom_agent(app: tauri::AppHandle, input: CustomAgentInput) -> Resu
 }
 
 #[tauri::command]
-pub fn save_codex_path(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
-    let path = path
-        .map(|path| {
-            let command = clean_command(&path)?;
-            let path = Path::new(&command);
-            if !path.is_absolute() || !executable(path) {
-                return Err("请填写本机 Codex 可执行文件的绝对路径。".to_owned());
-            }
-            Ok(command)
-        })
-        .transpose()?;
-    update_settings(&data_directory(&app)?, |settings| {
-        if settings.codex_path == path {
-            return Ok(false);
-        }
-        settings.codex_path = path;
-        Ok(true)
-    })
-}
-
-#[tauri::command]
 pub fn remove_desktop_agent(app: tauri::AppHandle, id: String) -> Result<(), String> {
     if !is_profile_id(&id) {
         return Err("只能移除已添加的 Agent。".into());
@@ -370,23 +291,17 @@ mod tests {
     }
 
     #[test]
-    fn edits_preserve_other_profiles_and_codex_path() {
+    fn edits_preserve_profile_arguments() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         commit_profile(path, None, make_profile("1.0.0")).unwrap();
         let previous = read_settings(path).unwrap().agents.pop().unwrap();
-        update_settings(path, |settings| {
-            settings.codex_path = Some("/path/to/codex".to_owned());
-            Ok(true)
-        })
-        .unwrap();
         commit_profile(path, Some(&previous), make_profile("2.0.0")).unwrap();
         let saved = read_settings(path).unwrap();
         assert_eq!(saved.version, SETTINGS_VERSION);
         assert_eq!(saved.agents.len(), 1);
         assert_eq!(saved.agents[0].version.as_deref(), Some("2.0.0"));
         assert_eq!(saved.agents[0].args, ["one argument with spaces"]);
-        assert_eq!(saved.codex_path.as_deref(), Some("/path/to/codex"));
     }
 
     #[test]

@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AgentDescriptor, AgentId } from "@/types/agent";
 import { getAdapterSpec, listAdapterSpecs, resolutionFingerprint, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
 import { findConfigOption, selectOffersValue } from "./config";
-import { buildChildEnvironment, ensureAgentWorkspace } from "./env";
+import { ensureAgentWorkspace } from "./env";
 import { AcpError, AgentUnavailableError } from "./errors";
 import { acpGlobals } from "./globals";
 import {
@@ -20,8 +19,7 @@ const PROBE_TTL_SECONDS = 120;
 
 /**
  * Availability probe (ADR-0003 "ACP runtime"): spawn the adapter, `initialize`, then open a
- * throwaway session to learn which config it offers. Bundled agents must still satisfy their
- * legacy full-access presets. Results are cached briefly per launch configuration.
+ * throwaway session to learn which config it offers. Results are cached briefly per launch configuration.
  *
  * The throwaway session is handed back to the agent before the process dies, so a probe on
  * every server start does not accumulate empty sessions in the agent's own history.
@@ -118,17 +116,11 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
   let agentVersion: string | null = null;
   let reason: string | null = null;
   let reasonCode: string | undefined;
-  const runtimeVersion = probeRuntimeVersion(adapter);
   try {
     const initialized = await initializeAgent(managed);
     agentVersion = initialized.agentInfo?.version ?? null;
     await createAgentSession(managed, workspace);
-    if (adapter.source === "builtin" &&
-        !offersFullAccess(managed.configOptions, managed.modes, adapter.fullAccessModeId)) {
-      reason = `${adapter.name} does not offer the ${adapter.fullAccessModeId} mode`;
-      reasonCode = "AGENT_UNAVAILABLE";
-    }
-    if (!reason && requestedModel !== undefined) {
+    if (requestedModel !== undefined) {
       const option = findConfigOption(managed.configOptions, "model");
       if (!option || !selectOffersValue(option, requestedModel)) {
         throw new AcpError("The selected model is no longer available from this Agent", 422, "MODEL_UNAVAILABLE");
@@ -149,41 +141,12 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
     source: adapter.source,
     adapterVersion: adapter.version,
     agentVersion,
-    runtimeVersion: await runtimeVersion,
     configOptions: reason === null ? managed.configOptions : undefined,
     available: reason === null,
     reason,
     reasonCode,
     probedAt: nowSeconds(),
   };
-}
-
-function probeRuntimeVersion(adapter: ResolvedAdapter): Promise<string | undefined> {
-  const executable = adapter.id === "codex" ? adapter.extraEnv.CODEX_PATH : undefined;
-  if (adapter.runtimeVersion || !executable) return Promise.resolve(adapter.runtimeVersion);
-  return new Promise((resolve) => {
-    execFile(executable, ["--version"], {
-      timeout: 2500,
-      maxBuffer: 4096,
-      killSignal: "SIGKILL",
-      env: buildChildEnvironment({}, false),
-    }, (error, stdout) => {
-      const version = !error && /^codex-cli (\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?)$/.exec(stdout.trim());
-      resolve(version ? version[1] : undefined);
-    });
-  });
-}
-
-export function offersFullAccess(
-  configOptions: Parameters<typeof findConfigOption>[0],
-  modes: { availableModes: { id: string }[] } | null,
-  fullAccessModeId: string
-): boolean {
-  const modeOption = findConfigOption(configOptions, "mode");
-  if (modeOption && selectOffersValue(modeOption, fullAccessModeId)) {
-    return true;
-  }
-  return modes?.availableModes.some((mode) => mode.id === fullAccessModeId) ?? false;
 }
 
 export function resetProbeCache(): void {

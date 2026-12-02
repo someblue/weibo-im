@@ -10,18 +10,16 @@ import type { ConversationKey } from "@/types/api";
 
 export type AgentId = "claude" | "codex" | `custom-${string}` | `registry-${string}`;
 
-export type AgentSource = "builtin" | "custom" | "registry" | "detected";
+export type AgentSource = "custom" | "registry" | "detected";
 
 export interface AgentDescriptor {
   id: AgentId;
   name: string;
   source?: AgentSource;
-  /** Bundled adapter version or the version recorded when the profile was installed. */
+  /** Version recorded in the local profile. */
   adapterVersion: string;
   /** `agentInfo.version` reported during `initialize`, when available. */
   agentVersion: string | null;
-  /** Known version of the executable behind a bundled adapter. */
-  runtimeVersion?: string;
   /** Config returned by the most recent successful probe. */
   configOptions?: AcpConfigOption[];
   available: boolean;

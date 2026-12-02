@@ -74,10 +74,6 @@ impl DesktopRuntime {
                     OsString::from(std::process::id().to_string()),
                 ),
                 ("WEIBO_IM_DATA_DIR", data.clone().into_os_string()),
-                (
-                    "WEIBO_IM_ADAPTER_ROOT",
-                    runtime.join("adapters").into_os_string(),
-                ),
             ],
         );
         let child = command

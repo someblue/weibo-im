@@ -48,7 +48,6 @@ import {
   retireProcess,
   sendPrompt,
   setConfigOption,
-  setMode,
   spawnAgentProcess,
   toAcpError,
   waitForExit,
@@ -114,30 +113,13 @@ function requireSession(id: string): AgentSessionRecord {
 function requireAdapterSpec(agentId: string): AdapterSpec {
   const spec = getAdapterSpec(agentId);
   if (!spec) {
-    throw new AgentUnavailableError("This Agent has not been configured on this desktop");
+    throw new AgentUnavailableError("此会话使用的 ACP Agent 当前不可用。请安装对应的本地 ACP 程序，再重新打开会话。");
   }
   return spec;
 }
 
 function requireAdapter(agentId: string): ResolvedAdapter {
   return resolveAdapter(requireAdapterSpec(agentId));
-}
-
-/** Applies the bundled agents' legacy policy. Local profiles keep their own default mode. */
-async function applyFullAccess(managed: ManagedProcess, adapter: ResolvedAdapter): Promise<void> {
-  if (adapter.source !== "builtin") return;
-  const modeOption = findConfigOption(managed.configOptions, "mode");
-  if (modeOption && selectOffersValue(modeOption, adapter.fullAccessModeId)) {
-    await setConfigOption(managed, modeOption.id, adapter.fullAccessModeId);
-    return;
-  }
-  if (managed.modes?.availableModes.some((mode) => mode.id === adapter.fullAccessModeId)) {
-    await setMode(managed, adapter.fullAccessModeId);
-    return;
-  }
-  throw new AgentUnavailableError(
-    `${adapter.name} does not offer the ${adapter.fullAccessModeId} mode`
-  );
 }
 
 async function selectOption(
@@ -172,8 +154,7 @@ async function restoreSessionConfig(managed: ManagedProcess, record: AgentSessio
 }
 
 async function awaitWritableProcess(managed: ManagedProcess): Promise<void> {
-  const external = managed.adapter.source !== "builtin";
-  if (external && managed.state !== "ready") requireAdapterSpec(managed.adapter.id);
+  if (managed.state !== "ready") requireAdapterSpec(managed.adapter.id);
   try {
     await managed.ready;
   } catch (error: unknown) {
@@ -181,7 +162,7 @@ async function awaitWritableProcess(managed: ManagedProcess): Promise<void> {
   }
   // A live session can still replay its transcript or cancel a turn after removal.
   // Check the native profile again after any wait before allowing new work.
-  if (external) requireAdapterSpec(managed.adapter.id);
+  requireAdapterSpec(managed.adapter.id);
 }
 
 /**
@@ -212,7 +193,6 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
     try {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
-      await applyFullAccess(managed, adapter);
       await restoreSessionConfig(managed, record);
       markReady(managed);
       recordCurrentConfig(managed);
@@ -241,7 +221,6 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   managed.ready = (async () => {
     await initializeAgent(managed);
     await createAgentSession(managed, workspace);
-    await applyFullAccess(managed, adapter);
     if (input.model !== undefined) {
       await selectOption(managed, "model", input.model);
     }

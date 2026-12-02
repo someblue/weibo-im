@@ -4,10 +4,7 @@ import { setupDeterministicMocks } from "./helpers/mock-network";
 /**
  * Agent sidebar acceptance against the fake ACP agent (ADR-0003 "Verification").
  *
- * `playwright.config.ts` points the dev server's `WEIBO_IM_ADAPTER_ROOT` at a generated adapter
- * tree whose entry points are `tests/fixtures/fake-acp-agent.mjs`, so `/api/agent/*` runs the
- * real routes, the real process manager and the real SSE stream without a Claude or Codex
- * install anywhere in the picture. IM routes stay browser-mocked as in the other suites.
+ * The suite registers an external stdio fixture and exercises real ACP routes and SSE.
  */
 
 const AGENT_TIMEOUT = 30000;
@@ -22,7 +19,7 @@ async function openPanel(page: Page): Promise<void> {
 
 async function selectClaude(page: Page): Promise<void> {
   await page.getByTestId("agent-select").click();
-  const claude = page.getByTestId("agent-choice-claude");
+  const claude = page.getByTestId("agent-choice-custom-claude");
   await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
   await claude.click();
 }
@@ -117,24 +114,14 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-busy")).toHaveCount(0);
   });
 
-  test("AGT-03: a permission request is one transcript line and never a dialog", async ({ page }) => {
+  test("AGT-03: an external Agent receives the user’s permission choice", async ({ page }) => {
     await openPanel(page);
 
-    let dialogs = 0;
-    page.on("dialog", (dialog) => {
-      dialogs += 1;
-      void dialog.dismiss();
-    });
-
     await send(page, "[permission] 读取会话");
-    // Full access answers `allow_always` without asking, which the agent reports back — that
-    // sentence is the agent's own reply, so it is on screen without opening anything.
-    await expect(transcript(page)).toContainText("permission:selected:always", { timeout: 15000 });
-
-    // The grant itself is a record of how the turn ran, so it folds away with the rest of it.
-    await openProcess(page);
-    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许");
-    expect(dialogs).toBe(0);
+    const request = page.getByTestId("agent-permission-request");
+    await request.getByRole("button", { name: "Allow once" }).click();
+    await expect(transcript(page)).toContainText("permission:selected:once");
+    await expect(request).toHaveCount(0);
   });
 
   test("AGT-04: reopening a session after a reload replays it from the event stream", async ({
@@ -409,7 +396,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
     await expect(page.getByTestId("agent-draft-model-select")).toContainText("跟随 Agent 默认", { timeout: AGENT_TIMEOUT });
-    const draftOptions = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent/agents/claude/options");
+    const draftOptions = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent/agents/custom-claude/options");
     await chooseOption(page, "agent-draft-model-select", "Smart · Smart 1");
     expect((await draftOptions).ok()).toBe(true);
     const draftEffort = page.getByTestId("agent-draft-effort-select");

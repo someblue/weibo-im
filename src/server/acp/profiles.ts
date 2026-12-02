@@ -6,7 +6,7 @@ import { resolveDataDirectory } from "./env";
 type ProfileId = Exclude<AgentId, "claude" | "codex">;
 
 export interface LocalAgentProfile {
-  id: ProfileId;
+  id: AgentId;
   name: string;
   command: string;
   args: string[];
@@ -14,12 +14,6 @@ export interface LocalAgentProfile {
   version: string;
 }
 
-interface LocalAgentProfiles {
-  agents: LocalAgentProfile[];
-  codexPath: string | null;
-}
-
-const EMPTY: LocalAgentProfiles = { agents: [], codexPath: null };
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const PROFILE_ID = /^(custom|registry)-[a-z0-9][a-z0-9._-]*$/;
 const EXECUTABLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
@@ -71,23 +65,19 @@ function parseProfile(value: unknown): LocalAgentProfile | null {
 }
 
 /** Only installed profiles from the native settings file can become executable launch targets. */
-export function readLocalAgentProfiles(): LocalAgentProfiles {
+export function readLocalAgentProfiles(): LocalAgentProfile[] {
   const file = path.join(resolveDataDirectory(), "agent-profiles.json");
   try {
-    if (fs.statSync(file).size > MAX_CONFIG_BYTES) return EMPTY;
+    if (fs.statSync(file).size > MAX_CONFIG_BYTES) return [];
     const input: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!isObject(input) || input.version !== 1 || !Array.isArray(input.agents)) return EMPTY;
-    const agents = new Map<ProfileId, LocalAgentProfile>();
+    if (!isObject(input) || input.version !== 1 || !Array.isArray(input.agents)) return [];
+    const agents = new Map<AgentId, LocalAgentProfile>();
     for (const candidate of input.agents.slice(0, 128)) {
       const profile = parseProfile(candidate);
       if (profile && !agents.has(profile.id)) agents.set(profile.id, profile);
     }
-    const codexPath = limitedString(input.codexPath) && path.isAbsolute(input.codexPath)
-      ? input.codexPath
-      : null;
-    return { agents: Array.from(agents.values()), codexPath };
+    return Array.from(agents.values());
   } catch {
-    // Missing, malformed, or future-version settings must not disable the bundled agents.
-    return EMPTY;
+    return [];
   }
 }

@@ -100,7 +100,6 @@ export interface ManagedProcess {
   droppedEvents: number;
   listeners: Set<ProcessListener>;
   turn: { turnId: string; cancelRequested: boolean; legacyCodexFailure: CodexDiagnostic | null } | null;
-  pendingPermissions: Set<PendingPermission>;
   interactivePermissions: Map<string, InteractivePermission>;
   stderrTail: string[];
   connectionClosed: boolean;
@@ -167,7 +166,7 @@ function stdinAsWebStream(child: ChildProcess): WritableStream<Uint8Array> {
 
 export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
   const adapter = options.adapter;
-  const environment = buildChildEnvironment(adapter.extraEnv, adapter.source === "builtin");
+  const environment = buildChildEnvironment(adapter.extraEnv);
   const child = spawn(adapter.command, adapter.args, {
     cwd: options.cwd,
     env: environment,
@@ -209,7 +208,6 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     droppedEvents: 0,
     listeners: new Set(),
     turn: null,
-    pendingPermissions: new Set(),
     interactivePermissions: new Map(),
     stderrTail: [],
     connectionClosed: false,
@@ -304,16 +302,6 @@ function closeListeners(managed: ManagedProcess): void {
 
 // --- Client side of the protocol -----------------------------------------------------------
 
-/**
- * Full access means every permission request is granted without a dialog: `allow_always`
- * when offered, else `allow_once`. The decision is deferred by one macrotask so a
- * `session/cancel` that is already queued wins and the request is answered `cancelled`,
- * as the protocol requires for requests pending at cancellation time.
- *
- * A permission request belongs to a turn, so one that arrives without a live turn — the
- * straggler an agent raises after a cancelled turn already ended — is answered `cancelled`
- * too, rather than granting access to work nobody is waiting on.
- */
 function handlePermissionRequest(
   managed: ManagedProcess,
   params: acp.RequestPermissionRequest
@@ -322,50 +310,6 @@ function handlePermissionRequest(
       managed.turn.cancelRequested || managed.state !== "ready") {
     return Promise.resolve({ outcome: { outcome: "cancelled" } });
   }
-  if (managed.adapter.source !== "builtin") {
-    return requestInteractivePermission(managed, params);
-  }
-  return new Promise<acp.RequestPermissionResponse>((resolve) => {
-    const pending: PendingPermission = { resolve };
-    managed.pendingPermissions.add(pending);
-    setImmediate(() => {
-      if (!managed.pendingPermissions.delete(pending)) {
-        return;
-      }
-      if (!managed.turn || managed.turn.cancelRequested || managed.state === "exited") {
-        resolve({ outcome: { outcome: "cancelled" } });
-        return;
-      }
-      const choice =
-        params.options.find((option) => option.kind === "allow_always") ??
-        params.options.find((option) => option.kind === "allow_once") ??
-        null;
-      if (!choice) {
-        emitEvent(managed, {
-          type: "session_error",
-          sessionId: managed.sessionId,
-          code: "PERMISSION_UNAVAILABLE",
-          message: "The agent offered no allow option for a permission request",
-        });
-        resolve({ outcome: { outcome: "cancelled" } });
-        return;
-      }
-      emitEvent(managed, {
-        type: "permission",
-        sessionId: managed.sessionId,
-        turnId: managed.turn?.turnId ?? null,
-        title: params.toolCall.title ?? params.toolCall.name ?? "tool call",
-        optionId: choice.optionId,
-      });
-      resolve({ outcome: { outcome: "selected", optionId: choice.optionId } });
-    });
-  });
-}
-
-function requestInteractivePermission(
-  managed: ManagedProcess,
-  params: acp.RequestPermissionRequest
-): Promise<acp.RequestPermissionResponse> {
   const options = params.options
     .slice(0, MAX_PERMISSION_OPTIONS)
     .filter((option) => option.optionId.length > 0 && option.optionId.length <= 2048)
@@ -426,11 +370,6 @@ export function pendingPermissionEvents(managed: ManagedProcess): PermissionEven
 }
 
 function resolvePendingPermissions(managed: ManagedProcess): void {
-  const pending = [...managed.pendingPermissions];
-  managed.pendingPermissions.clear();
-  for (const entry of pending) {
-    entry.resolve({ outcome: { outcome: "cancelled" } });
-  }
   for (const requestId of managed.interactivePermissions.keys()) {
     finishInteractivePermission(managed, requestId, null);
   }
@@ -595,7 +534,7 @@ export async function loadAgentSession(
   acpSessionId: string,
   cwd: string
 ): Promise<acp.LoadSessionResponse> {
-  if (managed.adapter.source !== "builtin" && !managed.initializeResponse?.agentCapabilities?.loadSession) {
+  if (!managed.initializeResponse?.agentCapabilities?.loadSession) {
     throw new AgentUnavailableError("This Agent does not support reopening a previous ACP session");
   }
   managed.acpSessionId = acpSessionId;
@@ -635,20 +574,6 @@ export async function setConfigOption(
   );
   managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
   return managed.configOptions;
-}
-
-export async function setMode(managed: ManagedProcess, modeId: string): Promise<void> {
-  const sessionId = requireAcpSessionId(managed);
-  await withTimeout(
-    managed,
-    managed.connection.agent.request(AGENT_METHODS.session_set_mode, { sessionId, modeId }),
-    CONFIG_TIMEOUT_MS,
-    "session.set_mode"
-  );
-  if (managed.modes) {
-    managed.modes = { ...managed.modes, currentModeId: modeId };
-  }
-  managed.configOptions = withCurrentMode(managed.configOptions, modeId);
 }
 
 /** Sends the prompt; the returned promise settles when the agent ends the turn. */

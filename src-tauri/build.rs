@@ -10,10 +10,7 @@ fn main() {
             "renew_weibo_session",
             "weibo_logout",
             "get_agent_settings",
-            "list_acp_registry_agents",
-            "install_acp_registry_agent",
             "save_custom_agent",
-            "save_codex_path",
             "remove_desktop_agent",
         ]),
     ))

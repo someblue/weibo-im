@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AgentUnavailableError,
   answerSessionPermission,
   NeverPromptedError,
   acpGlobals,
@@ -70,7 +69,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("initializes without fs or terminal capabilities and wires the child environment", async () => {
     harness = setupAcpHarness();
-    const created = await createSession({ agentId: "claude" });
+    const created = await createSession({ agentId: "custom-claude" });
     const meta = initializeMeta(created.session.id);
 
     expect(meta.receivedClientCapabilities?.fs).toEqual({ readTextFile: false, writeTextFile: false });
@@ -95,10 +94,10 @@ describe("ACP runtime against the fake agent", () => {
     expect(created.session.promptCount).toBe(0);
   });
 
-  it("creates sessions in full access, applies model and effort, and flattens grouped options", async () => {
+  it("keeps the external session mode, applies model and effort, and flattens grouped options", async () => {
     harness = setupAcpHarness();
-    const claude = await createSession({ agentId: "claude", model: "smart-1", effort: "high" });
-    expect(option(claude.configOptions, "mode").currentValue).toBe("bypassPermissions");
+    const claude = await createSession({ agentId: "custom-claude", model: "smart-1", effort: "high" });
+    expect(option(claude.configOptions, "mode").currentValue).toBe("default");
     expect(option(claude.configOptions, "model").currentValue).toBe("smart-1");
     expect(option(claude.configOptions, "thought_level").currentValue).toBe("high");
     expect(option(claude.configOptions, "model").options).toEqual([
@@ -111,48 +110,36 @@ describe("ACP runtime against the fake agent", () => {
     expect(claude.session.effort).toBe("high");
     expect(getAgentSession(claude.session.id)?.acpSessionId).toMatch(/^fake-session-/);
 
-    const codex = await createSession({ agentId: "codex" });
-    expect(option(codex.configOptions, "mode").currentValue).toBe("agent-full-access");
-    expect(initializeMeta(codex.session.id).env.INITIAL_AGENT_MODE).toBe("agent-full-access");
+    const codex = await createSession({ agentId: "custom-codex" });
+    expect(option(codex.configOptions, "mode").currentValue).toBe("default");
+    expect(initializeMeta(codex.session.id).env.INITIAL_AGENT_MODE).toBeNull();
 
-    await expect(createSession({ agentId: "claude", model: "nonexistent" })).rejects.toMatchObject({
+    await expect(createSession({ agentId: "custom-claude", model: "nonexistent" })).rejects.toMatchObject({
       errorCode: "INVALID_PARAMS",
       statusCode: 400,
     });
   });
 
-  it("refuses an agent that does not offer the full-access mode", async () => {
-    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_MODES: "default,plan" } });
-    await expect(createSession({ agentId: "claude" })).rejects.toBeInstanceOf(AgentUnavailableError);
-    await waitUntil(() => acpGlobals().processes.size === 0, 5000, "process cleanup");
-
-    const agents = await listAgents(false);
-    const claude = agents.find((agent) => agent.id === "claude");
-    expect(claude?.available).toBe(false);
-    expect(claude?.reason).toContain("bypassPermissions");
-    expect(claude?.agentVersion).toBe("0.1.0");
-  });
-
   it("probes adapters, caches by adapter version, and reports auth failures", async () => {
     harness = setupAcpHarness();
-    const builtinAgents = async (refresh: boolean) => (await listAgents(refresh))
-      .filter((agent) => agent.source === "builtin");
-    const first = await builtinAgents(false);
-    expect(first.map((agent) => agent.id)).toEqual(["claude", "codex"]);
+    const configuredAgents = async (refresh: boolean) => (await listAgents(refresh))
+      .filter((agent) => agent.source === "custom");
+    const first = await configuredAgents(false);
+    expect(first.map((agent) => agent.id)).toEqual(["custom-claude", "custom-codex"]);
     expect(first.every((agent) => agent.available)).toBe(true);
     expect(first[0].adapterVersion).toBe("0.0.0-fake");
     expect(first[0].agentVersion).toBe("0.1.0");
     expect(acpGlobals().processes.size).toBe(0);
 
-    const cached = await builtinAgents(false);
+    const cached = await configuredAgents(false);
     expect(cached[0]).toBe(first[0]);
-    const refreshed = await builtinAgents(true);
+    const refreshed = await configuredAgents(true);
     expect(refreshed[0]).not.toBe(first[0]);
     expect(refreshed[0].available).toBe(true);
 
     await harness.cleanup();
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_AUTH_REQUIRED: "1" } });
-    const unauthenticated = await builtinAgents(true);
+    const unauthenticated = await configuredAgents(true);
     expect(unauthenticated[0].available).toBe(false);
     expect(unauthenticated[0].reasonCode).toBe("AUTH_REQUIRED");
     expect(unauthenticated[0].reason).toMatch(/authentication/i);
@@ -173,22 +160,9 @@ describe("ACP runtime against the fake agent", () => {
     expect(changed.configOptions).toBeUndefined();
   });
 
-  it("reads the executable version for an explicitly configured Codex runtime", async () => {
-    harness = setupAcpHarness();
-    const codexPath = path.join(harness.root, "alternative codex");
-    fs.writeFileSync(codexPath, '#!/bin/sh\nprintf "codex-cli 0.171.0-alpha.13.2\\n"\n', { mode: 0o700 });
-    fs.writeFileSync(path.join(harness.dataDir, "agent-profiles.json"), JSON.stringify({
-      version: 1, agents: [], codexPath,
-    }));
-    const codex = (await listAgents(false)).find(({ id }) => id === "codex");
-    expect(codex).toMatchObject({
-      available: true, agentVersion: "0.1.0", runtimeVersion: "0.171.0-alpha.13.2",
-    });
-  });
-
   it("only offers genuine Codex model catalog entries and follows real effort metadata", async () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_MODEL_ECHO: "1" } });
-    const { session, configOptions } = await createSession({ agentId: "codex" });
+    const { session, configOptions } = await createSession({ agentId: "custom-codex" });
     expect(option(configOptions, "model").currentValue).toBe("missing-model");
     expect(option(configOptions, "model").options?.map((model) => model.value)).toEqual(["fast-1", "fast-2", "smart-1"]);
     expect(configOptions?.some((entry) => entry.category === "thought_level")).toBe(false);
@@ -206,7 +180,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it.each(["", " [legacy]"])("separates Codex diagnostics from assistant content %s", async (mode) => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "codex" });
+    const { session } = await createSession({ agentId: "custom-codex" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
     const { turnId } = await promptSession(session.id, { text: `[codex-diagnostic]${mode}` });
@@ -295,7 +269,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("streams a turn into the event log and replays it to a late subscriber", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const live = createMemorySink();
     void runSubscription(session.id, live.sink);
     await live.waitFor((event) => event.type === "replay_end");
@@ -353,7 +327,7 @@ describe("ACP runtime against the fake agent", () => {
       1_757_000_000
     );
 
-    const { session } = await createSession({ agentId: "claude", conversationKey: "group:123" });
+    const { session } = await createSession({ agentId: "custom-claude", conversationKey: "group:123" });
     expect(session.conversationKey).toBe("group:123");
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
@@ -400,27 +374,9 @@ describe("ACP runtime against the fake agent", () => {
     expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 5 });
   });
 
-  it("auto-allows permission requests, preferring allow_always", async () => {
-    harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
-    const sink = createMemorySink();
-    void runSubscription(session.id, sink.sink);
-
-    const { turnId } = await promptSession(session.id, { text: "[permission]" });
-    const permission = await sink.waitFor((event) => event.type === "permission");
-    expect(permission).toMatchObject({ turnId, title: "Run weibo-im contacts", optionId: "always" });
-    await sink.waitFor((event) => isAgentChunk(event) && updateText(event) === "permission:selected:always");
-    await sink.waitFor((event) => event.type === "turn_end" && event.turnId === turnId);
-
-    const second = await promptSession(session.id, { text: "[permission-once]" });
-    const once = await sink.waitFor((event) => event.type === "permission" && event.turnId === second.turnId);
-    expect(once).toMatchObject({ optionId: "once" });
-    await sink.waitFor((event) => isAgentChunk(event) && updateText(event) === "permission:selected:once");
-  });
-
   it("answers permission requests raised after a cancel with cancelled", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
 
@@ -439,7 +395,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("cascades config options and mirrors model and effort on the index", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude", effort: "low" });
+    const { session } = await createSession({ agentId: "custom-claude", effort: "low" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
     await sink.waitFor((event) => event.type === "replay_end");
@@ -461,8 +417,8 @@ describe("ACP runtime against the fake agent", () => {
 
   it("recycles idle processes and drops sessions that were never prompted", async () => {
     harness = setupAcpHarness({ idleMs: 250 });
-    const untouched = await createSession({ agentId: "claude" });
-    const prompted = await createSession({ agentId: "claude" });
+    const untouched = await createSession({ agentId: "custom-claude" });
+    const prompted = await createSession({ agentId: "custom-claude" });
     const sink = createMemorySink();
     void runSubscription(prompted.session.id, sink.sink);
     await promptSession(prompted.session.id, { text: "keep me" });
@@ -482,7 +438,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("replays history through session/load when the process is gone", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     await promptSession(session.id, { text: "remember me" });
     const first = getLiveProcess(session.id)!;
     await waitUntil(() => first.turn === null, 5000, "turn end");
@@ -502,7 +458,7 @@ describe("ACP runtime against the fake agent", () => {
     expect(updateText(history[1])).toBe("echo: remember me");
 
     const reloaded = getSessionDetail(session.id);
-    expect(option(reloaded.configOptions, "mode").currentValue).toBe("bypassPermissions");
+    expect(option(reloaded.configOptions, "mode").currentValue).toBe("default");
     expect(getLiveProcess(session.id)?.acpSessionId).toBe(session.acpSessionId);
 
     const { turnId } = await promptSession(session.id, { text: "again" });
@@ -512,7 +468,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("restores saved model then effort after process-local selections and tolerates retired choices", async () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_CONFIG_EPHEMERAL: "1" } });
-    const { session } = await createSession({ agentId: "codex" });
+    const { session } = await createSession({ agentId: "custom-codex" });
     const first = getLiveProcess(session.id)!;
     await promptSession(session.id, { text: "Persist the initial model" });
     await waitUntil(() => first.turn === null, 5000, "turn end");
@@ -544,7 +500,7 @@ describe("ACP runtime against the fake agent", () => {
     harness = setupAcpHarness();
     insertAgentSession({
       id: "restarted-session",
-      agentId: "claude",
+      agentId: "custom-claude",
       acpSessionId: "fake-session-999",
       title: null,
       cwd: harness.workspace,
@@ -566,7 +522,7 @@ describe("ACP runtime against the fake agent", () => {
 
     insertAgentSession({
       id: "restarted-again",
-      agentId: "claude",
+      agentId: "custom-claude",
       acpSessionId: "fake-session-998",
       title: null,
       cwd: harness.workspace,
@@ -585,7 +541,7 @@ describe("ACP runtime against the fake agent", () => {
     harness = setupAcpHarness();
     insertAgentSession({
       id: "unknown-to-agent",
-      agentId: "claude",
+      agentId: "custom-claude",
       acpSessionId: "fake-session-does-not-exist",
       title: null,
       cwd: harness.workspace,
@@ -607,7 +563,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("surfaces an adapter crash mid-turn and keeps the prompted session", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
 
@@ -624,7 +580,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("closes the session, tells subscribers why, and deletes the index entry", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
     await sink.waitFor((event) => event.type === "replay_end");
@@ -643,7 +599,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("keeps streaming once the replay log rolls past its ceiling", async () => {
     harness = setupAcpHarness({ maxEvents: 8 });
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const live = createMemorySink();
     void runSubscription(session.id, live.sink);
     await live.waitFor((event) => event.type === "replay_end");
@@ -671,7 +627,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("tells a reconnecting subscriber that the replay is incomplete", async () => {
     harness = setupAcpHarness({ maxEvents: 8 });
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     await promptSession(session.id, { text: "[chatter:12]" });
     await waitUntil(() => getLiveProcess(session.id)?.turn === null, 5000, "turn end");
     const managed = getLiveProcess(session.id)!;
@@ -696,7 +652,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("forwards an oversized unlogged event live and exposes the replay gap on reconnect", async () => {
     harness = setupAcpHarness({ maxLogBytes: 256 });
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const managed = getLiveProcess(session.id)!;
     const live = createMemorySink();
     void runSubscription(session.id, live.sink);
@@ -724,7 +680,7 @@ describe("ACP runtime against the fake agent", () => {
     harness = setupAcpHarness();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const { session } = await createSession({ agentId: "claude" });
+      const { session } = await createSession({ agentId: "custom-claude" });
       const sink = createMemorySink();
       void runSubscription(session.id, sink.sink);
       await promptSession(session.id, { text: "[leak]" });
@@ -754,7 +710,7 @@ describe("ACP runtime against the fake agent", () => {
     const agents = await listAgents(true);
     expect(agents.every((agent) => agent.available)).toBe(true);
 
-    for (const agentId of ["claude", "codex"] as const) {
+    for (const agentId of ["custom-claude", "custom-codex"] as const) {
       const state = readFakeState(harness.workspace, agentId);
       // The probe opened exactly one session and gave it back, so nothing is left to resume.
       expect(state.counter).toBe(1);
@@ -767,13 +723,13 @@ describe("ACP runtime against the fake agent", () => {
     const agents = await listAgents(true);
     expect(agents.every((agent) => agent.available)).toBe(true);
 
-    const state = readFakeState(harness.workspace, "claude");
+    const state = readFakeState(harness.workspace, "custom-claude");
     expect(state.closed).toEqual(["fake-session-1"]);
   });
 
   it("answers a permission request raised after the turn ended with cancelled", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     const sink = createMemorySink();
     void runSubscription(session.id, sink.sink);
 
@@ -790,7 +746,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("keeps the title the agent restored while loading the session", async () => {
     harness = setupAcpHarness();
-    const { session } = await createSession({ agentId: "claude" });
+    const { session } = await createSession({ agentId: "custom-claude" });
     await promptSession(session.id, { text: "first [title:Stored title]" });
     await waitUntil(() => getAgentSession(session.id)?.title === "Stored title", 5000, "title update");
     const managed = getLiveProcess(session.id)!;
@@ -810,7 +766,7 @@ describe("ACP runtime against the fake agent", () => {
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      await expect(createSession({ agentId: "claude" })).rejects.toMatchObject({
+      await expect(createSession({ agentId: "custom-claude" })).rejects.toMatchObject({
         errorCode: "AGENT_UNAVAILABLE",
         statusCode: 503,
         message: expect.stringContaining("WEIBO_IM_AGENTS_TEMPLATE"),
@@ -823,9 +779,9 @@ describe("ACP runtime against the fake agent", () => {
 
   it("fails cleanly when the adapter exits before answering", async () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_EXIT_ON_START: "1" } });
-    await expect(createSession({ agentId: "codex" })).rejects.toMatchObject({ errorCode: "PROCESS_EXITED" });
+    await expect(createSession({ agentId: "custom-codex" })).rejects.toMatchObject({ errorCode: "PROCESS_EXITED" });
     await waitUntil(() => acpGlobals().processes.size === 0, 5000, "process cleanup");
-    const agents = (await listAgents(true)).filter((agent) => agent.source === "builtin");
+    const agents = (await listAgents(true)).filter((agent) => agent.source === "custom");
     expect(agents.every((agent) => !agent.available)).toBe(true);
     expect(agents[1].reason).toContain("exited");
   });

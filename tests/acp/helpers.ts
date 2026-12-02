@@ -1,19 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { acpGlobals, resetProbeCache, shutdownAllProcesses } from "@/server/acp";
 import type { EventSink } from "@/server/acp/sse";
 import { resetStoreForTests } from "@/server/store";
 import type { AgentSessionEvent } from "@/types/agent";
 
-const FIXTURE_PATH = fileURLToPath(new URL("../fixtures/fake-acp-agent.mjs", import.meta.url));
-const ADAPTER_PACKAGES = {
-  claude: "@agentclientprotocol/claude-agent-acp",
-  codex: "@agentclientprotocol/codex-acp",
-} as const;
+import { writeFakeAgentProfiles } from "../fixtures/agent-profiles";
 
-type FakeAgentId = keyof typeof ADAPTER_PACKAGES;
+const FIXTURE_PATH = fileURLToPath(new URL("../fixtures/fake-acp-agent.mjs", import.meta.url));
+type FakeAgentId = "custom-claude" | "custom-codex";
 
 function fakeStateFile(agentId: FakeAgentId): string {
   return `fake-acp-state-${agentId}.json`;
@@ -21,7 +18,6 @@ function fakeStateFile(agentId: FakeAgentId): string {
 
 const MANAGED_ENV = [
   "WEIBO_IM_DATA_DIR",
-  "WEIBO_IM_ADAPTER_ROOT",
   "WEIBO_IM_CLI_DIR",
   "WEIBO_IM_SERVER",
   "WEIBO_IM_ACP_IDLE_MS",
@@ -40,7 +36,6 @@ export const TEST_PORT = "43999";
 export interface AcpHarness {
   root: string;
   dataDir: string;
-  adapterRoot: string;
   cliDir: string;
   workspace: string;
   cleanup(): Promise<void>;
@@ -84,32 +79,6 @@ export function configureLocalAgent(
   return id;
 }
 
-/**
- * Lays out `<root>/node_modules/<package>/{package.json,dist/index.js}` the way the packaged
- * `runtime/adapters` tree does, with the shim importing the fake agent. The runtime then
- * resolves adapters through `WEIBO_IM_ADAPTER_ROOT` exactly as it does in the desktop app.
- */
-export function writeFakeAdapters(adapterRoot: string, fakeEnv: Record<string, string> = {}): void {
-  const assignments = Object.entries(fakeEnv)
-    .map(([name, value]) => `process.env[${JSON.stringify(name)}] = ${JSON.stringify(value)};`)
-    .join("\n");
-  for (const [agentId, packageName] of Object.entries(ADAPTER_PACKAGES) as [FakeAgentId, string][]) {
-    const packageRoot = path.join(adapterRoot, "node_modules", ...packageName.split("/"));
-    fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
-    fs.writeFileSync(
-      path.join(packageRoot, "package.json"),
-      JSON.stringify({ name: packageName, version: "0.0.0-fake", type: "module" })
-    );
-    // One state file per adapter: both share a workspace, and two processes rewriting the same
-    // file would race whenever a test probes or creates sessions on both.
-    const stateFile = `process.env.FAKE_ACP_STATE_FILE = ${JSON.stringify(fakeStateFile(agentId))};`;
-    fs.writeFileSync(
-      path.join(packageRoot, "dist", "index.js"),
-      `${assignments}\n${stateFile}\nawait import(${JSON.stringify(pathToFileURL(FIXTURE_PATH).href)});\n`
-    );
-  }
-}
-
 function snapshotEnv(): Record<string, string | undefined> {
   const saved: Record<string, string | undefined> = {};
   for (const name of MANAGED_ENV) {
@@ -132,15 +101,13 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
   // Canonical path: the adapter reports `process.cwd()` with symlinks resolved (`/private/tmp` on macOS).
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "weibo-im-acp-")));
   const dataDir = path.join(root, "data");
-  const adapterRoot = path.join(root, "adapters");
   const cliDir = path.join(root, "cli");
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(cliDir, { recursive: true });
-  writeFakeAdapters(adapterRoot, options.fakeEnv);
+  writeFakeAgentProfiles(dataDir, FIXTURE_PATH, options.fakeEnv);
 
   const saved = snapshotEnv();
   process.env.WEIBO_IM_DATA_DIR = dataDir;
-  process.env.WEIBO_IM_ADAPTER_ROOT = adapterRoot;
   process.env.WEIBO_IM_CLI_DIR = cliDir;
   process.env.PORT = TEST_PORT;
   delete process.env.WEIBO_IM_SERVER;
@@ -180,7 +147,6 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
   return {
     root,
     dataDir,
-    adapterRoot,
     cliDir,
     workspace: path.join(dataDir, "agent"),
     cleanup: async () => {

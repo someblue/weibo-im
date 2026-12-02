@@ -41,7 +41,7 @@ async function createSession(page: Page) {
   if (!(await page.getByTestId("agent-new-session-form").isVisible())) {
     await page.getByTestId("agent-new-session").click();
   }
-  const claude = page.getByTestId("agent-choice-claude");
+  const claude = page.getByTestId("agent-choice-custom-claude");
   await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
   await claude.click();
   await page.getByTestId("agent-create-submit").click();
@@ -105,15 +105,11 @@ test.describe("sidebar screenshots", () => {
     await panelShot(page, "06-process-expanded");
 
     await send(page, "[permission] 读取会话");
-    // The grant is part of the working, so it settles behind that turn's own fold.
-    const permissionProcess = page.getByTestId("agent-process").last();
-    // It is open while the turn runs; wait for the fold to settle shut before opening it, or the
-    // click lands on an already-expanded block and closes it.
-    await expect(permissionProcess).toHaveAttribute("data-expanded", "false", { timeout: 15000 });
-    await permissionProcess.getByTestId("agent-process-toggle").click();
-    await expect(page.getByTestId("agent-entry-permission")).toContainText("已自动允许");
-    // 7. The permission line: one transcript row, never a dialog.
-    await panelShot(page, "07-permission-line");
+    const request = page.getByTestId("agent-permission-request");
+    await expect(request).toBeVisible();
+    await panelShot(page, "07-permission-request");
+    await request.getByRole("button", { name: "Allow once" }).click();
+    await expect(request).toHaveCount(0);
 
     await send(page, "[hang] 慢慢想");
     await expect(page.getByTestId("agent-stop")).toBeVisible({ timeout: 15000 });

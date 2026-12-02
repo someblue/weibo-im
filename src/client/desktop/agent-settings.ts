@@ -10,16 +10,6 @@ export type DesktopAgent = {
 
 export type DesktopAgentSettings = {
   agents: DesktopAgent[];
-  codexPath: string | null;
-};
-
-export type RegistryAgent = {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  installable: boolean;
-  installHint?: string;
 };
 
 type CustomAgentInput = Pick<DesktopAgent, "name" | "command" | "args">;
@@ -36,20 +26,8 @@ export function getDesktopAgentSettings() {
   return invokeAgentSettings<DesktopAgentSettings>("get_agent_settings");
 }
 
-export function listRegistryAgents() {
-  return invokeAgentSettings<RegistryAgent[]>("list_acp_registry_agents");
-}
-
-export function installRegistryAgent(id: string, version: string) {
-  return invokeAgentSettings<void>("install_acp_registry_agent", { id, version });
-}
-
 export function saveCustomAgent(input: CustomAgentInput) {
   return invokeAgentSettings<void>("save_custom_agent", { input });
-}
-
-export function saveCodexPath(path: string | null) {
-  return invokeAgentSettings<void>("save_codex_path", { path });
 }
 
 export function removeDesktopAgent(id: string) {

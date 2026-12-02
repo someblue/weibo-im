@@ -1,4 +1,4 @@
-export { ADAPTERS, getAdapterSpec, isAgentId, resolveAdapter } from "./adapters";
+export { getAdapterSpec, isAgentId, resolveAdapter } from "./adapters";
 export type { AdapterSpec, ResolvedAdapter } from "./adapters";
 export { currentSelectValue, findConfigOption, flattenConfigOptions } from "./config";
 export { buildContextPrefix, composePrompt } from "./context";

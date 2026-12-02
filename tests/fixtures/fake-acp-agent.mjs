@@ -480,7 +480,7 @@ async function handleRequest(id, method, params) {
       clientCapabilities = params?.clientCapabilities ?? null;
       respond(id, {
         protocolVersion: 1,
-        agentInfo: { name: "fake-acp-agent", version: "0.1.0" },
+        agentInfo: { name: process.env.FAKE_ACP_NAME ?? "fake-acp-agent", version: "0.1.0" },
         agentCapabilities: {
           loadSession: SUPPORTS_LOAD,
           promptCapabilities: { image: false, audio: false, embeddedContext: false },

@@ -48,6 +48,6 @@
 ## Weibo IM 的发布顺序
 
 1. **让陌生人看懂。** README 先展示桌面聊天与群聊摘要，下载旁写支持范围。当前 README 已有两条产品线和演示占位，安装入口仍以构建命令开头，首发时应替换成真实 DMG 链接。
-2. **先交付一个架构。** 当前准备脚本支持 macOS arm64，随包包含 Node 和 Agent 适配器。把构建放到干净的 Apple Silicon runner，用锁文件安装依赖、校验原生二进制和随包清单，再从实际 DMG 启动验收。Intel 或 Windows 经完整验证后再出现下载按钮。[运行时准备脚本](../scripts/prepare-desktop.mjs) · [Tauri 配置](../src-tauri/tauri.conf.json)
+2. **先交付一个架构。** 当前准备脚本支持 macOS arm64，随包包含 Node 和只读 CLI。把构建放到干净的 Apple Silicon runner，用锁文件安装依赖、校验原生二进制和随包清单，再从实际 DMG 启动验收。Intel 或 Windows 经完整验证后再出现下载按钮。[运行时准备脚本](../scripts/prepare-desktop.mjs) · [Tauri 配置](../src-tauri/tauri.conf.json)
 3. **分开验证和发布。** 日常 CI 跑类型检查、lint、领域和协议测试、合成聊天的端到端测试。版本标签触发 macOS 打包、Developer ID 签名、公证、票据校验，生成 DMG 和 SHA-256，先写入草稿 Release。验收用浏览器下载的副本，在另一台 Mac 或新的干净用户环境走完拖放、首次启动、登录和通知。本仓库有一个具体的顺序要求：Node 和适配器内嵌的可执行文件签名后，文件字节会改变。应先签这些二进制，再生成运行时文件指纹，最后签外层 App、制作 DMG 并公证。当前脚本校验文件指纹后，只对外层 App 做本机 ad-hoc 签名。[现有签名脚本](../scripts/sign-desktop.mjs)
 4. **让第一批用户接得到第二版。** 若希望首发用户自动收到后续更新，首个发布包就要内置更新公钥和检查入口。下一版先上传并验证 DMG、更新载荷及签名，最后公开对应版本清单。保留旧版可下载资产及数据库升级说明，方便定位升级回归。[Tauri 静态更新服务](https://v2.tauri.app/plugin/updater/#static-json-file)

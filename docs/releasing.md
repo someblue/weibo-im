@@ -2,6 +2,8 @@
 
 正式版面向 Apple Silicon，最低 macOS 14。首次安装下载 DMG，应用内更新使用包含同一个 App 的压缩包。已公开稳定版本的更新清单由 GitHub Releases 的 latest 链接提供。
 
+第一次作为个人开发者发布，请先完成[会员申请、Developer ID 证书和公证配置](apple-signing.md)。
+
 ## 正式版
 
 1. 在 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 同步版本，更新 Cargo.lock，将本版说明写入 `docs/releases/<版本>.md`。确认 main 的 Checks 通过。
@@ -16,7 +18,7 @@
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium webkit
-pnpm exec tauri build --bundles app --config '{"version":"0.2.0-preview.1"}'
+pnpm exec tauri build --bundles app --config '{"version":"0.2.0-preview.2"}'
 node scripts/sign-desktop.mjs
 bash scripts/package-macos.sh preview dist/preview
 ```

@@ -36,7 +36,7 @@ pnpm tauri:build
 
 App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机任意进程与网页都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录；`desktop.log` 除服务输出外，还按行记录上游可达性的状态跳变（`upstream_down` / `upstream_up`，持续失败每分钟一条心跳），用于排查「消息不再更新」这类问题，不含 Cookie、账号标识与本机路径。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。开发态的 `.local` 与桌面数据目录相互独立。
 
-发布目标为 Apple Silicon Mac。设置里的「检查更新」读取 GitHub 上的稳定版清单。预览 DMG 使用本机签名，正式版通过 Developer ID 签名与 Apple 公证。
+当前安装包面向 Apple Silicon Mac，Windows 正在适配。设置里的「检查更新」读取 GitHub 上的稳定版清单。预览 DMG 使用本机签名，正式版通过 Developer ID 签名与 Apple 公证。
 
 ## 架构
 

@@ -116,16 +116,14 @@ function linkClaudeInstructions(workspace: string): void {
 /**
  * Environment for an adapter process: the server's own environment (already the captured login
  * shell environment under the desktop app), the CLI directory prepended to `PATH`, the loopback
- * origin and data directory the CLI discovers, and adapter-specific extras. Only bundled
- * adapters inherit the rest of the login environment.
+ * origin and data directory the CLI discovers, and adapter-specific extras.
  */
 export function buildChildEnvironment(
-  extra: Record<string, string>,
-  inheritLoginEnvironment = true
+  extra: Record<string, string>
 ): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
   for (const [name, value] of Object.entries(process.env)) {
-    if (inheritLoginEnvironment || DESKTOP_ENVIRONMENT.has(name) || name.startsWith("LC_")) {
+    if (DESKTOP_ENVIRONMENT.has(name) || name.startsWith("LC_")) {
       environment[name] = value;
     }
   }

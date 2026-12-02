@@ -10,7 +10,6 @@ import { chromium, webkit, expect } from "@playwright/test";
 
 const port = 43184;
 const origin = `http://127.0.0.1:${port}`;
-const adapterPackages = ["@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"];
 let child;
 let directory;
 let manifest;
@@ -178,42 +177,23 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
   assert.equal(shim.stdout, bundle.stdout);
 });
 
-test("payload ships both ACP adapters as a plain node_modules tree the bundled Node resolves (ADR-0003 D7, D10)", () => {
-  const root = path.join(directory, "adapters");
-  const entries = adapterPackages.map((name) => {
-    const packageRoot = path.join(root, "node_modules", name);
-    const installed = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
-    const command = name.split("/").at(-1);
-    const entry = installed.bin?.[command];
-    assert.equal(manifest.adapters[name], installed.version, `${name} version recorded in the manifest`);
-    assert.equal(entry, "dist/index.js", `${name} bin matches the ACP service's entry point`);
-    assert.ok(manifest.files[`adapters/node_modules/${name}/${entry}`], `${name} entry is listed in the manifest`);
-    return path.join(packageRoot, entry);
-  });
-  for (const name of [`@openai/codex-${process.platform}-${process.arch}`, `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`]) {
-    assert.ok(existsSync(path.join(root, "node_modules", name, "package.json")), `${name} platform package shipped`);
-  }
-  // The ACP service loads the executable via its absolute path. Package exports can keep
-  // the bin private, so resolving a package subpath would test a different API.
-  const probe = runBundledNode(
-    ["-p", `JSON.stringify(${JSON.stringify(entries)}.map(entry => require.resolve(entry)))`],
-  );
-  assert.equal(probe.status, 0, probe.stderr);
-  const realRoot = realpathSync(root);
-  for (const resolved of JSON.parse(probe.stdout)) assert.ok(resolved.startsWith(`${realRoot}/node_modules/`), resolved);
-  // npm leaves only relative .bin links behind; every one of them must stay inside the relocated payload.
+test("the distributed runtime contains no Agent provider packages or executables", () => {
+  assert.equal(existsSync(path.join(directory, "adapters")), false);
+  assert.equal(manifest.adapters, undefined);
+  const provider = /(?:^|[/+])(?:@anthropic-ai|@openai[/+]codex[^/]*|claude-agent-acp|codex-acp|claude|codex)(?:$|[/@])/;
+  for (const filename of Object.keys(manifest.files)) assert.doesNotMatch(filename, provider);
   const payloadRoot = realpathSync(directory);
-  for (const link of symlinksUnder(root)) assert.ok(realpathSync(link).startsWith(`${payloadRoot}/`), `symlink escapes payload: ${link}`);
+  for (const link of symlinksUnder(directory)) assert.ok(realpathSync(link).startsWith(`${payloadRoot}/`));
 });
 
-test("launcher points the server at the payload's CLI directory and adapter root, ignoring inherited values", () => {
+test("launcher points the server at the payload's CLI directory, ignoring inherited values", () => {
   // Intercept the server require so the launcher's environment can be read without starting a second server.
   const probe = path.join(directory, "launcher-probe.cjs");
   writeFileSync(probe, `const Module = require("node:module");
 const original = Module.prototype.require;
 Module.prototype.require = function (id) {
   if (id.endsWith("server.js")) {
-    process.stdout.write(JSON.stringify({ cli: process.env.WEIBO_IM_CLI_DIR, adapters: process.env.WEIBO_IM_ADAPTER_ROOT }));
+    process.stdout.write(JSON.stringify({ cli: process.env.WEIBO_IM_CLI_DIR }));
     process.exit(0);
   }
   return original.apply(this, arguments);
@@ -222,12 +202,12 @@ Module.prototype.require = function (id) {
   try {
     const result = spawnSync(path.join(directory, "node"), ["--require", probe, path.join(directory, "launcher.cjs")], {
       cwd: directory, encoding: "utf8",
-      env: launcherEnvironment({ WEIBO_IM_CLI_DIR: "/elsewhere/cli", WEIBO_IM_ADAPTER_ROOT: "/elsewhere/adapters" }),
+      env: launcherEnvironment({ WEIBO_IM_CLI_DIR: "/elsewhere/cli" }),
     });
     assert.equal(result.status, 0, result.stderr);
     // Node resolves the main module through realpath, so __dirname-derived values are canonical paths.
     const payloadRoot = realpathSync(directory);
-    assert.deepEqual(JSON.parse(result.stdout), { cli: path.join(payloadRoot, "cli"), adapters: path.join(payloadRoot, "adapters") });
+    assert.deepEqual(JSON.parse(result.stdout), { cli: path.join(payloadRoot, "cli") });
   } finally { rmSync(probe); }
 });
 

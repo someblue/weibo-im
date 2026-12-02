@@ -5,6 +5,7 @@ import type { LocalAgentProfile } from "./profiles";
 
 interface StdioAgent {
   slug: string;
+  legacyId?: "claude" | "codex";
   name: string;
   executable: string;
   args: readonly string[];
@@ -20,6 +21,9 @@ interface StdioAgent {
 // Cursor's official installer exposes both agent and cursor-agent. Only the distinct
 // executable name is suitable for discovery, since other software can also install agent.
 const STDIO_AGENTS: readonly StdioAgent[] = [
+  // Keep the stored session IDs when the user supplies the corresponding ACP executable.
+  { slug: "claude", legacyId: "claude", name: "Claude Code", executable: "claude-agent-acp", args: [] },
+  { slug: "codex", legacyId: "codex", name: "Codex", executable: "codex-acp", args: [] },
   { slug: "cursor", name: "Cursor", executable: "cursor-agent", args: ["acp"], macHomeBin: ".local/bin" },
   { slug: "opencode", name: "OpenCode", executable: "opencode", args: ["acp"], macHomeBin: ".opencode/bin" },
   { slug: "gemini", name: "Gemini CLI", executable: "gemini", args: ["--acp"] },
@@ -116,7 +120,7 @@ export function discoverLocalAgents({
     }
     if (!command) continue;
     agents.push({
-      id: `custom-detected-${entry.slug}`,
+      id: entry.legacyId ?? `custom-detected-${entry.slug}`,
       name: entry.name,
       command,
       args: [...entry.args],

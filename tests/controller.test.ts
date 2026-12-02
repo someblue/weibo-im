@@ -623,3 +623,18 @@ describe("silent session renewal", () => {
     expect(controller.getSnapshot().upstream.offline).toBe(false);
   });
 });
+
+it("recovers a selected sender hidden behind a newer background group message and alerts once", async () => {
+  const rules = { mode: "custom", special: true, members: [{ id: "22", name: "成员", avatar: "" }], keyword: "", redPackets: false };
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith(":group:202") ? JSON.stringify(rules) : null });
+  const hit = { ...message("2024", 11), sender_id: 22 };
+  const newer = { ...message("2025", 12), sender_id: 33 };
+  vi.mocked(transport.fetchMessages).mockResolvedValue({ ...page("202", [contacts[1].message, hit, newer]), hasMore: false, nextCursor: null });
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], { ...contacts[1], message: newer }], upstream: upstreamOk });
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(toasts).toHaveBeenCalledTimes(1);
+  expect(toasts.mock.calls[0][0].body).toContain("[特别提醒]");
+  expect(toasts.mock.calls[0][0].body).toContain("message-2024");
+});

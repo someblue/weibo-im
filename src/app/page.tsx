@@ -165,6 +165,7 @@ export default function Home() {
         onOpenMessage={handleOpenAgentMessage}
         conversations={
           <ConversationList
+            accountId={accountId}
             contacts={contacts}
             selectedKey={selectedKey}
             onSelectKey={selectConversation}

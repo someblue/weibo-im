@@ -21,6 +21,7 @@ import {
   Search,
   Volume2,
 } from "lucide-react";
+import { GroupNotificationSettings } from "./GroupNotificationSettings";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -127,7 +128,7 @@ interface MessagePaneProps {
   initialUnreadCount: number;
   openingLatestId: string | null;
   onLoadHistory: () => void;
-  onToggleMute: (conversationKey: string) => void;
+  onToggleMute: (conversationKey: string, muted?: boolean) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
@@ -1037,7 +1038,8 @@ export const MessagePane = React.memo(function MessagePane({
             <Search className="h-3.5 w-3.5" />
           </Button>
 
-          <Button
+          {isGroup ? <GroupNotificationSettings key={accountId + conversationKey} accountId={accountId}
+            id={String(contact.user.id)} name={contact.user.name} muted={!!isMuted} onSaved={onToggleMute} /> : <Button
             type="button"
             size="sm"
             variant={isMuted ? "destructive" : "outline"}
@@ -1058,7 +1060,7 @@ export const MessagePane = React.memo(function MessagePane({
                 <span>接收消息提醒</span>
               </>
             )}
-          </Button>
+          </Button>}
 
           {!readError && (currentUnreadCount > 0 || contact.hasMention) && (
             <Button

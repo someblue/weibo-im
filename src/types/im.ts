@@ -34,6 +34,7 @@ export interface WeiboUrlObject {
       display_name?: string;
       image?: { url: string; width?: number; height?: number };
       summary?: string;
+      url?: string;
       target_url?: string;
       author?: { display_name?: string };
     };

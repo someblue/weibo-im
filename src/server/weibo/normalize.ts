@@ -233,7 +233,9 @@ export function filterAndNormalizeContacts(
       description: targetUser.description,
     };
 
-    const isMuted = targetUser.remindSetting === 1;
+    const groupSetting = targetUser.user_custom_msg_setting ?? contact.user_custom_msg_setting;
+    const isMuted = targetUser.type === 2 && groupSetting != null
+      ? String(groupSetting) !== "0" : targetUser.remindSetting === 1;
 
     let normalizedMessage: WeiboMessage;
     if (contact.message) {

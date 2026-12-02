@@ -4,7 +4,8 @@
 
 | 平台 | 当前状态 |
 | --- | --- |
-| macOS | **[下载预览版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.2.0-preview.2/Weibo-IM-macOS-arm64.dmg)** · Apple Silicon（M 系列），macOS 14 及以上 |
+| macOS · Apple 芯片（M 系列） | **[下载预览版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.2.0-preview.2/Weibo-IM-macOS-arm64.dmg)** · macOS 14 及以上 |
+| macOS · Intel 芯片 | 待真机验收 · macOS 14 及以上 |
 | Windows | 适配中 |
 
 当前预览包使用本机签名，尚未通过 Apple 公证，macOS 可能会阻止首次打开。[版本说明与 SHA-256](https://github.com/someblue/weibo-im/releases/tag/v0.2.0-preview.2)

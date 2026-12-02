@@ -1,10 +1,19 @@
 #!/bin/bash
 set -euo pipefail
-mode=${1:?use preview or release}
+mode=${1:?use candidate, preview or release}
 out=${2:?give an empty output directory}
 version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
 app="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Weibo IM.app"
-[[ $(uname -m) == arm64 && -d "$app" ]]
+arch=$(lipo -archs "$app/Contents/MacOS/weibo-im")
+case "$arch" in
+  arm64) node_arch=arm64; updater_arch=aarch64 ;;
+  x86_64) node_arch=x64; updater_arch=x86_64 ;;
+  *) echo "Unsupported desktop executable architecture: $arch" >&2; exit 1 ;;
+esac
+runtime="$app/Contents/Resources/runtime"
+lipo "$runtime/node" -verify_arch "$arch"
+node -e 'const fs = require("node:fs"); const [file, arch] = process.argv.slice(1);
+  if (JSON.parse(fs.readFileSync(file)).platform !== "darwin-" + arch) throw Error("App and runtime architectures differ")' "$runtime/manifest.json" "$node_arch"
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 [[ -z "$(ls -A "$out")" ]] || { echo "Output directory must be empty"; exit 1; }
@@ -14,7 +23,7 @@ case "$mode" in
     [[ "$GITHUB_REF_NAME" == "v$version" ]]
     codesign -dv --verbose=4 "$app" 2>&1 | grep -F "Authority=$APPLE_SIGNING_IDENTITY"
     ;;
-  preview) ;;
+  candidate|preview) ;;
   *) exit 2 ;;
 esac
 stage=$(mktemp -d)
@@ -34,13 +43,17 @@ notarize() {
 mkdir -p "$stage/image" "$mount"
 ditto "$app" "$stage/image/Weibo IM.app"
 candidate="$stage/image/Weibo IM.app"
-dmg="$out/Weibo-IM-macOS-arm64.dmg"
+dmg="$out/Weibo-IM-macOS-$arch.dmg"
 if [[ "$mode" == release ]]; then
   ditto -c -k --keepParent "$candidate" "$stage/notary.zip"
   notarize "$stage/notary.zip" "$candidate"
 fi
 ln -s /Applications "$stage/image/Applications"
 hdiutil create -quiet -volname "Weibo IM" -srcfolder "$stage/image" -ov -format UDZO "$dmg"
+if [[ "$mode" == candidate ]]; then
+  (cd "$out" && shasum -a 256 "./${dmg##*/}" > SHA256SUMS)
+  exit 0
+fi
 if [[ "$mode" == release ]]; then
   codesign --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
   notarize "$dmg" "$dmg"
@@ -75,17 +88,17 @@ if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
 fi
 DESKTOP_RUNTIME_DIR="$mount/Weibo IM.app/Contents/Resources/runtime" pnpm test:desktop
 if [[ "$mode" == release ]]; then
-  archive=Weibo-IM-macOS-arm64.app.tar.gz
+  archive="Weibo-IM-macOS-$arch.app.tar.gz"
   COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$stage/image" "Weibo IM.app"
   pnpm exec tauri signer sign "$out/$archive" >/dev/null
   node -e 'process.stdout.write(Buffer.from(require("./src-tauri/tauri.conf.json").plugins.updater.pubkey, "base64"))' >"$stage/updater.pub"
   base64 -D <"$out/$archive.sig" >"$stage/update.minisig"
   minisign -Vm "$out/$archive" -p "$stage/updater.pub" -x "$stage/update.minisig"
-  node --input-type=module - "$out" "$version" "$archive" <<'JS'
+  node --input-type=module - "$out" "$version" "$archive" "$updater_arch" <<'JS'
 import fs from "node:fs";
-const [out, version, archive] = process.argv.slice(2);
+const [out, version, archive, updaterArch] = process.argv.slice(2);
 const feed = { version, notes: fs.readFileSync(`docs/releases/${version}.md`, "utf8"),
-  pub_date: new Date().toISOString(), platforms: { "darwin-aarch64": {
+  pub_date: new Date().toISOString(), platforms: { [`darwin-${updaterArch}`]: {
     signature: fs.readFileSync(`${out}/${archive}.sig`, "utf8").trim(),
     url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${version}/${archive}` } } };
 fs.writeFileSync(`${out}/latest.json`, JSON.stringify(feed, null, 2) + "\n");

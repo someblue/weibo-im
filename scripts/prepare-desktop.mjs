@@ -3,9 +3,10 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, ls
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-if (process.platform !== "darwin" || process.arch !== "arm64") {
-  throw new Error("This release pipeline currently supports macOS arm64 only.");
+if (process.platform !== "darwin" || !["arm64", "x64"].includes(process.arch)) {
+  throw new Error("Use a macOS arm64 or x64 Node distribution to build the desktop runtime.");
 }
+const machoArch = process.arch === "x64" ? "x86_64" : "arm64";
 // The payload carries this very binary, so a Node linked against libnode or Homebrew dylibs
 // produces a bundle that only runs on the build machine. Homebrew builds set node_shared.
 if (process.config.variables.node_shared) {
@@ -64,14 +65,17 @@ function inventory(directory) {
     else {
       let bytes = readFileSync(filename);
       // The manifest describes the exact bytes that ship, including nested Developer ID seals.
-      if (process.env.APPLE_SIGNING_IDENTITY && bytes.length >= 4 &&
-          ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf"].includes(bytes.subarray(0, 4).toString("hex")) &&
+      if (bytes.length >= 4 &&
+          ["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "cafebabf", "bebafeca", "bfbafeca"].includes(bytes.subarray(0, 4).toString("hex")) &&
           execFileSync("file", ["-b", filename], { encoding: "utf8" }).includes("Mach-O")) {
-        const jit = path.basename(filename) === "node";
-        execFileSync("codesign", ["--force", "--options", "runtime", "--timestamp",
-          ...(jit ? ["--entitlements", "src-tauri/runtime-entitlements.plist"] : []),
-          "--sign", process.env.APPLE_SIGNING_IDENTITY, filename], { stdio: "inherit" });
-        bytes = readFileSync(filename);
+        execFileSync("lipo", [filename, "-verify_arch", machoArch], { stdio: "inherit" });
+        if (process.env.APPLE_SIGNING_IDENTITY) {
+          const jit = path.basename(filename) === "node";
+          execFileSync("codesign", ["--force", "--options", "runtime", "--timestamp",
+            ...(jit ? ["--entitlements", "src-tauri/runtime-entitlements.plist"] : []),
+            "--sign", process.env.APPLE_SIGNING_IDENTITY, filename], { stdio: "inherit" });
+          bytes = readFileSync(filename);
+        }
       }
       if (privateCookie && bytes.includes(Buffer.from(privateCookie))) throw new Error("Credential entered payload");
       manifest.files[path.relative(runtime, filename)] = createHash("sha256").update(bytes).digest("hex");

@@ -71,6 +71,7 @@ pnpm test:desktop
 
 ## 阅读入口
 
+- [群通知与特别关注成员](group-notifications.md) 记录群通知的桌面交互、官方双端同步实测和待验证的名单接口。
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
 - `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权的原始决策。

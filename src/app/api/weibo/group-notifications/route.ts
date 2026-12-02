@@ -18,7 +18,7 @@ function getAccount(account: unknown) {
 async function readGroup(account: unknown, id: string) {
   const session = getAccount(account);
   const params = new URLSearchParams({ id, source: "209678993", is_pc: "1", query_member: "1", sort_by_jp: "1",
-    query_member_count: "5000", t: String(Date.now()) });
+    query_all_member: "1", query_member_count: "5000", t: String(Date.now()) });
   const data = await fetchUpstreamJson("https://api.weibo.com/webim/query_group.json?" + params, session.cookie, 12000);
   checkBusinessError(data);
   const group = data as Record<string, unknown>;

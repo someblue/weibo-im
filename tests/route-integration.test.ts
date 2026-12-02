@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as getContacts } from "@/app/api/weibo/contacts/route";
+import { GET as getGroupNotifications } from "@/app/api/weibo/group-notifications/route";
 import { GET as getMessages } from "@/app/api/weibo/messages/route";
 import { GET as getPoll } from "@/app/api/weibo/poll/route";
 import { POST as postRead } from "@/app/api/weibo/read/route";
@@ -31,6 +32,26 @@ describe("Route Integration Contracts", () => {
     process.env.WEIBO_SESSION_FILE = "nonexistent-session-file-for-tests.json";
     }
     vi.restoreAllMocks();
+  });
+
+  it("loads notification candidates beyond the group preview", async () => {
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
+    vi.stubEnv("WEIBO_COOKIE", "fake-test-only");
+    try {
+      const roster = Array.from({ length: 24 }, (_, i) => ({ uid: i + 201, screen_name: `Member ${i + 1}` }));
+      global.fetch = vi.fn(async input => {
+        const full = new URL(String(input)).searchParams.get("query_all_member") === "1";
+        return Response.json({ id: "123", member_count: roster.length, member_infos: full ? roster : roster.slice(0, 20) });
+      });
+      const request = new NextRequest("http://localhost/api/weibo/group-notifications?accountId=uid:101&id=123");
+      const response = await getGroupNotifications(request);
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      expect(result.truncated).toBe(false);
+      expect(result.members.at(-1)).toMatchObject({ id: "224", name: "Member 24" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   describe("Missing Cookie Rejection", () => {

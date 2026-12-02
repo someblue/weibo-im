@@ -12,6 +12,7 @@ type GroupData = { accountId: string; id: string; members: GroupMember[]; settin
 type Props = { accountId: string; id: string; name: string; muted: boolean; onSaved: (key: string, muted: boolean) => void };
 
 const modes: [GroupMode, string][] = [["all", "接收全部消息"], ["custom", "自定义接收类型"], ["mute", "消息免打扰"]];
+const MEMBER_PAGE_SIZE = 50;
 
 async function requestGroup(accountId: string, id: string, signal?: AbortSignal, setting?: string): Promise<GroupData> {
   const path = "/api/weibo/group-notifications";
@@ -41,6 +42,7 @@ function GroupEditor({ accountId, id, name, muted, onSaved, saving, setSaving, c
   const [rules, setRules] = useState<GroupRules>(() => savedRules(accountId, key) ?? defaultGroupRules(muted));
   const [group, setGroup] = useState<GroupData | null>(null);
   const [search, setSearch] = useState("");
+  const [memberLimit, setMemberLimit] = useState(MEMBER_PAGE_SIZE);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [needsChoice, setNeedsChoice] = useState(false);
@@ -90,9 +92,9 @@ function GroupEditor({ accountId, id, name, muted, onSaved, saving, setSaving, c
       {rules.special && <div className="grid gap-2 border-l-2 pl-3">
         <div className="text-sm font-medium">特别关注成员 · 已选 {rules.members.length}/10</div>
         <input className="rounded-md border px-2 py-1.5 text-sm" aria-label="搜索群成员" placeholder="搜索群成员"
-          value={search} onChange={e => setSearch(e.target.value)} />
+          value={search} onChange={e => { setSearch(e.target.value); setMemberLimit(MEMBER_PAGE_SIZE); }} />
         <div className="max-h-36 overflow-y-auto">
-          {visible.map(m => {
+          {visible.slice(0, memberLimit).map(m => {
             const checked = rules.members.some(selected => selected.id === m.id);
             return <label key={m.id} className="flex items-center gap-2 rounded px-1 py-1 hover:bg-muted">
               <input type="checkbox" checked={checked} disabled={!checked && rules.members.length >= 10}
@@ -100,6 +102,8 @@ function GroupEditor({ accountId, id, name, muted, onSaved, saving, setSaving, c
               <WeiboAvatar src={m.avatar} name={m.name} size="xs" /><span>{m.name}</span>
             </label>;
           })}
+          {visible.length > memberLimit && <Button type="button" variant="link" size="sm"
+            onClick={() => setMemberLimit(limit => limit + MEMBER_PAGE_SIZE)}>显示更多成员</Button>}
           {group && !visible.length && <p className="text-sm text-muted-foreground">没有匹配的群成员</p>}
         </div>
         {group?.truncated && <p className="text-xs text-muted-foreground">微博仅返回了部分群成员</p>}

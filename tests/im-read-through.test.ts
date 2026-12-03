@@ -745,18 +745,21 @@ describe("recall handling across reads", () => {
   it("restores the captured body under the recall tombstone", async () => {
     useFrozenClock();
     try {
-      const original = makeHistory(1);
+      const original = makeHistory(1).map(m => ({ ...m, media_type: 5, fids: ["98765"] }));
       const upstream = installUpstream(original);
       await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
       expect(upstream.messageCalls()).toHaveLength(1);
 
       // Past the 2 second TTL the same identity comes back as a recall.
       advanceClock(5000);
-      installUpstream([{ ...original[0], content: "对方撤回了一条消息", recall_status: 1 }]);
+      const tombstones = makeHistory(2).map(m => ({ ...m, content: "对方撤回了一条消息", type: 344, recall_status: 1 }));
+      installUpstream(tombstones);
 
       const result = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
       expect(result.messages[0].isRecalled).toBe(true);
       expect(result.messages[0].content).toBe("message-1001");
+      expect(result.messages[0]).toMatchObject({ hasRecallArchive: true, media_type: 5, fids: ["98765"], isSelf: true });
+      expect(result.messages[1]).toMatchObject({ hasRecallArchive: false, recallNotice: "对方撤回了一条消息" });
       expect(
         searchMessages(SESSION, { query: "message-1001", conversationKey: null, count: 10 })
       ).toHaveLength(1);

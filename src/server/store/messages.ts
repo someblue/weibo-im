@@ -7,6 +7,7 @@ export interface StoredMessageRow {
   ord: bigint;
   time: number;
   rawJson: string;
+  originalJson: string | null;
   preservedText: string | null;
   preservedImage: string | null;
   isRecalled: boolean;
@@ -33,13 +34,14 @@ export interface MessageUpsert {
 }
 
 const SELECT_COLUMNS =
-  "message_id, message_ord, time, raw_json, preserved_text, preserved_image, is_recalled";
+  "message_id, message_ord, time, raw_json, original_json, preserved_text, preserved_image, is_recalled";
 
 interface RawMessageRecord {
   message_id: string;
   message_ord: bigint | number;
   time: bigint | number;
   raw_json: string;
+  original_json: string | null;
   preserved_text: string | null;
   preserved_image: string | null;
   is_recalled: bigint | number;
@@ -55,6 +57,7 @@ function toStoredRow(record: RawMessageRecord): StoredMessageRow {
     ord: asBigInt(record.message_ord),
     time: asNumber(record.time),
     rawJson: record.raw_json,
+    originalJson: record.original_json,
     preservedText: record.preserved_text,
     preservedImage: record.preserved_image,
     isRecalled: asNumber(record.is_recalled) === 1,
@@ -70,6 +73,9 @@ on conflict (account_id, conversation_key, message_id) do update set
   message_ord = excluded.message_ord,
   time = excluded.time,
   raw_json = excluded.raw_json,
+  original_json = coalesce(messages.original_json, case
+    when excluded.is_recalled = 1 and messages.is_recalled = 0 then messages.raw_json
+    when messages.is_recalled = 1 and excluded.is_recalled = 0 then excluded.raw_json end),
   preserved_text = case
     when messages.preserved_text is null and excluded.is_recalled = 0 then excluded.preserved_text
     else messages.preserved_text end,

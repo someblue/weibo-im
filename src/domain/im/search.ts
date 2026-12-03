@@ -48,7 +48,7 @@ export function getMessageSearchText(message: WeiboMessage): string {
   if (cached !== undefined) {
     return cached;
   }
-  const text = getRecallNotice(message) ?? getMessageBodyText(message);
+  const text = (!message.hasRecallArchive && getRecallNotice(message)) || getMessageBodyText(message);
   searchableTextCache.set(message, text);
   return text;
 }

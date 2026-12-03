@@ -109,6 +109,7 @@ const MIGRATIONS: Migration[] = [
     fetched_at  integer not null
   );
   `,
+  `alter table messages add column original_json text;`,
 ];
 
 export function resolveDatabasePath(): string {

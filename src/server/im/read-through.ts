@@ -6,7 +6,7 @@ import {
   filterAndNormalizeContacts,
   normalizeMessage,
 } from "@/server/weibo/normalize";
-import { getMessageBodyText, isImageAttachment } from "@/domain/im/message-content";
+import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
 import {
@@ -196,7 +196,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
 function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
   const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
   if (isBroadcastNotice(raw)) return null;
-  const message = normalizeMessage(raw, ownUserId);
+  let message = normalizeMessage(raw, ownUserId);
   // "This identity was once seen recalled" is a fact the store holds and the raw record may no
   // longer carry. It is extra recall evidence, but it never outranks a higher-priority kind:
   // promoting a system notice to a recall is exactly the defect ADR-0004 §I removes.
@@ -204,7 +204,11 @@ function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
     message.kind = "recalled";
     message.isRecalled = true;
   }
-  if (row.preservedText) {
+  if (message.kind === "recalled" && row.originalJson) {
+    const original = normalizeMessage(JSON.parse(row.originalJson), ownUserId);
+    message = { ...original, kind: "recalled", isRecalled: true, recallNotice: message.recallNotice };
+  }
+  if (row.preservedText && !row.originalJson) {
     message.text = row.preservedText;
     message.content = row.preservedText;
   }
@@ -212,6 +216,15 @@ function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
   // typed file: it would bypass the segment classifier and recreate the broken-image regression.
   if (row.preservedImage && isImageAttachment(message)) {
     message.imageUrl = row.preservedImage;
+  }
+  if (message.kind === "recalled") {
+    // Some stored recall records retain the actual attachment even without a prior text copy.
+    const segments = parseMessageContent(message);
+    message.hasRecallArchive = segments.length > 0 && (Boolean(row.originalJson || row.preservedText) ||
+      segments.some(segment => segment.kind !== "text"));
+    if (message.hasRecallArchive && message.recallNotice === message.content && !row.originalJson && !row.preservedText) {
+      message.text = message.content = "";
+    }
   }
   return message;
 }

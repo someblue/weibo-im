@@ -168,8 +168,8 @@ export function mergeMessages(
     if (messageId) {
       const previousMessage = messageMap.get(messageId);
       if (previousMessage) {
-        const incomingKind = classifyMessage(message);
-        const previousKind = classifyMessage(previousMessage);
+        const incomingKind = message.kind ?? classifyMessage(message);
+        const previousKind = previousMessage.kind ?? classifyMessage(previousMessage);
         const isPreviousRecalled = previousKind === "recalled";
         // A recall never un-sets itself (ADR-0001), so a flag either side already carries counts
         // as evidence the current record may no longer hold. It cannot promote a message the
@@ -201,7 +201,9 @@ export function mergeMessages(
           : message.isRecalled !== undefined || previousMessage.isRecalled !== undefined
             ? false
             : undefined;
-        const mergedMessage: WeiboMessage = {
+        // A store-projected recall already contains exactly what this account captured. A cached
+        // bubble or contact summary cannot supply additional evidence for a missing original.
+        const mergedMessage: WeiboMessage = message.hasRecallArchive !== undefined ? message : {
           ...previousMessage,
           ...message,
           text: resolvedText,

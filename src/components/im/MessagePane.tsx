@@ -1315,7 +1315,8 @@ export const MessagePane = React.memo(function MessagePane({
             const isUnreadFirst = hasUnreadAtOpen && messageIndex === unreadBoundaryIndex;
             const previousKind = previousMessage ? resolveMessageKind(previousMessage) : null;
             const isPreviousNotice =
-              previousKind === "system-notice" || previousKind === "join-notice" || previousKind === "recalled";
+              previousKind === "system-notice" || previousKind === "join-notice" ||
+              (previousKind === "recalled" && !previousMessage?.hasRecallArchive);
 
             const presentation: MessagePresentation = {
               kind,

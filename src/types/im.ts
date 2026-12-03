@@ -65,6 +65,8 @@ export interface WeiboMessage {
   recall_status?: number;
   /** Upstream withdrawal notice, kept separate from an archived body for the same ID. */
   recallNotice?: string;
+  /** The local store has a displayable copy from this account, conversation and message ID. */
+  hasRecallArchive?: boolean;
   reactions?: WeiboReaction[];
   /**
    * The one kind this message has (ADR-0004 §I). Populated by `normalizeMessage`; consumers read

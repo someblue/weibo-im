@@ -52,6 +52,7 @@ const CLASSIFICATION_MESSAGES = {
       type: 344,
       sub_type: 101,
       recallNotice: "成员乙 撤回了一条消息",
+      hasRecallArchive: true,
       text: "撤回前的原文",
       content: "撤回前的原文",
       time: 1700000540,
@@ -60,6 +61,9 @@ const CLASSIFICATION_MESSAGES = {
       sender_screen_name: "成员乙",
       recall_status: 0,
       isSelf: false,
+    },
+    {
+      id: "9106", kind: "recalled", recallNotice: "成员丙 撤回了一条消息", time: 1700000560,
     },
     {
       id: "9105",
@@ -102,11 +106,15 @@ test("phrase-matching chat stays an authored bubble while typed notices keep the
 
   const recall = page.getByTestId("message-9104");
   await expect(recall).toHaveAttribute("data-message-kind", "recalled");
-  const tombstone = recall.getByText("成员乙 撤回了一条消息");
-  await expect(tombstone).toBeVisible();
-  await expect(recall.getByText("撤回前的原文")).toBeHidden();
-  await tombstone.click();
   await expect(recall.getByText("撤回前的原文")).toBeVisible();
+  const bubble = recall.locator('[data-slot="message-bubble"]');
+  const badge = recall.getByText("已撤回", { exact: true });
+  await expect(badge).toBeVisible();
+  const bounds = (await bubble.boundingBox())!;
+  expect((await badge.boundingBox())!.x).toBeGreaterThanOrEqual(bounds.x + bounds.width);
+  const missing = page.getByTestId("message-9106");
+  await expect(missing.getByText("成员丙 撤回了一条消息")).toBeVisible();
+  await expect(missing.locator('[data-slot="message-bubble"]')).toHaveCount(0);
 
   const systemNotice = page.getByTestId("message-9105");
   await expect(systemNotice).toHaveAttribute("data-message-kind", "system-notice");

@@ -3,7 +3,7 @@
 import React, { useMemo } from "react";
 import { buildMessageBody } from "@/domain/im/message-body";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
-import { recallTombstoneText, type MessageKind } from "@/domain/im/message-kind";
+import type { MessageKind } from "@/domain/im/message-kind";
 import { highlightRanges } from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
@@ -15,9 +15,9 @@ import { WeiboAvatar } from "./WeiboAvatar";
  * One row of the conversation stream.
  *
  * The kind decides the shape of the row, and it is decided once, upstream, by the classifier
- * (ADR-0004 §I): a platform notice is a centred hint, a recall shows the withdrawal notice with
- * any existing archive behind a disclosure, and everything else is an ordinary
- * bubble. Nothing here re-derives a kind from `sub_type` or from the body text, and nothing here
+ * (ADR-0004 §I): platform notices and withdrawals without a local original are centred hints.
+ * Archived messages use the same body and layout as ordinary chat.
+ * Nothing here re-derives a kind from `sub_type` or from the body text, and nothing here
  * drops a message because of a word it contains.
  */
 
@@ -124,23 +124,16 @@ export const MessageBubble = React.memo(function MessageBubble({
 }: MessageBubbleProps) {
   const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
-  const notice = presentation.kind === "recalled" && getRecallNotice(message);
-  if (notice) {
+  const recalled = presentation.kind === "recalled";
+  if (recalled && !message.hasRecallArchive) {
+    const notice = getRecallNotice(message) ?? "一条消息已撤回";
     const label = <HighlightedText text={notice} ranges={highlightRanges(notice, highlightQuery || "")} />;
-    const hasArchive = segments.some(segment => segment.kind !== "text" || !recallTombstoneText(segment));
     return (
       <div data-testid={presentation.testId} data-message-kind="recalled" id={presentation.domId}
         className="my-2 flex justify-center">
         <div className={cn("max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-xs text-notice-foreground",
           isFlashed && "bg-highlight text-highlight-foreground")}>
-          {hasArchive ? (
-            <details>
-              <summary title="查看撤回前的存档" className="cursor-pointer text-center">{label}</summary>
-              <div className="mt-1 border-t border-border py-1">
-                <MessageSegments messageId={getMessageId(message)} segments={segments} onOpenImage={onOpenImage} />
-              </div>
-            </details>
-          ) : label}
+          {label}
         </div>
       </div>
     );
@@ -209,38 +202,37 @@ export const MessageBubble = React.memo(function MessageBubble({
           </div>
         )}
 
-        <div
-          data-slot="message-bubble"
-          className={cn(
-            "rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
-            isSelf
-              ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
-              : isMentioned
-                ? "rounded-tl-xs border-bubble-mention-border bg-bubble-mention text-foreground ring-1 ring-bubble-mention-border/40"
-                : "rounded-tl-xs border-border bg-card text-foreground",
-            // The jump flash: a tint that is repainted away by the transition above once the pane
-            // clears the flag, so the row announces itself and then settles back.
-            isFlashed && "border-highlight bg-highlight text-highlight-foreground ring-2 ring-highlight"
-          )}
-        >
-          {isMentioned && (
-            <div className="mb-0.5 flex items-center gap-1 text-2xs font-bold text-accent-foreground">
-              <span>@提到你</span>
-            </div>
-          )}
+        <div className={recalled ? "flex min-w-0 items-center gap-1.5" : "contents"}>
+          <div
+            data-slot="message-bubble"
+            className={cn(
+              "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+              isSelf
+                ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
+                : isMentioned
+                  ? "rounded-tl-xs border-bubble-mention-border bg-bubble-mention text-foreground ring-1 ring-bubble-mention-border/40"
+                  : "rounded-tl-xs border-border bg-card text-foreground",
+              // The jump flash: a tint that is repainted away by the transition above once the pane
+              // clears the flag, so the row announces itself and then settles back.
+              isFlashed && "border-highlight bg-highlight text-highlight-foreground ring-2 ring-highlight"
+            )}
+          >
+            {isMentioned && (
+              <div className="mb-0.5 flex items-center gap-1 text-2xs font-bold text-accent-foreground">
+                <span>@提到你</span>
+              </div>
+            )}
 
-          {presentation.kind === "recalled" && (
-            <span className="mb-1 block text-2xs text-muted-foreground">已撤回 · 历史存档</span>
-          )}
-
-          <MessageSegments
-            messageId={getMessageId(message)}
-            segments={segments}
-            highlightQuery={highlightQuery}
-            onOpenImage={onOpenImage}
-            trailing={endsInText ? timestamp : undefined}
-          />
-          {!endsInText && timestamp}
+            <MessageSegments
+              messageId={getMessageId(message)}
+              segments={segments}
+              highlightQuery={highlightQuery}
+              onOpenImage={onOpenImage}
+              trailing={endsInText ? timestamp : undefined}
+            />
+            {!endsInText && timestamp}
+          </div>
+          {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions} />}
       </div>

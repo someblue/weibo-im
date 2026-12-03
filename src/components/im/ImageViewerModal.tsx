@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from 
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RotateCcw, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { openOriginalMessageImage } from "@/client/im/image-actions";
+import { originalMessageImageUrl } from "@/domain/im/message";
 import { Spinner } from "@/components/ui/spinner";
 
 import { Button } from "@/components/ui/button";
@@ -73,7 +74,10 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
   imageUrl: string; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
   loadingPrevious?: boolean; previousError?: string | null;
 }) {
-  const actions = useImageActions(imageUrl);
+  const originalUrl = originalMessageImageUrl(imageUrl);
+  const actions = useImageActions(originalUrl);
+  const [rendition, setRendition] = useState<"original" | "preview" | "failed">("original");
+  const [pixels, setPixels] = useState<{ width: number; height: number } | null>(null);
   const [original, setOriginal] = useState<{ url: string; busy: boolean; error?: string } | null>(null);
   const openingOriginal = original?.url === imageUrl && original.busy;
   const [scale, setScale] = useState(1);
@@ -90,6 +94,8 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
     setRotation(0);
     setPosition({ x: 0, y: 0 });
     setIsDragging(false);
+    setRendition("original");
+    setPixels(null);
   }
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -178,12 +184,12 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
     }
   };
 
-  const proxiedUrl = `/api/avatar?url=${encodeURIComponent(imageUrl)}`;
+  const proxiedUrl = `/api/avatar?url=${encodeURIComponent(rendition === "original" ? originalUrl : imageUrl)}`;
   async function openOriginal() {
     const pending = { url: imageUrl, busy: true };
     setOriginal(pending);
     try {
-      await openOriginalMessageImage(imageUrl);
+      await openOriginalMessageImage(originalUrl);
       setOriginal(current => current === pending ? null : current);
     } catch (error) {
       setOriginal(current => current === pending ? {
@@ -228,25 +234,42 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
       >
         <div
           style={{
-            transform: `translate3d(${String(position.x)}px, ${String(position.y)}px, 0px) scale(${String(scale)}) rotate(${String(rotation)}deg)`,
-            transition: isDragging ? "none" : "transform 150ms cubic-bezier(0.2, 0, 0, 1)",
+            transform: `translate(${position.x}px, ${position.y}px) rotate(${rotation}deg)`,
           }}
-          className="pointer-events-none flex max-h-full max-w-full items-center justify-center will-change-transform"
+          className="pointer-events-none flex shrink-0 items-center justify-center"
         >
-          <ImageActionMenu actions={actions} trigger={
+          {rendition !== "failed" && <ImageActionMenu actions={actions} trigger={
             // eslint-disable-next-line @next/next/no-img-element -- authenticated message image
             <img
-            src={proxiedUrl}
-            alt="图片预览"
-            draggable={false}
-            onMouseDown={handleMouseDown}
-            onDoubleClick={handleDoubleClick}
-            className="pointer-events-auto max-h-[85vh] max-w-[85vw] cursor-grab rounded-lg object-contain shadow-2xl active:cursor-grabbing"
+              key={proxiedUrl}
+              src={proxiedUrl}
+              alt="图片预览"
+              draggable={false}
+              onMouseDown={handleMouseDown}
+              onDoubleClick={handleDoubleClick}
+              onLoad={event => {
+                const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+                if (width && height) setPixels({ width, height });
+              }}
+              onError={() => {
+                setPixels(null);
+                setRendition(rendition === "original" && originalUrl !== imageUrl ? "preview" : "failed");
+              }}
+              style={pixels ? {
+                // Resize the image itself so WebKit paints from the decoded source at every zoom.
+                width: `min(${pixels.width * scale}px, ${85 * scale}vw, ${85 * scale * pixels.width / pixels.height}vh)`,
+              } : { maxWidth: "85vw", maxHeight: "85vh" }}
+              className="pointer-events-auto h-auto max-w-none cursor-grab rounded-lg object-contain shadow-2xl active:cursor-grabbing"
             />
-          } />
+          } />}
         </div>
       </div>
 
+      {!pixels && rendition !== "failed" && <Spinner aria-label="正在加载图片" className="pointer-events-none absolute text-background" />}
+      {rendition !== "original" && <div role="status" className="absolute top-5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-lg bg-foreground/90 px-3 py-1 text-sm text-background">
+        {rendition === "failed" ? "图片加载失败" : "原图加载失败，显示预览图"}
+        <button className="underline" onClick={() => { setPixels(null); setRendition("original"); }}>重试</button>
+      </div>}
       {(previous || loadingPrevious) && <div className="absolute top-1/2 left-4 -translate-y-1/2 rounded-full bg-foreground/80">
         <ViewerAction label={loadingPrevious ? "正在查找更早的图片" : "上一张"} disabled={loadingPrevious} onClick={() => previous?.()}>
           {loadingPrevious ? <Spinner /> : <ChevronLeft />}

@@ -131,6 +131,16 @@ export function weiboFileUrl(fid: string | number): string {
   return "https://upload.api.weibo.com/2/mss/msget?fid=" + String(fid) + "&source=209678993";
 }
 
+/** WebIM requests the original rendition when opening a chat picture outside its thumbnail. */
+export function originalMessageImageUrl(source: string): string {
+  if (!URL.canParse(source)) return source;
+  const url = new URL(source);
+  if (url.protocol !== "https:" || !["upload.api.weibo.com", "api.weibo.com"].includes(url.hostname) ||
+      url.pathname !== "/2/mss/msget" || !url.searchParams.has("fid")) return source;
+  url.searchParams.set("imageType", "origin");
+  return url.href;
+}
+
 /** Video bytes and their poster use separate file IDs. */
 export function resolveImageUrl(message: MessageImageSource): string | undefined {
   if (message.media_type === VIDEO_MEDIA_TYPE) return undefined;

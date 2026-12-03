@@ -8,7 +8,7 @@ import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
-import { weiboFileUrl } from "@/domain/im/message";
+import { originalMessageImageUrl, weiboFileUrl } from "@/domain/im/message";
 import { MessageVideo } from "./MessageVideo";
 
 /**
@@ -431,7 +431,7 @@ function FileSegment({
 function MessageImage({ url, messageId, onOpen }: {
   url: string; messageId: string; onOpen: (id: string) => void;
 }) {
-  const actions = useImageActions(url);
+  const actions = useImageActions(originalMessageImageUrl(url));
   return (
     <>
       <ImageActionMenu actions={actions} trigger={

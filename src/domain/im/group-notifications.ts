@@ -72,9 +72,17 @@ export function matchesDesktopReminder(rule: DesktopGroupReminder | undefined, m
 export function contactGroupRules(contact: WeiboContact): GroupRules | null {
   if (contact.user.type !== 2) return null;
   const local = contact.desktopReminder;
-  if (local?.enabled) return { mode: "custom", special: false, redPackets: local.redPackets, mentions: local.mentions, airborne: local.airborne };
+  if (local) return { mode: local.enabled ? "custom" : "all", special: false, redPackets: local.redPackets, mentions: local.mentions, airborne: local.airborne };
   if (contact.groupNotificationSetting === undefined) return null;
   return applyGroupSetting(defaultGroupRules(false), contact.groupNotificationSetting);
+}
+
+export function desktopReminderDraft(contact: WeiboContact): DesktopGroupReminder {
+  if (contact.desktopReminder) return contact.desktopReminder;
+  const rules = contactGroupRules(contact);
+  const muted = rules ? rules.mode !== "all" : !!contact.isMuted;
+  return { ...emptyDesktopReminder(), enabled: muted, mentions: muted && (rules?.mode !== "custom" || rules.mentions),
+    redPackets: !!rules?.redPackets, airborne: !!rules?.airborne };
 }
 
 export function groupException(rules: GroupRules, message: WeiboMessage): "特别提醒" | "红包通知" | "空降通知" | null {

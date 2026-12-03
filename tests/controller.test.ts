@@ -683,6 +683,21 @@ it("filters a muted background group by local member or keyword without official
   ]);
 });
 
+it.each([true, false])("honors the saved desktop mode (mute ordinary: %s) despite the opposite account mode", async mute => {
+  const { emptyDesktopReminder } = await import("@/domain/im/group-notifications");
+  vi.spyOn(await import("@/client/im/desktop-group-reminder"), "readDesktopReminder")
+    .mockImplementation((_account, id) => id === "202" ? { ...emptyDesktopReminder(), enabled: mute } : undefined);
+  const ordinary = { ...message("2024", 11), sender_id: 42 };
+  const mention = { ...message("2025", 12), sender_id: 42, group_chat_xinfo: { at: 1 } };
+  vi.mocked(transport.fetchMessages).mockResolvedValue({ ...page("202", [ordinary, mention]), hasMore: false });
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account", upstream: upstreamOk,
+    contacts: [contacts[0], { ...contacts[1], groupNotificationSetting: mute ? "0" : "1", isMuted: !mute, message: mention }],
+  });
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(toasts).toHaveBeenCalledTimes(mute ? 0 : 2);
+});
+
 it.each(["特别提醒", "红包通知", "空降通知", "@我"])("uses a confirmed %s summary while group history is unavailable", async type => {
   const rule = { enabled: true, members: [], keywords: ["keyword"], mentions: true, redPackets: true, airborne: true };
   vi.spyOn(await import("@/client/im/desktop-group-reminder"), "readDesktopReminder")

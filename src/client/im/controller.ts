@@ -447,14 +447,16 @@ export class ImController {
           }
           const latest = getMessageId(contact.message);
           const changed = latest !== getMessageId(previous.message);
-          const custom = contactGroupRules(contact)?.mode === "custom";
-          if (custom && changed && /^\d+$/.test(getMessageId(previous.message)) && !this.pendingGroupHistory.has(key)) {
+          const local = contact.desktopReminder;
+          const readHistory = local ? !local.enabled || local.members.length > 0 || local.keywords.length > 0 ||
+            local.mentions || local.redPackets || local.airborne : contactGroupRules(contact)?.mode === "custom";
+          if (readHistory && changed && /^\d+$/.test(getMessageId(previous.message)) && !this.pendingGroupHistory.has(key)) {
             this.pendingGroupHistory.set(key, getMessageId(previous.message));
           }
-          if (custom && this.pendingGroupHistory.has(key)) {
+          if (readHistory && this.pendingGroupHistory.has(key)) {
             await this.notifyGroupHistory(contact, this.pendingGroupHistory.get(key)!, request.signal);
             if (request.signal.aborted) return;
-          } else if (changed && contact.unread_count > previous.unread_count) this.notify(contact, contact.message);
+          } else if (changed && (local || contact.unread_count > previous.unread_count)) this.notify(contact, contact.message);
         }
       }
     } catch (error) {
@@ -756,7 +758,7 @@ export class ImController {
     finally {
       if (!signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === baseline) {
         const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-        if (current?.desktopReminder?.enabled) this.notify(current, contact.message, "partial-summary");
+        if (current?.desktopReminder) this.notify(current, contact.message, "partial-summary");
       }
     }
   }
@@ -770,7 +772,7 @@ export class ImController {
       if (pending.startsWith(key + ":")) this.awaitingGroupNotice.delete(pending);
     }
     this.updateContact(key, contact => ({ ...contact, desktopReminder: rule }));
-    this.options.onToast({ title: "本机特别提醒", body: "已保存到这台设备" });
+    this.options.onToast({ title: "群通知", body: "已保存到这台设备" });
   };
 
   toggleMute = (key: string, muted?: boolean, setting?: string) => {
@@ -798,7 +800,8 @@ export class ImController {
     const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
     // An incomplete summary may omit the sender, a mention, or a server marker. Only
     // consume it when it identifies a positive hit; a later full history can still notify.
-    if (source === "partial-summary" && (!getMessageSenderId(message) || (!allowedMention && !exception))) return;
+    if (source === "partial-summary" && (!getMessageSenderId(message) ||
+        (!allowedMention && !exception && (rules?.mode !== "all" || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
         !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {
@@ -810,7 +813,7 @@ export class ImController {
     this.notified.add(identity);
     if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
     if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
-        ((rules?.mode === "custom" || contact.isMuted) && !exception))) return;
+        ((rules ? rules.mode !== "all" : contact.isMuted) && !exception))) return;
     const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();
     if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });

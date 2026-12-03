@@ -171,7 +171,8 @@ const ConversationRow = React.memo(function ConversationRow({
   const hasUnread = contact.unread_count > 0;
   const rules = contactGroupRules(contact);
   const reason = !contact.message.isSelf && (!contact.message.kind || contact.message.kind === "chat") &&
-    (matchesDesktopReminder(contact.desktopReminder, contact.message) ? "特别提醒" : contact.message.groupNotice ?? (rules && groupException(rules, contact.message)));
+    (matchesDesktopReminder(contact.desktopReminder, contact.message) ? "特别提醒" :
+      (contact.desktopReminder ? undefined : contact.message.groupNotice) ?? (rules && groupException(rules, contact.message)));
   const previewSender = isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
     ? getMessageSenderName(contact.message)
     : "";
@@ -233,7 +234,7 @@ const ConversationRow = React.memo(function ConversationRow({
           </span>
 
           <span className="flex shrink-0 items-center gap-1.5">
-            {(contact.desktopReminder?.enabled || contact.isMuted) && (
+            {(rules ? rules.mode !== "all" : contact.isMuted) && (
               <BellOff
                 aria-label="免打扰已开启"
                 className="size-3 text-muted-foreground"

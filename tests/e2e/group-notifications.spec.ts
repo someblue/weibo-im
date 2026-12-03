@@ -19,7 +19,9 @@ async function mockGroup(page: Page, initial: string, availableTypes = ["5", "6"
   });
   await page.goto("/");
   const open = async () => {
-    await page.getByRole("button", { name: "群通知", exact: true }).click();
+    if (!await page.getByRole("dialog", { name: "这台设备上的群通知" }).isVisible()) {
+      await page.getByRole("button", { name: "群通知", exact: true }).click();
+    }
     await page.getByRole("button", { name: "微博账号通知设置" }).click();
   };
   await open();
@@ -39,7 +41,7 @@ test("saves receive types to Weibo and reloads a phone edit", async ({ page }) =
   expect(target.searchParams.get("gid")).toBe("101");
   await expect(page.getByRole("dialog").getByRole("textbox")).toHaveCount(0);
   await page.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "微博账号通知设置" })).toHaveCount(0);
   expect(writes).toEqual(["6"]);
 
   group.setting = "5"; // A change made on the phone while the desktop panel is closed.
@@ -55,7 +57,7 @@ test("preserves hidden receive types and confirms the mode returned by Weibo", a
   await page.getByRole("checkbox", { name: "接收空降通知" }).check();
   await page.getByRole("checkbox", { name: "接收特别提醒" }).uncheck();
   await page.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "微博账号通知设置" })).toHaveCount(0);
   expect(writes).toEqual(["4,5,8"]);
   group.setting = "5";
   await open();
@@ -72,7 +74,7 @@ test("keeps an unfamiliar official mode intact and re-reads current settings", a
   await expect(page.getByText(/微博使用了其他接收类型/)).toBeVisible();
   group.setting = "5"; // A phone edit while the desktop is viewing the old configuration.
   await page.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "微博账号通知设置" })).toHaveCount(0);
   expect(writes).toEqual([]);
   await open();
   await expect(page.getByRole("checkbox", { name: "接收红包通知" })).toBeChecked();
@@ -92,19 +94,32 @@ test("desktop-only reminders search the full roster and persist multiple members
   await page.goto("/");
   const open = () => page.getByRole("button", { name: "群通知", exact: true }).click();
   await open();
-  await page.getByLabel("只接收本机特别提醒").check();
+  await page.getByRole("radio", { name: "静音普通消息" }).check();
+  await expect(page.getByLabel("搜索群成员")).toHaveCount(0);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await open();
+  await expect(page.getByRole("radio", { name: "静音普通消息" })).toBeChecked();
+  await page.getByRole("button", { name: "选择成员" }).click();
   for (const label of ["成员98", "成员117"]) {
     await page.getByLabel("搜索群成员").fill(label);
     await page.getByRole("checkbox", { name: label }).check();
   }
+  await page.getByRole("button", { name: "完成" }).click();
+  await page.getByRole("button", { name: "选择成员" }).click();
+  await page.getByRole("button", { name: "移除成员 成员98" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("成员98、成员117", { exact: true })).toBeVisible();
   const input = page.getByLabel("提醒关键词", { exact: true });
   await input.fill("发布");
   await input.press("Enter");
   await input.fill("回归");
-  await page.getByRole("button", { name: "保存本机设置" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.reload();
   await open();
-  for (const label of ["移除成员 成员98", "移除成员 成员117", "移除关键词 发布", "移除关键词 回归"]) {
+  await expect(page.getByText("成员98、成员117", { exact: true })).toBeVisible();
+  await page.getByRole("radio", { name: "全部通知" }).check();
+  await page.getByRole("radio", { name: "静音普通消息" }).check();
+  for (const label of ["移除关键词 发布", "移除关键词 回归"]) {
     await expect(page.getByRole("button", { name: label })).toBeVisible();
   }
   await page.getByRole("button", { name: "移除关键词 发布" }).click();

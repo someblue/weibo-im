@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import type { DesktopGroupReminder } from "@/types/im";
 import { GroupNotificationSettings } from "./GroupNotificationSettings";
+import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -1042,7 +1043,7 @@ export const MessagePane = React.memo(function MessagePane({
           </Button>
 
           {isGroup ? <GroupNotificationSettings key={accountId + conversationKey} accountId={accountId}
-            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} reminder={contact.desktopReminder} onSaveDesktop={onSaveDesktopReminder} /> : <Button
+            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} reminder={desktopReminderDraft(contact)} onSaveDesktop={onSaveDesktopReminder} /> : <Button
             type="button"
             size="sm"
             variant={isMuted ? "destructive" : "outline"}

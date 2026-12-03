@@ -6,8 +6,7 @@ import {
   reconcileContacts,
 } from "@/domain/im/conversation";
 import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
-import { groupException } from "@/domain/im/group-notifications";
-import { savedRules } from "./group-notifications";
+import { contactGroupRules, groupException } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 
@@ -160,6 +159,9 @@ export class ImController {
   private acknowledgedLatest = new Map<string, string>();
   private pendingGroupHistory = new Map<string, string>();
   private notified = new Set<string>();
+  // History and contact summaries are polled independently. Keep only live messages which
+  // might acquire an official reminder label in the other response.
+  private awaitingGroupNotice = new Map<string, WeiboMessage>();
   private conversationAccess = new Map<string, number>();
   private accessSequence = 0;
   private renewal: Promise<boolean> | null = null;
@@ -318,6 +320,7 @@ export class ImController {
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
     this.notified.clear();
+    this.awaitingGroupNotice.clear();
     this.pendingGroupHistory.clear();
     this.conversationAccess.clear();
     this.accessSequence = 0;
@@ -394,13 +397,16 @@ export class ImController {
         const key = getContactConversationKey(contact);
         const previous = existing.get(key);
         const group = contact.user.type === 2;
-        const custom = group && savedRules(result.accountId, key)?.mode === "custom";
+        this.forgetWithdrawn(key, contact.message);
+        const custom = group && contactGroupRules(contact)?.mode === "custom";
         if (!previous) return custom ? { ...contact, isMuted: true } : contact;
         const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
         const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === getMessageId(contact.message);
         const protectRead = changedDuringRequest || sameAcknowledgedMessage || key === this.snapshot.selectedKey;
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
-          ...(protectRead ? { message: previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
+          ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
+          ...(protectRead ? { message: getMessageId(previous.message) === getMessageId(contact.message) && contact.message.groupNotice
+            ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
       });
       const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
       if (wasEmpty || !existing.size) {
@@ -417,6 +423,13 @@ export class ImController {
         this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
+      for (const contact of contacts) {
+        const key = getContactConversationKey(contact);
+        for (const [mid, groupNotice] of Object.entries(contact.groupNotices ?? {})) {
+          const pending = this.awaitingGroupNotice.get(key + ":" + mid);
+          if (pending) this.notify(contact, { ...pending, groupNotice });
+        }
+      }
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
         else { this.cancelSelection(); this.publish({ selectedKey: null }); }
@@ -430,7 +443,7 @@ export class ImController {
           }
           const latest = getMessageId(contact.message);
           const changed = latest !== getMessageId(previous.message);
-          const custom = contact.user.type === 2 && savedRules(result.accountId, key)?.mode === "custom";
+          const custom = contactGroupRules(contact)?.mode === "custom";
           if (custom && changed && /^\d+$/.test(getMessageId(previous.message)) && !this.pendingGroupHistory.has(key)) {
             this.pendingGroupHistory.set(key, getMessageId(previous.message));
           }
@@ -631,6 +644,7 @@ export class ImController {
       const before = this.snapshot.conversations[key].messages;
       const knownIds = new Set(before.map(getMessageId));
       const incoming = mergeMessages([], result.newMessages);
+      incoming.forEach(message => this.forgetWithdrawn(key, message));
       const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
       const messages = mergeMessages(before, incoming);
       const activeView = this.snapshot.conversations[key];
@@ -653,6 +667,14 @@ export class ImController {
           hasMention: contact.hasMention || mentioned }));
         const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
         received.forEach(message => this.notify(contact, message));
+      }
+      const currentContact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+      if (currentContact) {
+        for (const message of incoming) {
+          if (message.groupNotice && this.awaitingGroupNotice.has(key + ":" + (message.mid ?? message.id))) {
+            this.notify(currentContact, message);
+          }
+        }
       }
     } catch (error) {
       if (!current()) return;
@@ -713,6 +735,7 @@ export class ImController {
         if (page.upstream.status !== "ok") return;
         let reached = false;
         for (const message of page.messages) {
+          this.forgetWithdrawn(key, message);
           const id = getMessageId(message);
           if (!/^\d+$/.test(id)) continue;
           if (BigInt(id) <= BigInt(baseline)) reached = true;
@@ -727,23 +750,40 @@ export class ImController {
     } catch { /* Keep the baseline for the next successful contacts refresh. */ }
   }
 
-  toggleMute = (key: string, muted?: boolean) => {
+  toggleMute = (key: string, muted?: boolean, setting?: string) => {
     const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
     if (!contact) return;
-    this.updateContact(key, current => ({ ...current, isMuted: muted ?? !current.isMuted }));
+    this.updateContact(key, current => ({ ...current, isMuted: muted ?? !current.isMuted,
+      ...(setting !== undefined ? { groupNotificationSetting: setting } : {}) }));
     this.options.onToast({ title: contact.user.name, body: muted !== undefined ? "群通知设置已保存" : contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰" });
   };
 
+  private forgetWithdrawn(key: string, message: WeiboMessage) {
+    if (message.kind === "recalled" || message.isRecalled) {
+      this.awaitingGroupNotice.delete(key + ":" + (message.mid ?? message.id));
+    }
+  }
+
   private notify(contact: WeiboContact, message: WeiboMessage) {
     const identity = getContactConversationKey(contact) + ":" + getMessageId(message);
-    if (this.notified.has(identity) || message.isSelf) return;
-    this.notified.add(identity);
-    if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
+    if (this.notified.has(identity) || message.isSelf || message.kind === "recalled" || message.isRecalled) return;
     const mention = isMessageMention(message);
     const settings = this.options.settings;
-    const rules = contact.user.type === 2 ? savedRules(this.snapshot.accountId, getContactConversationKey(contact)) : null;
-    const exception = rules ? groupException(rules, message) : null;
-    if (!mention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
+    const rules = contactGroupRules(contact);
+    const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
+    const exception = rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
+    const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
+    const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
+    if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
+        !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {
+      this.awaitingGroupNotice.set(markerKey, message);
+      if (this.awaitingGroupNotice.size > 256) this.awaitingGroupNotice.delete(this.awaitingGroupNotice.keys().next().value!);
+      return;
+    }
+    this.awaitingGroupNotice.delete(markerKey);
+    this.notified.add(identity);
+    if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
+    if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
         ((rules?.mode === "custom" || contact.isMuted) && !exception))) return;
     const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();

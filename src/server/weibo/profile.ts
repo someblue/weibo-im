@@ -19,7 +19,7 @@ function profileAvatar(candidates: unknown[]): string {
   return "";
 }
 
-export async function fetchAccountProfile(session: ServerSession): Promise<AccountProfileResponse["profile"]> {
+export async function fetchSignedInUser(session: ServerSession): Promise<Record<string, unknown>> {
   const url = new URL("https://weibo.com/ajax/profile/info");
   url.searchParams.set("uid", session.ownUserId);
   const payload = await fetchUpstreamJson(url.href, session.cookie, 8000);
@@ -31,6 +31,11 @@ export async function fetchAccountProfile(session: ServerSession): Promise<Accou
       (typeof id === "number" && !Number.isSafeInteger(id))) {
     throw new UpstreamProtocolError("Profile does not identify the signed-in account");
   }
+  return user;
+}
+
+export async function fetchAccountProfile(session: ServerSession): Promise<AccountProfileResponse["profile"]> {
+  const user = await fetchSignedInUser(session);
   const name = typeof user.name === "string" ? user.name.trim() : "";
   const screenName = typeof user.screen_name === "string" ? user.screen_name.trim() : "";
   if (!name && !screenName) throw new UpstreamProtocolError("Missing account profile name");

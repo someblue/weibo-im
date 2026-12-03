@@ -41,7 +41,10 @@ export interface WeiboUrlObject {
   };
 }
 
+export type GroupNotice = "特别提醒" | "红包通知" | "空降通知";
+
 export interface WeiboMessage {
+  groupNotice?: GroupNotice;
   id: number | string;
   mid?: number | string;
   text?: string;
@@ -100,6 +103,8 @@ export interface WeiboBulletin {
 }
 
 export interface WeiboContact {
+  groupNotificationSetting?: string;
+  groupNotices?: Record<string, GroupNotice>;
   user: WeiboUser;
   message: WeiboMessage;
   unread_count: number;

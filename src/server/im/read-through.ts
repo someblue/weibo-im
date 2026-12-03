@@ -72,6 +72,13 @@ function messagesScope(accountId: string, conversationKey: string): string {
   return `messages:${accountId}:${conversationKey}`;
 }
 
+export async function invalidateContactSettings(accountId: string): Promise<void> {
+  const { inflight, lastFetchMs } = storeGlobals();
+  const scope = contactsScope(accountId);
+  await Promise.allSettled([inflight.get(scope)]);
+  lastFetchMs.delete(scope);
+}
+
 export async function invalidateAfterSend(accountId: string, conversationKey: ConversationKey): Promise<void> {
   const { inflight, lastFetchMs } = storeGlobals();
   const contacts = contactsScope(accountId);

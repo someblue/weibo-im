@@ -41,11 +41,9 @@ import type { AccountProfileResponse } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
-import { savedRules } from "@/client/im/group-notifications";
-import { groupException } from "@/domain/im/group-notifications";
+import { contactGroupRules, groupException } from "@/domain/im/group-notifications";
 
 interface ConversationListProps {
-  accountId: string;
   contacts: WeiboContact[];
   selectedKey: string | null;
   onSelectKey: (conversationKey: string) => void;
@@ -160,12 +158,10 @@ function ListBanner({
 }
 
 const ConversationRow = React.memo(function ConversationRow({
-  accountId,
   contact,
   selected,
   onSelect,
 }: {
-  accountId: string;
   contact: WeiboContact;
   selected: boolean;
   onSelect: (conversationKey: string) => void;
@@ -173,8 +169,9 @@ const ConversationRow = React.memo(function ConversationRow({
   const conversationKey = getContactConversationKey(contact);
   const isGroup = contact.user.type === 2;
   const hasUnread = contact.unread_count > 0;
-  const rules = isGroup && savedRules(accountId, conversationKey);
-  const reason = rules && !contact.message.isSelf && groupException(rules, contact.message);
+  const rules = contactGroupRules(contact);
+  const reason = !contact.message.isSelf && (!contact.message.kind || contact.message.kind === "chat") &&
+    (contact.message.groupNotice ?? (rules && groupException(rules, contact.message)));
   const previewSender = isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
     ? getMessageSenderName(contact.message)
     : "";
@@ -258,7 +255,6 @@ const ConversationRow = React.memo(function ConversationRow({
 });
 
 export const ConversationList = React.memo(function ConversationList({
-  accountId,
   contacts,
   selectedKey,
   onSelectKey,
@@ -459,7 +455,6 @@ export const ConversationList = React.memo(function ConversationList({
             const conversationKey = getContactConversationKey(contact);
             return (
               <ConversationRow
-                accountId={accountId}
                 key={conversationKey}
                 contact={contact}
                 selected={conversationKey === selectedKey}

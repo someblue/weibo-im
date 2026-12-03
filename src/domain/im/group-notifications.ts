@@ -1,26 +1,70 @@
-import type { WeiboMessage } from "@/types/im";
-import { getMessageSenderId } from "./message";
+import type { WeiboContact, WeiboMessage } from "@/types/im";
 
 export type GroupMode = "all" | "custom" | "mute";
-export type GroupMember = { id: string; name: string; avatar: string };
 export type GroupRules = {
   mode: GroupMode;
   special: boolean;
-  members: GroupMember[];
-  keyword: string;
   redPackets: boolean;
+  airborne: boolean;
+  mentions: boolean;
 };
 
+const switches = { "2": "mentions", "4": "airborne", "5": "redPackets", "6": "special" } as const;
+
 export function defaultGroupRules(muted: boolean): GroupRules {
-  return { mode: muted ? "mute" : "all", special: true, members: [], keyword: "", redPackets: false };
+  return { mode: muted ? "mute" : "all", special: true, redPackets: false, airborne: false, mentions: false };
 }
 
-export function groupException(rules: GroupRules, message: WeiboMessage): "特别提醒" | "红包通知" | null {
+export function officialReminderUrl(id: string) {
+  const params = new URLSearchParams({ id: "4265682188", page: "pages/significantWordPlus/significantWordPlus", gid: id });
+  return "https://m.weibo.cn/c/wbox?" + params;
+}
+
+export function availableGroupTypes(validateType: unknown, owner: unknown, affiliation: unknown, ownId: string): string[] {
+  const types = ["5", "6"];
+  const first = Array.isArray(affiliation) ? affiliation[0] : undefined;
+  if (Number(validateType) !== 4 && !first) return types;
+  const affiliatedId = String(first?.id ?? "");
+  if (String(owner) === ownId || affiliatedId === ownId) types.unshift("2");
+  if (affiliatedId !== ownId) types.unshift("4");
+  return types;
+}
+
+export function knownGroupSetting(setting: string): boolean {
+  return ["", "0", "1", "3"].includes(setting) || setting.split(",").some(token => Object.hasOwn(switches, token));
+}
+
+export function sameGroupSetting(a: string, b: string): boolean {
+  const canonical = (s: string) => [...new Set((s || "0").split(","))].sort().join(",");
+  return canonical(a) === canonical(b);
+}
+
+export function applyGroupSetting(rules: GroupRules, setting: string): GroupRules {
+  if (!setting || setting === "0") return { ...rules, mode: "all" };
+  if (setting === "1" || setting === "3" || !knownGroupSetting(setting)) return { ...rules, mode: "mute" };
+  const types = new Set(setting.split(","));
+  return { ...rules, mode: "custom", mentions: types.has("2"), airborne: types.has("4"),
+    redPackets: types.has("5"), special: types.has("6") };
+}
+
+export function encodeGroupSetting(rules: GroupRules, original: string, availableTypes: string[]): string {
+  if (rules.mode === "all") return "0";
+  if (rules.mode === "mute") return original === "3" ? "3" : "1";
+  const hidden = original.split(",").filter(token => token && !["0","1","3"].includes(token) && !availableTypes.includes(token));
+  const enabled = Object.entries(switches).filter(([token, key]) => availableTypes.includes(token) && rules[key]).map(([token]) => token);
+  return [...new Set([...hidden, ...enabled])].sort().join(",") || "1";
+}
+
+export function contactGroupRules(contact: WeiboContact): GroupRules | null {
+  if (contact.user.type !== 2 || contact.groupNotificationSetting === undefined) return null;
+  return applyGroupSetting(defaultGroupRules(false), contact.groupNotificationSetting);
+}
+
+export function groupException(rules: GroupRules, message: WeiboMessage): "特别提醒" | "红包通知" | "空降通知" | null {
   if (rules.mode !== "custom" || (message.kind && message.kind !== "chat")) return null;
-  const sender = getMessageSenderId(message);
-  const text = message.content || message.text || "";
-  if (rules.special && (rules.members.some(member => member.id === sender) ||
-      (rules.keyword && text.includes(rules.keyword)))) return "特别提醒";
+  if (rules.special && message.groupNotice === "特别提醒") return "特别提醒";
+  if (rules.airborne && message.groupNotice === "空降通知") return "空降通知";
+  if (rules.redPackets && message.groupNotice === "红包通知") return "红包通知";
   if (rules.redPackets && message.url_objects?.some(card => {
     const link = card.object?.object?.url;
     if (!link) return false;

@@ -3,6 +3,7 @@ import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domai
 import { isImageAttachment } from "@/domain/im/message-content";
 import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
+import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
 
 export interface RawWeiboUser {
@@ -34,6 +35,9 @@ export interface RawWeiboMsg {
   sender_id?: number | string;
   sender_screen_name?: string;
   recipient_id?: number | string;
+  subtype?: number;
+  group_chat_message_type?: number;
+  groupNotice?: WeiboMessage["groupNotice"];
   from_user?: RawWeiboUser;
   sender?: RawWeiboUser;
   media_type?: number;
@@ -143,6 +147,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   }
 
   return {
+    ...(rawMessage.groupNotice ? { groupNotice: rawMessage.groupNotice } : {}),
     id: messageId,
     mid: messageMid,
     text: bodyContent,
@@ -235,11 +240,12 @@ export function filterAndNormalizeContacts(
 
     const groupSetting = targetUser.user_custom_msg_setting ?? contact.user_custom_msg_setting;
     const isMuted = targetUser.type === 2 && groupSetting != null
-      ? String(groupSetting) !== "0" : targetUser.remindSetting === 1;
+      ? !["", "0"].includes(String(groupSetting)) : targetUser.remindSetting === 1;
 
     let normalizedMessage: WeiboMessage;
     if (contact.message) {
       normalizedMessage = normalizeMessage(contact.message, ownUserId);
+      delete normalizedMessage.groupNotice;
     } else {
       normalizedMessage = {
         id: "0",
@@ -251,11 +257,18 @@ export function filterAndNormalizeContacts(
       };
     }
 
+    const groupNotices = targetUser.type === 2
+      ? readGroupNotices(contact.significant_msgs, "contacts", String(targetUser.id)) : {};
+    const notice = groupNotices[String(normalizedMessage.mid ?? normalizedMessage.id)] ??
+      (targetUser.type === 2 && contact.message ? nativeAirborneNotice(contact.message) : undefined);
+    if (notice) normalizedMessage.groupNotice = notice;
     const unreadCount = Number(contact.unread_count) || 0;
     const hasMention = unreadCount > 0 && isMessageMention(normalizedMessage);
 
     return {
       user: normalizedUser,
+      ...(Object.keys(groupNotices).length ? { groupNotices } : {}),
+      ...(targetUser.type === 2 && groupSetting != null ? { groupNotificationSetting: String(groupSetting) } : {}),
       message: normalizedMessage,
       unread_count: unreadCount,
       bulletin: contact.bulletin,

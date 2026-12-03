@@ -34,21 +34,24 @@ describe("Route Integration Contracts", () => {
     vi.restoreAllMocks();
   });
 
-  it("loads notification candidates beyond the group preview", async () => {
+  it("loads the group's official receive types without requesting group members", async () => {
     vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
     vi.stubEnv("WEIBO_COOKIE", "fake-test-only");
     try {
-      const roster = Array.from({ length: 24 }, (_, i) => ({ uid: i + 201, screen_name: `Member ${i + 1}` }));
       global.fetch = vi.fn(async input => {
-        const full = new URL(String(input)).searchParams.get("query_all_member") === "1";
-        return Response.json({ id: "123", member_count: roster.length, member_infos: full ? roster : roster.slice(0, 20) });
+        const url = new URL(String(input));
+        if (url.pathname === "/ajax/profile/info") {
+          return Response.json({ ok: 1, data: { user: { idstr: "101", mbtype: 0 } } });
+        }
+        expect(url.pathname).toBe("/webim/query_group.json");
+        expect(url.searchParams.get("id")).toBe("123");
+        expect([...url.searchParams.keys()].some(key => key.includes("member"))).toBe(false);
+        return Response.json({ id: "123", user_custom_msg_setting: "5,6" });
       });
       const request = new NextRequest("http://localhost/api/weibo/group-notifications?accountId=uid:101&id=123");
       const response = await getGroupNotifications(request);
       expect(response.status).toBe(200);
-      const result = await response.json();
-      expect(result.truncated).toBe(false);
-      expect(result.members.at(-1)).toMatchObject({ id: "224", name: "Member 24" });
+      expect(await response.json()).toMatchObject({ setting: "5,6", availableTypes: ["5", "6"] });
     } finally {
       vi.unstubAllEnvs();
     }

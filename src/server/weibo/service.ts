@@ -8,6 +8,7 @@ import {
   checkBusinessError,
   verifyReadSuccess,
 } from "./protocol";
+import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { RawWeiboMsg, RawWeiboContact } from "./normalize";
 import {
   UpstreamNetworkError,
@@ -25,6 +26,8 @@ function extractMessages(payload: unknown, isGroup: boolean, conversationId: str
     if (!message || typeof message !== "object" || Array.isArray(message)) {
       throw new UpstreamProtocolError("Invalid message record");
     }
+    // This property is our SQLite projection of verified envelope metadata.
+    delete message.groupNotice;
     const identifier = message.id ?? message.mid;
     if (!/^[0-9]+$/.test(String(identifier)) ||
         (typeof identifier === "number" && !Number.isSafeInteger(identifier))) {
@@ -32,6 +35,13 @@ function extractMessages(payload: unknown, isGroup: boolean, conversationId: str
     }
     if (isGroup && message.gid !== undefined && String(message.gid) !== conversationId) {
       throw new UpstreamProtocolError("Message belongs to another conversation");
+    }
+  }
+  if (isGroup) {
+    const notices = readGroupNotices(record.significant_msgs, "history", conversationId);
+    for (const message of messages) {
+      const notice = notices[String(message.mid ?? message.id)] ?? nativeAirborneNotice(message);
+      if (notice) message.groupNotice = notice;
     }
   }
   return messages;

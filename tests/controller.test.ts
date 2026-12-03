@@ -624,17 +624,33 @@ describe("silent session renewal", () => {
   });
 });
 
-it("recovers a selected sender hidden behind a newer background group message and alerts once", async () => {
-  const rules = { mode: "custom", special: true, members: [{ id: "22", name: "成员", avatar: "" }], keyword: "", redPackets: false };
-  vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith(":group:202") ? JSON.stringify(rules) : null });
-  const hit = { ...message("2024", 11), sender_id: 22 };
-  const newer = { ...message("2025", 12), sender_id: 33 };
+it("recovers an officially marked message hidden behind a newer ordinary group message and alerts once", async () => {
+  const hit = { ...message("2024", 11), sender_id: 22, groupNotice: "特别提醒" as const };
+  const newer = { ...message("2025", 12), sender_id: 22 };
   vi.mocked(transport.fetchMessages).mockResolvedValue({ ...page("202", [contacts[1].message, hit, newer]), hasMore: false, nextCursor: null });
   vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
-    contacts: [contacts[0], { ...contacts[1], message: newer }], upstream: upstreamOk });
+    contacts: [contacts[0], { ...contacts[1], groupNotificationSetting: "6", message: newer }], upstream: upstreamOk });
   await controller.refreshContacts();
   await controller.refreshContacts();
   expect(toasts).toHaveBeenCalledTimes(1);
   expect(toasts.mock.calls[0][0].body).toContain("[特别提醒]");
+  expect(toasts.mock.calls[0][0].body).toContain("message-2024");
+});
+
+it("delivers a late official group reminder once, without replaying pre-existing history", async () => {
+  const messageFromMember = message("2024", 11);
+  const group = { ...contacts[1], groupNotificationSetting: "6", message: messageFromMember };
+  vi.mocked(transport.fetchMessages).mockResolvedValue({
+    ...page("202", [contacts[1].message, messageFromMember]), hasMore: false, nextCursor: null,
+  });
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], group], upstream: upstreamOk });
+  await controller.refreshContacts();
+  expect(toasts).not.toHaveBeenCalled();
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], { ...group, groupNotices: { "2024": "特别提醒", "2023": "特别提醒" } }], upstream: upstreamOk });
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(toasts).toHaveBeenCalledTimes(1);
   expect(toasts.mock.calls[0][0].body).toContain("message-2024");
 });

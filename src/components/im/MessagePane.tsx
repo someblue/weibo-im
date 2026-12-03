@@ -128,7 +128,7 @@ interface MessagePaneProps {
   initialUnreadCount: number;
   openingLatestId: string | null;
   onLoadHistory: () => void;
-  onToggleMute: (conversationKey: string, muted?: boolean) => void;
+  onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
@@ -1039,7 +1039,7 @@ export const MessagePane = React.memo(function MessagePane({
           </Button>
 
           {isGroup ? <GroupNotificationSettings key={accountId + conversationKey} accountId={accountId}
-            id={String(contact.user.id)} name={contact.user.name} muted={!!isMuted} onSaved={onToggleMute} /> : <Button
+            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} /> : <Button
             type="button"
             size="sm"
             variant={isMuted ? "destructive" : "outline"}

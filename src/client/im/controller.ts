@@ -5,7 +5,7 @@ import {
   parseConversationKey,
   reconcileContacts,
 } from "@/domain/im/conversation";
-import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
+import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
@@ -756,7 +756,7 @@ export class ImController {
     finally {
       if (!signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === baseline) {
         const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-        if (current && matchesDesktopReminder(current.desktopReminder, contact.message)) this.notify(current, contact.message);
+        if (current?.desktopReminder?.enabled) this.notify(current, contact.message, "partial-summary");
       }
     }
   }
@@ -787,7 +787,7 @@ export class ImController {
     }
   }
 
-  private notify(contact: WeiboContact, message: WeiboMessage) {
+  private notify(contact: WeiboContact, message: WeiboMessage, source?: "partial-summary") {
     const identity = getContactConversationKey(contact) + ":" + getMessageId(message);
     if (this.notified.has(identity) || message.isSelf || message.kind === "recalled" || message.isRecalled) return;
     const mention = isMessageMention(message);
@@ -796,6 +796,9 @@ export class ImController {
     const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
     const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
     const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
+    // An incomplete summary may omit the sender, a mention, or a server marker. Only
+    // consume it when it identifies a positive hit; a later full history can still notify.
+    if (source === "partial-summary" && (!getMessageSenderId(message) || (!allowedMention && !exception))) return;
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
         !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {

@@ -682,3 +682,22 @@ it("filters a muted background group by local member or keyword without official
     expect.stringContaining("[特别提醒] 用户: message-2027"),
   ]);
 });
+
+it.each(["特别提醒", "红包通知", "空降通知", "@我"])("uses a confirmed %s summary while group history is unavailable", async type => {
+  const rule = { enabled: true, members: [], keywords: ["keyword"], mentions: true, redPackets: true, airborne: true };
+  vi.spyOn(await import("@/client/im/desktop-group-reminder"), "readDesktopReminder")
+    .mockImplementation((_account, id) => id === "202" ? rule : undefined);
+  const incoming = { ...message("2024", 11), sender_id: 42,
+    content: type === "特别提醒" ? "keyword" : "new message",
+    group_chat_xinfo: type === "@我" ? { at: 1 } : undefined,
+    groupNotice: type === "红包通知" || type === "空降通知" ? type : undefined,
+  } as WeiboMessage;
+  vi.mocked(transport.fetchMessages).mockResolvedValue({ ...page("202"), upstream: upstreamOffline });
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account", upstream: upstreamOk,
+    contacts: [contacts[0], { ...contacts[1], isMuted: true, message: incoming }],
+  });
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(toasts).toHaveBeenCalledTimes(1);
+  expect(toasts.mock.calls[0][0]).toMatchObject(type === "@我" ? { isMention: true } : { body: expect.stringContaining("[" + type + "]") });
+});

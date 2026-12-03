@@ -18,7 +18,10 @@ async function mockGroup(page: Page, initial: string, availableTypes = ["5", "6"
     await route.fulfill({ json: group });
   });
   await page.goto("/");
-  const open = () => page.getByRole("button", { name: "群通知", exact: true }).click();
+  const open = async () => {
+    await page.getByRole("button", { name: "群通知", exact: true }).click();
+    await page.getByRole("button", { name: "微博账号通知设置" }).click();
+  };
   await open();
   return { group, writes, open };
 }
@@ -73,4 +76,40 @@ test("keeps an unfamiliar official mode intact and re-reads current settings", a
   expect(writes).toEqual([]);
   await open();
   await expect(page.getByRole("checkbox", { name: "接收红包通知" })).toBeChecked();
+});
+
+test("desktop-only reminders search the full roster and persist multiple members and keywords", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  const cloudCalls: string[] = [];
+  await page.route("**/api/weibo/group-notifications*", async route => {
+    cloudCalls.push(route.request().method());
+    await route.abort();
+  });
+  const members = Array.from({ length: 120 }, (_, i) => ({ id: String(i + 505), name: "成员" + i, avatar: "" }));
+  await page.route("**/api/weibo/group-members?*", route => route.fulfill({ json: {
+    id: "101", accountId: SYNTHETIC_ACCOUNT_ID, members, truncated: false,
+  } }));
+  await page.goto("/");
+  const open = () => page.getByRole("button", { name: "群通知", exact: true }).click();
+  await open();
+  await page.getByLabel("只接收本机特别提醒").check();
+  for (const label of ["成员98", "成员117"]) {
+    await page.getByLabel("搜索群成员").fill(label);
+    await page.getByRole("checkbox", { name: label }).check();
+  }
+  const input = page.getByLabel("提醒关键词", { exact: true });
+  await input.fill("发布");
+  await input.press("Enter");
+  await input.fill("回归");
+  await page.getByRole("button", { name: "保存本机设置" }).click();
+  await page.reload();
+  await open();
+  for (const label of ["移除成员 成员98", "移除成员 成员117", "移除关键词 发布", "移除关键词 回归"]) {
+    await expect(page.getByRole("button", { name: label })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "移除关键词 发布" }).click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await open();
+  await expect(page.getByRole("button", { name: "移除关键词 发布" })).toBeVisible();
+  expect(cloudCalls).toEqual([]);
 });

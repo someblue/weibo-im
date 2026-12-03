@@ -6,7 +6,9 @@ import {
   reconcileContacts,
 } from "@/domain/im/conversation";
 import { getMessageId, mergeMessages, isMessageMention } from "@/domain/im/message";
-import { contactGroupRules, groupException } from "@/domain/im/group-notifications";
+import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
+import type { DesktopGroupReminder } from "@/types/im";
+import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 
@@ -399,6 +401,8 @@ export class ImController {
         const group = contact.user.type === 2;
         this.forgetWithdrawn(key, contact.message);
         const custom = group && contactGroupRules(contact)?.mode === "custom";
+        const desktopReminder = group ? previous?.desktopReminder ?? readDesktopReminder(result.accountId, String(contact.user.id)) : undefined;
+        if (desktopReminder) contact = { ...contact, desktopReminder };
         if (!previous) return custom ? { ...contact, isMuted: true } : contact;
         const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
         const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === getMessageId(contact.message);
@@ -723,10 +727,9 @@ export class ImController {
       this.pendingGroupHistory.delete(key);
       return;
     }
-    // The summary already holds the newest message. Page backwards from that exact ID so
-    // a cached latest window cannot hide the messages between two contacts refreshes.
+    // maxMid is exclusive. Include the latest full message: the summary can omit its sender or text.
     const fresh: WeiboMessage[] = [];
-    let cursor = latest;
+    let cursor = String(BigInt(latest) + BigInt(1));
     try {
       for (;;) {
         const page = await transport.fetchMessages({ ...parseConversationKey(key), count: 100, maxMid: cursor,
@@ -745,10 +748,30 @@ export class ImController {
         if (!page.nextCursor || !/^\d+$/.test(page.nextCursor) || BigInt(page.nextCursor) >= BigInt(cursor)) return;
         cursor = page.nextCursor;
       }
-      mergeMessages([], [...fresh, contact.message]).forEach(message => this.notify(contact, message));
+      const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+      if (!current || this.pendingGroupHistory.get(key) !== baseline) return;
+      mergeMessages([contact.message], fresh).forEach(message => this.notify(current, message));
       this.pendingGroupHistory.delete(key);
     } catch { /* Keep the baseline for the next successful contacts refresh. */ }
+    finally {
+      if (!signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === baseline) {
+        const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+        if (current && matchesDesktopReminder(current.desktopReminder, contact.message)) this.notify(current, contact.message);
+      }
+    }
   }
+
+  saveDesktopReminder = (accountId: string, id: string, rule: DesktopGroupReminder) => {
+    if (accountId !== this.snapshot.accountId || this.snapshot.selectedKey !== "group:" + id) throw new Error("会话已切换，请重新打开群通知");
+    writeDesktopReminder(accountId, id, rule);
+    const key = "group:" + id;
+    this.pendingGroupHistory.delete(key);
+    for (const pending of this.awaitingGroupNotice.keys()) {
+      if (pending.startsWith(key + ":")) this.awaitingGroupNotice.delete(pending);
+    }
+    this.updateContact(key, contact => ({ ...contact, desktopReminder: rule }));
+    this.options.onToast({ title: "本机特别提醒", body: "已保存到这台设备" });
+  };
 
   toggleMute = (key: string, muted?: boolean, setting?: string) => {
     const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
@@ -771,7 +794,7 @@ export class ImController {
     const settings = this.options.settings;
     const rules = contactGroupRules(contact);
     const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
-    const exception = rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
+    const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
     const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&

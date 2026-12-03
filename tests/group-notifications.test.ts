@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyGroupSetting, availableGroupTypes, defaultGroupRules, encodeGroupSetting, groupException } from "@/domain/im/group-notifications";
+import { normalizeMessage } from "@/server/weibo/normalize";
+import { emptyDesktopReminder, matchesDesktopReminder, applyGroupSetting, availableGroupTypes, defaultGroupRules, encodeGroupSetting, groupException } from "@/domain/im/group-notifications";
 
 describe("custom group notifications", () => {
   const rules = applyGroupSetting(defaultGroupRules(false), "4,5,6");
@@ -53,4 +54,12 @@ describe("official group notification settings", () => {
     expect(groupException(updated, hit)).toBeNull();
     expect(groupException(updated, { ...hit, groupNotice: "红包通知" })).toBe("红包通知");
   });
+});
+
+it("ignores own, unidentified and withdrawn keyword hits", () => {
+  const rule = { ...emptyDesktopReminder(), enabled: true, keywords: ["测试"] };
+  for (const raw of [{ from_user: { id: "123" } }, { sender: { id: "123" } }, {}, { sender_id: "456", isRecalled: true }]) {
+    const message = normalizeMessage({ id: "444", text: "测试", ...raw }, "123");
+    expect(matchesDesktopReminder(rule, { ...message, isRecalled: "isRecalled" in raw && raw.isRecalled })).toBe(false);
+  }
 });

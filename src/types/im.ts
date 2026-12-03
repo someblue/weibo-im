@@ -102,7 +102,18 @@ export interface WeiboBulletin {
   [key: string]: unknown;
 }
 
+export type ReminderMember = { id: string; name: string };
+export interface DesktopGroupReminder {
+  enabled: boolean;
+  members: ReminderMember[];
+  keywords: string[];
+  mentions: boolean;
+  redPackets: boolean;
+  airborne: boolean;
+}
+
 export interface WeiboContact {
+  desktopReminder?: DesktopGroupReminder;
   groupNotificationSetting?: string;
   groupNotices?: Record<string, GroupNotice>;
   user: WeiboUser;

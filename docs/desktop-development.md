@@ -71,7 +71,7 @@ pnpm test:desktop
 
 ## 阅读入口
 
-- 群通知的账号设置、官方扫码管理名单与关键词、手机和桌面接口各自的实测结果见[群消息提醒与特别关注](group-notifications.md)。
+- 本机群提醒规则、微博账号通知设置，以及 Android 与桌面接口的实测结果见[群消息提醒与特别关注](group-notifications.md)。
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。
 - `docs/adr/0003-agent-consumption.md`：面向 Agent 的只读 CLI、SQLite 读穿存储、ACP 侧边栏与桌面鉴权的原始决策。

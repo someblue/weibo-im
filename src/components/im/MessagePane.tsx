@@ -21,6 +21,7 @@ import {
   Search,
   Volume2,
 } from "lucide-react";
+import type { DesktopGroupReminder } from "@/types/im";
 import { GroupNotificationSettings } from "./GroupNotificationSettings";
 import { Button } from "@/components/ui/button";
 import {
@@ -128,6 +129,7 @@ interface MessagePaneProps {
   initialUnreadCount: number;
   openingLatestId: string | null;
   onLoadHistory: () => void;
+  onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
@@ -158,6 +160,7 @@ export const MessagePane = React.memo(function MessagePane({
   openingLatestId,
   onLoadHistory,
   onToggleMute,
+  onSaveDesktopReminder,
   onMarkRead,
   onRetryMessages,
   jumpToMessageId,
@@ -1039,7 +1042,7 @@ export const MessagePane = React.memo(function MessagePane({
           </Button>
 
           {isGroup ? <GroupNotificationSettings key={accountId + conversationKey} accountId={accountId}
-            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} /> : <Button
+            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} reminder={contact.desktopReminder} onSaveDesktop={onSaveDesktopReminder} /> : <Button
             type="button"
             size="sm"
             variant={isMuted ? "destructive" : "outline"}

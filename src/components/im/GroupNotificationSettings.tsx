@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { DesktopGroupReminder } from "@/types/im";
+import { DesktopReminderEditor } from "./DesktopReminderEditor";
 import { Bell, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -36,12 +38,17 @@ async function requestGroup(accountId: string, id: string, signal?: AbortSignal,
   return data;
 }
 
-export function GroupNotificationSettings(props: Props) {
+export function GroupNotificationSettings(props: Props & {
+  reminder?: DesktopGroupReminder;
+  onSaveDesktop: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  return <Dialog open={open} onOpenChange={value => { if (!saving) setOpen(value); }}>
+  const [accountSettings, setAccountSettings] = useState(false);
+  return <Dialog open={open} onOpenChange={value => { if (!saving) { setOpen(value); if (value) setAccountSettings(false); } }}>
     <DialogTrigger render={<Button size="sm" variant="outline" />}><Bell />群通知</DialogTrigger>
-    {open && <GroupEditor {...props} saving={saving} setSaving={setSaving} close={() => setOpen(false)} />}
+    {open && !accountSettings && <DesktopReminderEditor {...props} close={() => setOpen(false)} openAccountSettings={() => setAccountSettings(true)} />}
+    {open && accountSettings && <GroupEditor {...props} saving={saving} setSaving={setSaving} close={() => setOpen(false)} />}
   </Dialog>;
 }
 
@@ -103,7 +110,7 @@ function GroupEditor({ accountId, id, name, onSaved, saving, setSaving, close }:
   }
 
   return <DialogContent className="max-h-[88vh] overflow-y-auto" showCloseButton={!saving}>
-    <div><DialogTitle>群通知</DialogTitle><DialogDescription>{name}</DialogDescription></div>
+    <div><DialogTitle>微博账号通知设置</DialogTitle><DialogDescription>{name}</DialogDescription></div>
     <fieldset disabled={!group || saving} className="grid gap-2">
       <legend className="mb-2 text-sm font-medium">群消息提醒</legend>
       {modes.map(([mode, label]) => <label key={mode} className="flex items-center gap-2 rounded-md border px-3 py-2">

@@ -121,7 +121,8 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     minute: "2-digit",
   });
 
-  const senderIdNumber = Number(rawMessage.from_uid || rawMessage.sender_id) || undefined;
+  const senderId = rawMessage.from_uid || rawMessage.sender_id || rawMessage.from_user?.id || rawMessage.sender?.id;
+  const senderIdNumber = Number(senderId) || undefined;
   const recipientIdNumber = Number(rawMessage.recipient_id) || undefined;
   const rawSenderUser = rawMessage.from_user || rawMessage.sender;
   const senderScreenName = rawMessage.sender_screen_name || rawSenderUser?.screen_name || rawSenderUser?.name;
@@ -142,7 +143,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
 
   let isSelf = false;
   if (ownUserId && ownUserId.trim().length > 0) {
-    const senderIdString = String(rawMessage.from_uid || rawMessage.sender_id || "");
+    const senderIdString = String(senderId || "");
     isSelf = senderIdString === ownUserId.trim();
   }
 

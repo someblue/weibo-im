@@ -35,6 +35,7 @@ export function useImController(options: ControllerOptions) {
     retryActiveConversationMessages: controller.loadConversation,
     retryContacts: controller.refreshContacts,
     sessionChanged: controller.sessionChanged,
+    saveDesktopReminder: controller.saveDesktopReminder,
     toggleMute: controller.toggleMute,
   };
 }

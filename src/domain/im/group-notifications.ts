@@ -1,4 +1,5 @@
-import type { WeiboContact, WeiboMessage } from "@/types/im";
+import { getMessageSenderId } from "./message";
+import type { DesktopGroupReminder, WeiboContact, WeiboMessage } from "@/types/im";
 
 export type GroupMode = "all" | "custom" | "mute";
 export type GroupRules = {
@@ -55,8 +56,24 @@ export function encodeGroupSetting(rules: GroupRules, original: string, availabl
   return [...new Set([...hidden, ...enabled])].sort().join(",") || "1";
 }
 
+export function emptyDesktopReminder(): DesktopGroupReminder {
+  return { enabled: false, members: [], keywords: [], mentions: false, redPackets: false, airborne: false };
+}
+
+export function matchesDesktopReminder(rule: DesktopGroupReminder | undefined, message: WeiboMessage): boolean {
+  if (!rule?.enabled || message.isSelf || message.isRecalled || (message.kind && message.kind !== "chat")) return false;
+  const sender = getMessageSenderId(message);
+  if (!sender) return false;
+  const text = (message.content || message.text || "").toLowerCase();
+  return rule.members.some(member => member.id === sender) ||
+    rule.keywords.some(word => word.length > 0 && text.includes(word.toLowerCase()));
+}
+
 export function contactGroupRules(contact: WeiboContact): GroupRules | null {
-  if (contact.user.type !== 2 || contact.groupNotificationSetting === undefined) return null;
+  if (contact.user.type !== 2) return null;
+  const local = contact.desktopReminder;
+  if (local?.enabled) return { mode: "custom", special: false, redPackets: local.redPackets, mentions: local.mentions, airborne: local.airborne };
+  if (contact.groupNotificationSetting === undefined) return null;
   return applyGroupSetting(defaultGroupRules(false), contact.groupNotificationSetting);
 }
 

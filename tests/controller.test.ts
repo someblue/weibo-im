@@ -654,3 +654,31 @@ it("delivers a late official group reminder once, without replaying pre-existing
   expect(toasts).toHaveBeenCalledTimes(1);
   expect(toasts.mock.calls[0][0].body).toContain("message-2024");
 });
+
+it("filters a muted background group by local member or keyword without official markers", async () => {
+  const { emptyDesktopReminder } = await import("@/domain/im/group-notifications");
+  const { writeDesktopReminder } = await import("@/client/im/desktop-group-reminder");
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, v: string) => values.set(key, v) });
+  const rule = { ...emptyDesktopReminder(), enabled: true, members: [{ id: "17", name: "小陈" }], keywords: ["验收", "Release"] };
+  writeDesktopReminder("another-account", "101", rule);
+  writeDesktopReminder("test-account", "202", rule);
+  const memberHit = { ...message("2024", 11), sender_id: 17 };
+  const wordHit = { ...message("2025", 12), text: "release", content: "release", sender_id: 33 };
+  const ordinary = { ...message("2026", 13), sender_id: 33 };
+  const lastHit = { ...message("2027", 14), sender_id: 17 };
+  const summary = { ...message("2027", 14), content: "[图片]" };
+  vi.mocked(transport.fetchMessages).mockImplementation(async request => ({
+    ...page("202", [contacts[1].message, memberHit, wordHit, ordinary, lastHit].filter(m => BigInt(m.id!) < BigInt(request.maxMid!))),
+    hasMore: false, nextCursor: null,
+  }));
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], { ...contacts[1], groupNotificationSetting: "1", isMuted: true, message: summary }], upstream: upstreamOk });
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(controller.getSnapshot().contacts[0].desktopReminder).toBeUndefined();
+  expect(toasts.mock.calls.map(([notice]) => notice.body)).toEqual([
+    expect.stringContaining("[特别提醒] 用户: message-2024"), expect.stringContaining("[特别提醒] 用户: release"),
+    expect.stringContaining("[特别提醒] 用户: message-2027"),
+  ]);
+});

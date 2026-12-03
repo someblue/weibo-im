@@ -41,7 +41,7 @@ import type { AccountProfileResponse } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
-import { contactGroupRules, groupException } from "@/domain/im/group-notifications";
+import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 
 interface ConversationListProps {
   contacts: WeiboContact[];
@@ -171,7 +171,7 @@ const ConversationRow = React.memo(function ConversationRow({
   const hasUnread = contact.unread_count > 0;
   const rules = contactGroupRules(contact);
   const reason = !contact.message.isSelf && (!contact.message.kind || contact.message.kind === "chat") &&
-    (contact.message.groupNotice ?? (rules && groupException(rules, contact.message)));
+    (matchesDesktopReminder(contact.desktopReminder, contact.message) ? "特别提醒" : contact.message.groupNotice ?? (rules && groupException(rules, contact.message)));
   const previewSender = isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
     ? getMessageSenderName(contact.message)
     : "";
@@ -233,7 +233,7 @@ const ConversationRow = React.memo(function ConversationRow({
           </span>
 
           <span className="flex shrink-0 items-center gap-1.5">
-            {contact.isMuted && (
+            {(contact.desktopReminder?.enabled || contact.isMuted) && (
               <BellOff
                 aria-label="免打扰已开启"
                 className="size-3 text-muted-foreground"

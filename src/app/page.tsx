@@ -75,6 +75,7 @@ export default function Home() {
     sendMessage,
     sessionChanged,
     toggleMute,
+    saveDesktopReminder,
   } = useImController({
     settings,
     onToast: addToast,
@@ -209,6 +210,7 @@ export default function Home() {
           // `extendHistory` takes an optional target count, so the click event must not be
           // forwarded into it as one.
           onExtendHistory={handleExtendHistory}
+          onSaveDesktopReminder={saveDesktopReminder}
           onToggleMute={toggleMute}
           onMarkRead={markCurrentConversationAsRead}
           onRetryMessages={retryActiveConversationMessages}

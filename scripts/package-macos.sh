@@ -2,8 +2,8 @@
 set -euo pipefail
 mode=${1:?use candidate, preview or release}
 out=${2:?give an empty output directory}
-version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
 app="${CARGO_TARGET_DIR:-src-tauri/target}/release/bundle/macos/Weibo IM.app"
+version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
 arch=$(lipo -archs "$app/Contents/MacOS/weibo-im")
 case "$arch" in
   arm64) node_arch=arm64; updater_arch=aarch64 ;;
@@ -94,10 +94,11 @@ if [[ "$mode" == release ]]; then
   node -e 'process.stdout.write(Buffer.from(require("./src-tauri/tauri.conf.json").plugins.updater.pubkey, "base64"))' >"$stage/updater.pub"
   base64 -D <"$out/$archive.sig" >"$stage/update.minisig"
   minisign -Vm "$out/$archive" -p "$stage/updater.pub" -x "$stage/update.minisig"
-  node --input-type=module - "$out" "$version" "$archive" "$updater_arch" <<'JS'
+  node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$stage/notes.md"
+  node --input-type=module - "$out" "$version" "$archive" "$updater_arch" "$stage/notes.md" <<'JS'
 import fs from "node:fs";
-const [out, version, archive, updaterArch] = process.argv.slice(2);
-const feed = { version, notes: fs.readFileSync(`docs/releases/${version}.md`, "utf8"),
+const [out, version, archive, updaterArch, notesFile] = process.argv.slice(2);
+const feed = { version, notes: fs.readFileSync(notesFile, "utf8"),
   pub_date: new Date().toISOString(), platforms: { [`darwin-${updaterArch}`]: {
     signature: fs.readFileSync(`${out}/${archive}.sig`, "utf8").trim(),
     url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${version}/${archive}` } } };

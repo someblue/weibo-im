@@ -948,6 +948,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
         contentType: "application/json",
         body: JSON.stringify({
           service: "weibo-im-desktop",
+          version: "1.2.0-preview.3",
           buildId: "test-build-id",
           revision: "99fbe9d9ce940e6fa42956aab21d46a9e2b753be",
           builtAt: "2026-09-08T00:12:00.000Z",
@@ -961,6 +962,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(stamp).toHaveCount(0);
     await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
     await expect(stamp).toBeVisible();
+    await expect(stamp).toContainText("版本 1.2.0-preview.3");
     await expect(stamp).toContainText("99fbe9d");
     await expect(stamp).toContainText("构建");
     // The full revision stays in the DOM so a screenshot is not the only way to report it.

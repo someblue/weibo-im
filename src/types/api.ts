@@ -83,6 +83,7 @@ export interface SearchResponse {
 /** Build identity probe; intentionally has no `ok` field. */
 export interface HealthResponse {
   service: "weibo-im-desktop";
+  version: string;
   buildId: string;
   revision: string;
   /** ISO packaging time; null when the server is not running from a packaged build. */

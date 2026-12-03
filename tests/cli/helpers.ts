@@ -32,6 +32,7 @@ export interface MockServer {
 }
 
 const DEFAULT_HEALTH: HealthResponse = {
+  version: "1.0.0",
   service: "weibo-im-desktop",
   buildId: "test-build",
   revision: "test-revision",

@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: 22.20.0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: node scripts/release-notes.mjs > /dev/null
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec next typegen && pnpm exec tsc --noEmit
       - run: pnpm lint

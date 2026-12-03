@@ -60,7 +60,8 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
 
   const issue = new URL("https://github.com/someblue/weibo-im/issues/new");
   issue.searchParams.set("template", "bug_report.yml");
-  const details = [`Weibo IM ${version}`];
+  const appVersion = health?.version ?? version;
+  const details = [`Weibo IM ${appVersion}`];
   if (health) details.push(`Build: ${health.buildId}`, `Revision: ${health.revision}`);
   if (contactsErrorCode && ["SESSION_EXPIRED", "SESSION_MISSING", "UPSTREAM_TIMEOUT", "PROTOCOL_ERROR", "UPSTREAM_BUSINESS_ERROR", "UPSTREAM_ERROR"].includes(contactsErrorCode)) {
     details.push(`Contacts: ${contactsErrorCode}`);
@@ -68,7 +69,7 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
   issue.searchParams.set("diagnostics", details.join("\n"));
 
   return <>
-    {health && <Tooltip>
+    {health ? <Tooltip>
       <TooltipTrigger
         render={
           <p
@@ -78,7 +79,7 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
           />
         }
       >
-        {summary}
+        版本 {appVersion} · {summary}
       </TooltipTrigger>
       <TooltipContent side="top" className="font-mono text-3xs">
         <span className="flex flex-col gap-0.5">
@@ -88,7 +89,7 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
           <span>build {health.buildId}</span>
         </span>
       </TooltipContent>
-    </Tooltip>}
+    </Tooltip> : <span className="mr-auto self-center font-mono text-3xs text-muted-foreground">版本 {appVersion}</span>}
     <Button nativeButton={false} size="sm" variant="ghost" render={<a href={issue.href} target="_blank" rel="noopener noreferrer" />}>
       反馈问题 ↗
     </Button>

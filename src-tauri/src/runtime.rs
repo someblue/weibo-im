@@ -86,6 +86,10 @@ impl DesktopRuntime {
             &[
                 ("NODE_ENV", OsString::from("production")),
                 ("HOSTNAME", OsString::from("127.0.0.1")),
+                (
+                    "WEIBO_APP_VERSION",
+                    OsString::from(app.package_info().version.to_string()),
+                ),
                 ("PORT", OsString::from(PORT.to_string())),
                 (
                     "WEIBO_SESSION_FILE",

@@ -99,6 +99,7 @@ test("relocated bundled Node serves exact build without system Node, pnpm, port 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     service: "weibo-im-desktop",
+    version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
     buildId: manifest.buildId,
     revision: manifest.revision,
     // The corner stamp reads these; a packaged build must never report them as unknown.

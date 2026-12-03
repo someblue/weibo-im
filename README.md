@@ -45,4 +45,4 @@
 
 遇到问题，可以在应用设置里点「反馈问题」，或[填写 GitHub 问题模板](https://github.com/someblue/weibo-im/issues/new?template=bug_report.yml)。请用虚构内容描述现象。
 
-[本地构建与验证](docs/desktop-development.md) · [Agent 协作入口](AGENTS.md) · [发布流程](docs/releasing.md) · [MIT 许可证](LICENSE)
+[更新日志](CHANGELOG.md) · [本地构建与验证](docs/desktop-development.md) · [Agent 协作入口](AGENTS.md) · [发布流程](docs/releasing.md) · [MIT 许可证](LICENSE)

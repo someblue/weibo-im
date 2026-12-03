@@ -45,7 +45,7 @@ base64 -i "/path/to/developer-id.p12" | gh secret set APPLE_CERTIFICATE_P12 --re
 
 ## 4. 完成第一次正式发布
 
-1. 按发布流程同步版本、准备版本说明并确认 main 的检查通过。向已验收的提交推送匹配的稳定标签，如 `v0.2.0`。带 `-preview` 的标签会跳过正式发布任务。[仓库发布流程](releasing.md)
+1. 按发布流程同步版本、准备版本说明并确认 main 的检查通过。向已验收的提交推送匹配的稳定标签，如 `v0.3.0`。带 `-preview` 的标签会跳过正式发布任务。[仓库发布流程](releasing.md)
 2. 在 Actions 打开 **macOS release**。工作流导入证书，签署 App，调用 `notarytool` 提交 App 和 DMG，装订票据，并生成 GitHub 草稿 Release。公证拒绝时，用提交 ID 查看 `notarytool log` 的具体原因。[工作流](../.github/workflows/release.yml) · [Apple 公证指南](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 3. 从草稿下载 DMG，先验证票据，再挂载并拖到「应用程序」。在干净的 Mac 账户里从 Finder 启动，确认 Gatekeeper 接受、登录和通知正常，再发布草稿。
 

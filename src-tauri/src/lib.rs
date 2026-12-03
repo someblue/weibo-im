@@ -89,7 +89,7 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     }
     let allowed_origin = url.origin();
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title(format!("微博私信 · {}", app.package_info().version))
+        .title("微博私信")
         .visible(false)
         .disable_drag_drop_handler()
         .inner_size(1080.0, 720.0)

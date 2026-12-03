@@ -31,15 +31,7 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(node -p process.arch)" = "${{ matrix.node_arch }}"
-          node --input-type=module - <<'JS'
-          import fs from 'node:fs';
-          const version = process.env.GITHUB_REF_NAME.slice(1);
-          for (const path of ['package.json','src-tauri/tauri.conf.json']) {
-            if (JSON.parse(fs.readFileSync(path)).version !== version) process.exit(1);
-          }
-          if (!fs.existsSync(`docs/releases/${version}.md`)) process.exit(1);
-          JS
-          test "v$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r '.packages[0].version')" = "$GITHUB_REF_NAME"
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > /dev/null
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium webkit
       - name: Import signing identity and register notarization credentials
@@ -113,4 +105,5 @@ jobs:
             else error("Missing or inconsistent macOS update manifests") end
           ' dist/packages/macos-release-{arm64,x86_64}/latest.json > dist/release/latest.json
           (cd dist/release && sha256sum ./* > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md" dist/release/*
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-notes.md" dist/release/*

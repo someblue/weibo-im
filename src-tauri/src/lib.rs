@@ -57,12 +57,36 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Desktop startup failed; see application data directory desktop.log");
-    app.run(|app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
+    app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == "main" => {
+            if let Some(window) = app.get_webview_window(&label) {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    eprintln!("Could not hide main window: {error}");
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => {
+            if let Some(window) = app.get_webview_window("main") {
+                if matches!(window.is_visible(), Ok(false)) {
+                    if let Err(error) = window.show().and_then(|()| window.set_focus()) {
+                        eprintln!("Could not reopen main window: {error}");
+                    }
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
             if let Some(service) = app.try_state::<runtime::DesktopRuntime>() {
                 service.stop();
             }
         }
+        _ => {}
     });
 }
 

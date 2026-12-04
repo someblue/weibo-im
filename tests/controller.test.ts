@@ -393,6 +393,18 @@ describe("Astro state-machine acceptance", () => {
   });
 });
 
+it("keeps an archived recall and its history cursor when switching back to an overlapping latest page", async () => {
+  const recall = { ...message("98"), kind: "recalled" as const, hasRecallArchive: true, text: "captured original" };
+  vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [recall]), nextCursor: "98" });
+  await controller.loadHistory();
+  await controller.selectConversation("group:202");
+  vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("1013"), message("1014")]), nextCursor: "1013" });
+  await controller.selectConversation("group:101");
+  const view = controller.getSnapshot().conversations["group:101"];
+  expect(view.messages).toContainEqual(recall);
+  expect(view.nextCursor).toBe("98");
+});
+
 describe("Search-scoped history extension", () => {
   const olderPage = (label: string, size: number, cursor: string | null, hasMore = true): transport.MessagesResponse => ({
     ...page("101", Array.from({ length: size }, (_, offset) => message(`${label}-${offset}`, 1000 - offset))),

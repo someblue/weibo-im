@@ -27,6 +27,7 @@ export {
   searchPreservedTextAsync,
   selectMessageWindow,
   upsertMessages,
+  upsertMessageSnapshot,
 } from "./messages";
 export type { MessageUpsert, StoredMessageHit, StoredMessageRow, StoredWindowRow } from "./messages";
 export { findRangeContaining, listRanges, mergeRange, rangesOverlap } from "./ranges";

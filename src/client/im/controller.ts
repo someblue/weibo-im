@@ -531,15 +531,22 @@ export class ImController {
     const { request, current } = this.begin("load");
     const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
     const openingUnread = contact.unread_count;
-    this.patchView(key, { ...EMPTY_VIEW, loading: true, initialUnreadCount: openingUnread });
+    const cached = this.snapshot.conversations[key];
+    this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
+      hasMoreHistory: cached?.hasMoreHistory ?? false, loading: true, initialUnreadCount: openingUnread });
     try {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
-      const messages = mergeMessages([], result.messages);
+      const headIds = new Set(result.messages.map(getMessageId));
+      const overlap = cached?.messages.some(message => headIds.has(getMessageId(message)));
+      const messages = mergeMessages(overlap ? cached!.messages : [], result.messages);
+      // Keep the older cursor only when the two windows join; never page across an unseen gap.
+      const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
+        /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
       this.publish({ messagesUpstream: result.upstream });
-      this.patchView(key, { messages, loading: false, hasMoreHistory: result.hasMore,
-        nextCursor: result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
+      this.patchView(key, { messages, loading: false, hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
+        nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
       this.schedulePoll();
     } catch (error) {

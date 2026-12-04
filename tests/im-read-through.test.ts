@@ -25,6 +25,7 @@ import {
 } from "@/server/store";
 import type { MessageUpsert } from "@/server/store";
 import { getServerSession, type ServerSession } from "@/server/weibo/session";
+import { GroupArchive } from "@/server/im/group-archive";
 
 const SESSION: ServerSession = {
   cookie: "synthetic-cookie-only",
@@ -774,6 +775,54 @@ describe("contacts read-through", () => {
     user: { id, type, name: `contact-${id}`, screen_name: `contact-${id}`, profile_image_url: "" },
     message: { id: `9${id}`, mid: `9${id}`, content: "最新一条", time: 1700000500, from_uid: Number(id) },
     unread_count: unread,
+  });
+
+  it("archives the group snapshot before the first history read, including a same-ID recall", async () => {
+    useFrozenClock();
+    const group = contactRecord("101", 2, 4);
+    const original = { ...makeHistory(1)[0], content: "observed before opening" };
+    const recall = { ...original, content: "对方撤回了一条消息", type: 344, recall_status: 1 };
+    const observe = async (message: typeof original) => {
+      advanceClock(4000);
+      installUpstream([recall], { contacts: [{ ...group, message }] });
+      return readContacts(SESSION);
+    };
+    try {
+      await observe(original);
+      const recalledContact = { ...original, content: "成员甲 撤回了一条消息", group_chat_message_type: 344, sub_type: 101, recall_status: 0 };
+      expect((await observe(recalledContact)).contacts[0]).toMatchObject({ unread_count: 4, message: { kind: "recalled" } });
+      expect(getDatabase().prepare("select is_recalled from messages where account_id=? and conversation_key=? and message_id=?")
+        .get(SESSION.accountId, KEY, original.id)?.is_recalled).toBe(1);
+      await observe(original); // a delayed summary must not undo the withdrawal
+      const result = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+      expect(result.newMessages).toHaveLength(1);
+      expect(result.newMessages[0]).toMatchObject({ id: original.id, content: original.content,
+        hasRecallArchive: true, kind: "recalled", recallNotice: recall.content });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("collects a burst across pages in a muted background group without marking it read", async () => {
+    useFrozenClock();
+    const archive = new GroupArchive();
+    const group = contactRecord("101", 2, 0);
+    const observe = async (history: RawUpstreamMessage[]) => {
+      advanceClock(5000);
+      const upstream = installUpstream(history, { contacts: [{
+        ...group, user: { ...group.user, remindSetting: 1 }, message: history[history.length - 1],
+      }] });
+      expect(await archive.refresh(SESSION, () => true)).toBe(true);
+      return upstream.calls;
+    };
+    try {
+      const history = makeHistory(65);
+      await observe(history.slice(0, 1));
+      const calls = [...await observe(history), ...await observe(history)];
+      expect(calls.filter(url => url.pathname.includes("query_messages"))).toHaveLength(2);
+      expect(calls.every(url => /contacts|query_messages/.test(url.pathname))).toBe(true);
+      const archived = getDatabase().prepare("select count(*) as n from messages where account_id=? and conversation_key=?").get(SESSION.accountId, KEY);
+      expect(archived?.n).toBe(65);
+      expect((await observe(history)).some(url => url.pathname.includes("query_messages"))).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it("marks unread mentions only when the latest message targets this account", async () => {

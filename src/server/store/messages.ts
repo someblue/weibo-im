@@ -72,7 +72,8 @@ insert into messages (
 on conflict (account_id, conversation_key, message_id) do update set
   message_ord = excluded.message_ord,
   time = excluded.time,
-  raw_json = excluded.raw_json,
+  raw_json = case when messages.is_recalled = 1 and excluded.is_recalled = 0
+    then messages.raw_json else excluded.raw_json end,
   original_json = coalesce(messages.original_json, case
     when excluded.is_recalled = 1 and messages.is_recalled = 0 then messages.raw_json
     when messages.is_recalled = 1 and excluded.is_recalled = 0 then excluded.raw_json end),
@@ -114,6 +115,16 @@ export function upsertMessages(
       );
     }
   });
+}
+
+/** A contact-list observation can add a missing body or recall but never replace a full history record. */
+export function upsertMessageSnapshot(accountId: string, key: string, record: MessageUpsert, now: number): boolean {
+  const prior = getDatabase().prepare(
+    "select is_recalled, original_json is not null as archived from messages where account_id = ? and conversation_key = ? and message_id = ?"
+  ).get(accountId, key, record.messageId);
+  if (prior && (record.isRecalled ? prior.is_recalled : !prior.is_recalled || prior.archived)) return false;
+  upsertMessages(accountId, key, [record], now);
+  return !prior;
 }
 
 /**

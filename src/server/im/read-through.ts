@@ -4,6 +4,7 @@ import {
   RawWeiboContact,
   RawWeiboMsg,
   filterAndNormalizeContacts,
+  groupContactMessage,
   normalizeMessage,
 } from "@/server/weibo/normalize";
 import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
@@ -39,6 +40,8 @@ import {
   minOrd,
   readSyncState,
   replaceContactsSnapshot,
+  runInTransaction,
+  upsertMessageSnapshot,
   searchPreservedText,
   searchPreservedTextAsync,
   selectMessageWindow,
@@ -208,7 +211,7 @@ function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
     const original = normalizeMessage(JSON.parse(row.originalJson), ownUserId);
     message = { ...original, kind: "recalled", isRecalled: true, recallNotice: message.recallNotice };
   }
-  if (row.preservedText && !row.originalJson) {
+  if (row.preservedText && !row.originalJson && (message.kind === "recalled" || !message.content)) {
     message.text = row.preservedText;
     message.content = row.preservedText;
   }
@@ -297,7 +300,7 @@ async function fetchAndStorePage(
   const overlapped =
     incoming !== null &&
     existingRanges.some(
-      (range) => range.minOrd <= incoming.maxOrd && incoming.minOrd <= range.maxOrd
+      (range) => range.minOrd <= incoming.minOrd && incoming.minOrd <= range.maxOrd
     );
 
   upsertMessages(session.accountId, params.conversationKey, upserts, nowSeconds());
@@ -546,7 +549,7 @@ export async function readMessages(
           pageOutcome.minOrd !== null
         ) {
           const gapTargetOrd = previousRanges.reduce<bigint | null>(
-            (highest, range) =>
+            (highest, range) => range.maxOrd >= pageOutcome.minOrd! ? highest :
               highest === null ? range.maxOrd : maxOrd(highest, range.maxOrd),
             null
           );
@@ -686,6 +689,21 @@ export interface ReadContactsResult {
   upstream: UpstreamStatus;
 }
 
+function archiveGroupSnapshot(accountId: string, key: string, raw: RawWeiboMsg, now: number): void {
+  const kind = classifyMessage(raw);
+  if (kind !== "recalled") {
+    if (kind !== "chat") return;
+    const segments = parseMessageContent(raw);
+    // Some media summaries carry only a generic caption, without the attachment itself.
+    if (!segments.length || (Number(raw.media_type) > 0 && segments.every(segment => segment.kind === "text"))) return;
+  }
+  const record = toUpsert(raw);
+  if (upsertMessageSnapshot(accountId, key, record, now)) {
+    // A summary proves only this one ID, never coverage between successive snapshots.
+    mergeRange(accountId, key, { minOrd: record.ord, maxOrd: record.ord, reachedStart: false });
+  }
+}
+
 export async function readContacts(session: ServerSession): Promise<ReadContactsResult> {
   adoptCookieNamespaces(session.accountId);
   const scope = contactsScope(session.accountId);
@@ -697,10 +715,19 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
     try {
       await singleFlight(scope, async () => {
         const rawContacts = await fetchRawContacts(session.cookie);
-        const rows = rawContacts
-          .map((raw, position) => toContactSnapshotRow(raw, position))
-          .filter((row): row is ContactSnapshotRow => row !== null);
-        replaceContactsSnapshot(session.accountId, rows, nowSeconds());
+        const now = nowSeconds();
+        runInTransaction(() => {
+          const rows: ContactSnapshotRow[] = [];
+          for (const [position, raw] of rawContacts.entries()) {
+            const row = toContactSnapshotRow(raw, position);
+            if (!row) continue;
+            rows.push(row);
+            if (raw.user?.type === 2 && raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
+              archiveGroupSnapshot(session.accountId, row.conversationKey, groupContactMessage(raw.message), now);
+            }
+          }
+          replaceContactsSnapshot(session.accountId, rows, now);
+        });
         markFetched(scope);
       });
     } catch (error: unknown) {

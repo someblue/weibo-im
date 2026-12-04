@@ -83,6 +83,27 @@ const CLASSIFICATION_MESSAGES = {
   nextCursor: null,
 };
 
+test("reopening a group keeps the archived bubble when it has moved beyond the latest 20", async ({ page }) => {
+  await setupDeterministicMocks(page, { messagesMap: { "101": CLASSIFICATION_MESSAGES } });
+  await page.goto("/");
+  const row = page.getByTestId("message-9104");
+  await expect(row.getByText("已撤回", { exact: true })).toBeVisible();
+  await page.getByTestId("conversation-group-202").click();
+  await expect(page.getByTestId("message-pane")).toHaveAttribute("data-conversation-key", "group:202");
+  const latest = Array.from({ length: 20 }, (_, index) => ({
+    id: String(9105 + index), time: 1700000550 + index, kind: "chat", content: "后续消息",
+  }));
+  await page.route("**/api/weibo/messages?**", route => {
+    if (new URL(route.request().url()).searchParams.get("id") !== "101") return route.fallback();
+    return route.fulfill({ json: { ...CLASSIFICATION_MESSAGES, messages: latest, nextCursor: "9105", hasMore: true } });
+  });
+  await page.getByTestId("conversation-group-101").click();
+  await expect(page.getByTestId("message-9124")).toBeAttached();
+  await row.scrollIntoViewIfNeeded();
+  await expect(row.getByText("撤回前的原文")).toBeVisible();
+  await expect(row.getByText("已撤回", { exact: true })).toBeVisible();
+});
+
 test("phrase-matching chat stays an authored bubble while typed notices keep their shapes", async ({
   page,
 }) => {

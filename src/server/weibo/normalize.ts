@@ -62,6 +62,12 @@ export interface RawWeiboContact {
   [key: string]: unknown;
 }
 
+/** The group contact list and group history use different keys for the same event type. */
+export function groupContactMessage(raw: RawWeiboMsg): RawWeiboMsg {
+  return raw.type === undefined && raw.group_chat_message_type !== undefined
+    ? { ...raw, type: raw.group_chat_message_type } : raw;
+}
+
 /**
  * The upstream-side drop filter: account-level platform broadcasts, which ADR-0001 blocks before
  * they reach a conversation.
@@ -245,7 +251,7 @@ export function filterAndNormalizeContacts(
 
     let normalizedMessage: WeiboMessage;
     if (contact.message) {
-      normalizedMessage = normalizeMessage(contact.message, ownUserId);
+      normalizedMessage = normalizeMessage(targetUser.type === 2 ? groupContactMessage(contact.message) : contact.message, ownUserId);
       delete normalizedMessage.groupNotice;
     } else {
       normalizedMessage = {

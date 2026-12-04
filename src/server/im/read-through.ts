@@ -1,5 +1,6 @@
 import type { ConversationKey, SearchHit, UpstreamStatus } from "@/types/api";
 import type { WeiboContact, WeiboMessage } from "@/types/im";
+import { isArchivableContactType } from "@/domain/im/conversation";
 import {
   RawWeiboContact,
   RawWeiboMsg,
@@ -689,7 +690,7 @@ export interface ReadContactsResult {
   upstream: UpstreamStatus;
 }
 
-function archiveGroupSnapshot(accountId: string, key: string, raw: RawWeiboMsg, now: number): void {
+function archiveMessageSnapshot(accountId: string, key: string, raw: RawWeiboMsg, now: number): void {
   const kind = classifyMessage(raw);
   if (kind !== "recalled") {
     if (kind !== "chat") return;
@@ -722,8 +723,9 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
             const row = toContactSnapshotRow(raw, position);
             if (!row) continue;
             rows.push(row);
-            if (raw.user?.type === 2 && raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
-              archiveGroupSnapshot(session.accountId, row.conversationKey, groupContactMessage(raw.message), now);
+            if (isArchivableContactType(raw.user?.type) && raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
+              const message = raw.user?.type === 2 ? groupContactMessage(raw.message) : raw.message;
+              archiveMessageSnapshot(session.accountId, row.conversationKey, message, now);
             }
           }
           replaceContactsSnapshot(session.accountId, rows, now);

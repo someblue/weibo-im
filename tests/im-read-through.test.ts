@@ -98,7 +98,7 @@ function installUpstream(
         .filter((item) => maxMid === "0" || BigInt(item.id) <= BigInt(maxMid))
         .sort((first, second) => (BigInt(first.id) < BigInt(second.id) ? 1 : -1))
         .slice(0, count);
-      return Response.json({ messages: page });
+      return Response.json(url.pathname.endsWith("/conversation.json") ? { direct_messages: page } : { messages: page });
     })
   );
   const messageCalls = () => calls.filter((url) => !url.pathname.includes("contacts.json"));
@@ -799,6 +799,35 @@ describe("contacts read-through", () => {
       expect(result.newMessages[0]).toMatchObject({ id: original.id, content: original.content,
         hasRecallArchive: true, kind: "recalled", recallNotice: recall.content });
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["tombstone", "omitted"])("keeps a DM seen only in the sidebar when first opened after withdrawal (%s)", async outcome => {
+    useFrozenClock();
+    const person = contactRecord("303", 1, 1);
+    const original = { ...makeHistory(1)[0], content: "你看看", from_uid: 303 };
+    // WebIM kept the original ID and returned this envelope to the recipient in both endpoints.
+    const withdrawn = { ...original, content: "", text: "对方撤回了一条消息", dm_type: 9, sub_type: 0, recall_status: 0 };
+    try {
+      installUpstream([], { contacts: [contactRecord("101", 2, 0), { ...person, message: original }] });
+      expect((await readContacts(SESSION)).contacts[1].message.content).toBe(original.content);
+      advanceClock(5000);
+      installUpstream(outcome === "omitted" ? [] : [withdrawn]);
+      const opened = await readLatestMessages(SESSION, { id: "303", isGroup: false });
+      expect(opened.newMessages).toHaveLength(1);
+      expect(opened.newMessages[0]).toMatchObject({ id: original.id, content: original.content });
+      if (outcome === "tombstone") expect(opened.newMessages[0]).toMatchObject({ kind: "recalled", hasRecallArchive: true });
+      else expect(opened.newMessages[0].kind).toBe("chat");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("archives an unread DM preview without opening its history in the background", async () => {
+    const archive = new GroupArchive();
+    const person = contactRecord("303", 1, 1);
+    const original = makeHistory(1)[0];
+    const upstream = installUpstream([original], { contacts: [{ ...person, message: original }] });
+    expect(await archive.refresh(SESSION, () => true)).toBe(true);
+    expect(countMessages(SESSION.accountId, "dm:303")).toBe(1);
+    expect(upstream.messageCalls()).toHaveLength(0);
   });
 
   it("collects a burst across pages in a muted background group without marking it read", async () => {

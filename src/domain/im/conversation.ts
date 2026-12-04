@@ -20,6 +20,11 @@ export function getContactConversationKey(contact: WeiboContact): ConversationKe
   return makeConversationKey(isGroup, contact.user.id);
 }
 
+/** The inbox also contains virtual folders. Only people and groups have message histories. */
+export function isArchivableContactType(type: number | undefined): boolean {
+  return type === undefined || type === 1 || type === 2;
+}
+
 export function getConversationTestId(isGroup: boolean, id: string | number): string {
   return isGroup ? ("conversation-group-" + String(id)) : ("conversation-dm-" + String(id));
 }

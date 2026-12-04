@@ -38,7 +38,7 @@ Apple Silicon 和 Intel 分别构建，最低均为 macOS 14。Intel 版待真�
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium webkit
-pnpm exec tauri build --bundles app --config '{"version":"0.3.0-preview.1"}'
+pnpm exec tauri build --bundles app --config '{"version":"0.3.0-preview.2"}'
 node scripts/sign-desktop.mjs
 bash scripts/package-macos.sh preview dist/preview
 ```

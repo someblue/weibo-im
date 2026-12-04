@@ -4,11 +4,11 @@
 
 | 平台 | 当前状态 |
 | --- | --- |
-| macOS · Apple 芯片（M 系列） | **[下载 Apple 芯片版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.1/Weibo-IM-macOS-arm64.dmg)** · macOS 14 及以上 |
-| macOS · Intel 芯片 | **[下载 Intel 版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.1/Weibo-IM-macOS-x86_64.dmg)** · macOS 14 及以上，待真机验收 |
+| macOS · Apple 芯片（M 系列） | **[下载 Apple 芯片版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-arm64.dmg)** · macOS 14 及以上 |
+| macOS · Intel 芯片 | **[下载 Intel 版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-x86_64.dmg)** · macOS 14 及以上，待真机验收 |
 | Windows | 适配中 |
 
-当前预览版为 0.3.0-preview.1，使用本机签名，尚未通过 Apple 公证，macOS 可能会阻止首次打开。[版本说明与 SHA-256](https://github.com/someblue/weibo-im/releases/tag/v0.3.0-preview.1)
+当前预览版为 0.3.0-preview.2，使用本机签名，尚未通过 Apple 公证，macOS 可能会阻止首次打开。[版本说明与 SHA-256](https://github.com/someblue/weibo-im/releases/tag/v0.3.0-preview.2)
 
 ![微博私信桌面窗口，左侧是会话和未读筛选，右侧是河湾读书会讨论旧书店的虚构聊天](docs/images/weibo-im-macos.jpg)
 

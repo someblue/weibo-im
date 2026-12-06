@@ -45,6 +45,6 @@ adapter 树带 Codex 与 Claude Code 的 darwin-arm64 原生二进制（各约 2
 
 Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
 
-APP-NOTIFY 只能在打包应用里验收。`tauri dev` 下的通知以终端身份投递，既可能被系统设置里 Terminal 的通知开关拦下，也会挂在 Terminal 名下，因此既不能用来判定功能可用，也不能用来判定失败。Windows 的 toast 另有一条硬前提——应用必须处于已安装状态（开始菜单快捷方式携带 AppUserModelID），未安装时要么不显示，要么显示成 PowerShell 的名字与图标；当前发布管线只产出 macOS arm64 包，Windows 通知记未测。
+APP-NOTIFY 只能在打包应用里验收。`tauri dev` 下的通知以终端身份投递，既可能被系统设置里 Terminal 的通知开关拦下，也会挂在 Terminal 名下，因此既不能用来判定功能可用，也不能用来判定失败。Windows 的 toast 另有一条硬前提——应用必须处于已安装状态（开始菜单快捷方式携带 AppUserModelID），未安装时要么不显示，要么显示成 PowerShell 的名字与图标；在 Windows 安装版上应发送测试通知，并在对应应用名下核对系统通知历史。Windows 实测结果见[Windows 验收记录](windows-acceptance.md)。
 
 macOS 原生 UI 自动化依赖辅助功能授权。本机权限不具备时不得绕过；保留人工 APP-* 验收项，并说明已执行的原生启动/网络/生命周期范围。无真实新消息或正数未读时，相应项目记未测，不制造消息或谎称通过。

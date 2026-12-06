@@ -428,7 +428,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   test("a copied prompt and the first ACP turn both use the draft's original scope", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.route("**/api/agent/cli", (route) => route.fulfill({
-      json: { ok: true, command: "/Applications/Weibo IM.app/Contents/Resources/CLI/weibo-im", server: "http://127.0.0.1:43183" },
+      json: { ok: true, command: process.platform === "win32" ? String.raw`D:\Program Files\Weibo IM\runtime\cli\weibo-im.cmd` : "/Applications/Weibo IM.app/Contents/Resources/CLI/weibo-im", server: "http://127.0.0.1:43183" },
     }));
     await openPanel(page);
     await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
@@ -449,7 +449,8 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(preview).toHaveValue(/messages 'group:202'/);
     await page.getByTestId("agent-prompt-confirm-copy").click();
     await expect(page.getByTestId("agent-prompt-dialog")).toContainText("已复制");
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await preview.inputValue());
+    const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+    expect(clipboard.replaceAll("\r\n", "\n")).toBe(await preview.inputValue());
     await page.keyboard.press("Escape");
 
     const firstPrompt = page.waitForRequest((request) => request.method() === "POST" && /\/api\/agent\/sessions\/[^/]+\/prompt$/.test(new URL(request.url()).pathname));
@@ -479,7 +480,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-send")).toBeDisabled();
 
     await page.getByRole("button", { name: "用自己的 Agent" }).click();
-    await expect(page.getByRole("dialog", { name: "用自己的 Agent" })).toContainText("这台 Mac 上能执行命令");
+    await expect(page.getByRole("dialog", { name: "用自己的 Agent" })).toContainText("这台电脑上能执行命令");
     await expect(page.getByTestId("agent-handoff-question")).toContainText("总结待办。");
     await expect(page.getByRole("button", { name: "复制指令" })).toBeEnabled();
   });

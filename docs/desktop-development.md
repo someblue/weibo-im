@@ -34,9 +34,9 @@ pnpm tauri:build
 
 ## 桌面运行时
 
-App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机任意进程与网页都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录；`desktop.log` 除服务输出外，还按行记录上游可达性的状态跳变（`upstream_down` / `upstream_up`，持续失败每分钟一条心跳），用于排查「消息不再更新」这类问题，不含 Cookie、账号标识与本机路径。端口冲突时退出而不复用未知服务。关闭 App 会关闭自有服务；异常退出后父进程监测回收服务。开发态的 `.local` 与桌面数据目录相互独立。
+App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本机任意进程与网页都可直接访问该地址，只保留 Host 允许列表用于阻断 DNS rebinding。这是为 CLI 与 Agent 无凭证访问所做的取舍，不要把该端口暴露到本机之外。`desktop.log` 与 `runtime.json` 位于同一应用数据目录；`desktop.log` 除服务输出外，还按行记录上游可达性的状态跳变（`upstream_down` / `upstream_up`，持续失败每分钟一条心跳），用于排查「消息不再更新」这类问题，不含 Cookie、账号标识与本机路径。端口冲突时退出而不复用未知服务。在 Windows 上，最小化或关闭主窗口会保留托盘图标和自有服务。左键点击托盘图标或再次启动应用可恢复窗口，右键菜单的「退出微博私信」会关闭自有服务；异常退出后父进程监测回收服务。开发态的 `.local` 与桌面数据目录相互独立。
 
-当前安装包面向 Apple Silicon Mac，Windows 正在适配。设置里的「检查更新」读取 GitHub 上的稳定版清单。预览 DMG 使用本机签名，正式版通过 Developer ID 签名与 Apple 公证。
+公开预览下载见 README。本地可构建 macOS 应用及 Windows x64、ARM64 安装包。设置里的「检查更新」读取 GitHub 上的稳定版清单。预览 DMG 使用本机签名，正式版通过 Developer ID 签名与 Apple 公证。
 
 ## 架构
 
@@ -52,6 +52,26 @@ UI (src/components/im)
 会话按账号+类型+ID 隔离。初始化/切换/分页/poll 使用取消与请求身份校验；已读只在远端确认后更新，加载失败不清红点。接口错误不是空会话，也不是演示数据。图片代理限制上游域名，重定向逐跳复核同一份白名单，落到公共 CDN 即不再携带 Cookie。
 
 消息语义由 `src/domain/im/message-kind.ts` 单点判定（系统提示 / 入群通知 / 撤回 / 普通消息，四者择一），正文由 `message-body.ts` 拆成文本、图片、链接卡片片段；渲染层只遍历片段，不再做字符串嗅探。视觉常量全部走 `src/app/globals.css` 的设计令牌，控件复用 `src/components/ui/` 下的 shadcn 基元。详见 `docs/adr/0004-message-kind-and-design-tokens.md`。
+
+## Windows 开发
+
+Windows 桌面包使用 WebView2 和 NSIS。构建目标为 x64 和 ARM64。两种架构各自随包携带 Node，用户安装后无需安装开发工具。原生构建使用与目标架构相同的 Windows、官方 Node 24、pnpm 11.25.0、Rust MSVC 和 Visual Studio C++ Build Tools（含 Windows SDK）。开发与验收需要 WebView2 Evergreen Runtime。
+
+```powershell
+$env:pnpm_config_node_linker = 'hoisted'
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+pnpm test
+pnpm test:e2e
+pnpm tauri:build
+pnpm test:desktop
+```
+
+最小化或关闭主窗口会将应用收至系统托盘，后台继续轮询和提醒。单击托盘图标、从托盘菜单选择「打开微博私信」或再次启动应用，都会恢复同一窗口。选择「退出微博私信」会结束应用和本地服务。启动时恢复主窗口的尺寸、位置及最大化状态。
+
+安装包位于 `src-tauri/target/release/bundle/nsis/`。Windows 构建使用平铺依赖目录，避免将指向开发机的目录联接带入安装包。随包 Node 的同版本 `LICENSE` 应放在 `node.exe` 旁边。
+
+在 x64 上交叉构建 ARM64 时，额外安装 Visual Studio 的 ARM64 MSVC 组件、LLVM/Clang 组件和 `rustup target add aarch64-pc-windows-msvc`。准备与构建机 Node 版本相同的官方 Windows ARM64 Node 压缩包，核对官方 SHA-256 后解压。pnpm 需要安装两种架构的可选依赖（`supportedArchitectures.cpu` 包含 `x64` 和 `arm64`）。在独立 PowerShell 会话设置 `WEIBO_WINDOWS_ARCH=arm64` 和 `WEIBO_WINDOWS_NODE`（目标 `node.exe` 的绝对路径），再运行 `pnpm tauri:build`。交叉构建产物位于 `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/`。打包会检查 Windows 原生文件的 PE 架构。两个目标共用运行时准备目录，需依次打包。
 
 ## 开发与检查
 

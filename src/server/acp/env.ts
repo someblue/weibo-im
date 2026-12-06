@@ -18,6 +18,7 @@ const DESKTOP_ENVIRONMENT = new Set([
   "TERM", "COLORTERM", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT",
 ]);
 
 const AGENTS_FILE = "AGENTS.md";
@@ -50,6 +51,10 @@ export function resolveAgentsTemplatePath(): string {
 export function resolveCliDirectory(): string {
   const configured = process.env.WEIBO_IM_CLI_DIR?.trim();
   if (configured && configured.length > 0) {
+    // Tauri may pass a verbatim drive path. Give shells and the handoff UI a normal drive path.
+    if (process.platform === "win32" && configured.startsWith("\\\\?\\") && /^[a-z]:\\/i.test(configured.slice(4))) {
+      return configured.slice(4);
+    }
     return configured;
   }
   return path.join(process.cwd(), "dist", "cli");
@@ -123,8 +128,9 @@ export function buildChildEnvironment(
 ): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
   for (const [name, value] of Object.entries(process.env)) {
-    if (DESKTOP_ENVIRONMENT.has(name) || name.startsWith("LC_")) {
-      environment[name] = value;
+    const key = process.platform === "win32" ? name.toUpperCase() : name;
+    if (DESKTOP_ENVIRONMENT.has(key) || key.startsWith("LC_")) {
+      environment[key] = value;
     }
   }
   Object.assign(environment, extra);

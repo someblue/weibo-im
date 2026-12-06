@@ -110,7 +110,7 @@ export interface AgentCliEndpoint {
 
 export async function fetchAgentCli(options: RequestOptions = {}): Promise<AgentCliEndpoint> {
   const body = await request<Partial<AgentCliEndpoint>>("/cli", { signal: options.signal });
-  if (typeof body.command !== "string" || !body.command.startsWith("/") ||
+  if (typeof body.command !== "string" || !(body.command.startsWith("/") || /^[A-Za-z]:[\\/]/.test(body.command)) ||
     typeof body.server !== "string" || !/^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}$/.test(body.server)) {
     throw new AgentTransportError("无法验证本机 CLI 信息", 502, "PROTOCOL_ERROR");
   }

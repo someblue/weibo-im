@@ -65,6 +65,15 @@ async function main() {
   await fs.chmod(bundlePath, 0o755);
   await fs.writeFile(shimPath, SHIM_CONTENT, "utf8");
   await fs.chmod(shimPath, 0o755);
+  await fs.writeFile(path.join(outputDirectory, "weibo-im.cmd"), [
+    "@echo off",
+    "setlocal DisableDelayedExpansion",
+    'set "node=node.exe"',
+    'if exist "%~dp0..\\node.exe" set "node=%~dp0..\\node.exe"',
+    '"%node%" "%~dp0cli.cjs" %*',
+    "exit /b %errorlevel%",
+    "",
+  ].join("\r\n"));
 
   const stats = await fs.stat(bundlePath);
   process.stdout.write(

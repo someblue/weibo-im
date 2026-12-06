@@ -68,8 +68,13 @@ impl DesktopRuntime {
         let mut log = open_desktop_log(&data)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(runtime.join("manifest.json"))?)?;
-        let shell = login_env::login_shell();
-        let captured = login_env::capture(&shell, login_env::CAPTURE_TIMEOUT);
+        #[cfg(unix)]
+        let captured = login_env::capture(&login_env::login_shell(), login_env::CAPTURE_TIMEOUT);
+        #[cfg(windows)]
+        let captured = login_env::CapturedEnvironment {
+            variables: Default::default(),
+            source: "Windows process environment".into(),
+        };
         // Only the provenance and the count are logged; the variables themselves stay private.
         writeln!(
             log,
@@ -78,7 +83,13 @@ impl DesktopRuntime {
             captured.variables.len()
         )?;
         drop(reservation);
-        let mut command = Command::new(runtime.join("node"));
+        let mut command =
+            Command::new(runtime.join(if cfg!(windows) { "node.exe" } else { "node" }));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
         command.arg(runtime.join("launcher.cjs")).current_dir(&data);
         login_env::apply(
             &mut command,

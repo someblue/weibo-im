@@ -23,7 +23,7 @@ function loopbackOrigin(): string {
 export function GET() {
   const body: AgentCliResponse = {
     ok: true,
-    command: path.resolve(resolveCliDirectory(), "weibo-im"),
+    command: path.resolve(resolveCliDirectory(), process.platform === "win32" ? "weibo-im.cmd" : "weibo-im"),
     server: loopbackOrigin(),
   };
   return jsonResponse(body);

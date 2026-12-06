@@ -89,6 +89,9 @@ function resolveRuntimeFilePath(context: CliContext): string | null {
   if (dataDirectory !== undefined && dataDirectory.trim().length > 0) {
     return path.join(dataDirectory.trim(), "runtime.json");
   }
+  if (context.platform === "win32" && context.env.APPDATA) {
+    return path.join(context.env.APPDATA, "com.someblue.weibo-im", "runtime.json");
+  }
   if (context.platform === "darwin" && context.homeDir.length > 0) {
     return path.join(context.homeDir, MACOS_DATA_DIRECTORY_SUFFIX, "runtime.json");
   }

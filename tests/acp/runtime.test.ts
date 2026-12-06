@@ -87,7 +87,10 @@ describe("ACP runtime against the fake agent", () => {
       "utf8"
     );
     expect(fs.readFileSync(path.join(harness.workspace, "AGENTS.md"), "utf8")).toBe(template);
-    expect(fs.readlinkSync(path.join(harness.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
+    expect(fs.readFileSync(path.join(harness.workspace, "CLAUDE.md"), "utf8")).toBe(template);
+    if (process.platform !== "win32") {
+      expect(fs.readlinkSync(path.join(harness.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
+    }
 
     expect(getLiveProcess(created.session.id)?.initializeResponse?.protocolVersion).toBe(1);
     expect(created.session.cwd).toBe(harness.workspace);

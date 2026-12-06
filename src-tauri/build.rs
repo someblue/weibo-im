@@ -1,4 +1,12 @@
 fn main() {
+    // The Tauri executable has its own manifest. Cargo examples need Common Controls v6
+    // as well, because the Windows webview depends on TaskDialogIndirect.
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
+        println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+        println!(
+            r#"cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"#
+        );
+    }
     // Declaring the app's own commands is what generates their `allow-*` permissions. Without it
     // the capability cannot name them, and Tauri rejects every call from the main window — which
     // is a *remote* origin (the loopback Next server), and therefore always ACL-checked.

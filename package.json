@@ -10,7 +10,7 @@
     "test:e2e": "playwright test",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build --bundles app && node scripts/sign-desktop.mjs",
+    "tauri:build": "node scripts/build-desktop.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
     "test:login": "node scripts/test-login.mjs",
     "test:desktop": "node --test tests/desktop-runtime.test.mjs",

@@ -12,7 +12,7 @@
 //! sign-in page, and only an interactive attempt goes on to show it to the user.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -267,13 +267,7 @@ fn parse_store(text: &str) -> Option<StoreId> {
 
 /// A random RFC 4122 version-4 identifier; the store name must not be guessable or reused.
 fn new_store() -> Result<StoreId, String> {
-    let mut store = [0u8; 16];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut store))
-        .map_err(|_| "store_failed".to_string())?;
-    store[6] = (store[6] & 0x0f) | 0x40;
-    store[8] = (store[8] & 0x3f) | 0x80;
-    Ok(store)
+    Ok(*uuid::Uuid::new_v4().as_bytes())
 }
 
 /// Writes the session atomically, so an interrupted write cannot leave a half-written cookie
@@ -393,8 +387,12 @@ pub(crate) fn build_login_window(
     store: StoreId,
     sign_in_reached: Arc<AtomicBool>,
 ) -> Result<tauri::WebviewWindow, String> {
-    WebviewWindowBuilder::new(app, label, url)
-        .data_store_identifier(store)
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(store);
+    #[cfg(windows)]
+    let builder = builder.data_directory(profile_root(app)?.join(format_store(&store)));
+    builder
         .visible(false)
         .title("微博登录")
         .inner_size(980.0, 720.0)
@@ -507,14 +505,36 @@ async fn authenticate_in(app: &AppHandle, id: u64, mode: Mode) -> Result<usize, 
 
 /// Best-effort cleanup; a store that outlives this is pruned on the next start. A store is never
 /// reused once its session is gone, so isolation does not depend on this succeeding.
-async fn remove_store(app: &AppHandle, store: StoreId) {
+#[cfg(windows)]
+fn profile_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "store_failed".to_string())?
+        .join("login-profiles"))
+}
+
+pub(crate) async fn remove_store(app: &AppHandle, store: StoreId) -> bool {
     // WebKit refuses to delete a store while a closing window still holds it.
     for _ in 0..10 {
-        if app.remove_data_store(store).await.is_ok() {
-            return;
+        #[cfg(target_os = "macos")]
+        let removed = app.remove_data_store(store).await.is_ok();
+        #[cfg(windows)]
+        let removed = match profile_root(app) {
+            Ok(root) => match fs::remove_dir_all(root.join(format_store(&store))) {
+                Ok(()) => true,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            },
+            Err(_) => return false,
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let removed = true;
+        if removed {
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    false
 }
 
 async fn prune_stores(app: &AppHandle) {
@@ -525,6 +545,19 @@ async fn prune_stores(app: &AppHandle) {
         .ok()
         .and_then(|path| read_session(&path))
         .and_then(|session| parse_store(&session.store));
+    #[cfg(windows)]
+    if let Ok(entries) =
+        profile_root(app).and_then(|root| fs::read_dir(root).map_err(|e| e.to_string()))
+    {
+        for entry in entries.flatten() {
+            if let Some(store) = entry.file_name().to_str().and_then(parse_store) {
+                if Some(store) != keep {
+                    remove_store(app, store).await;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
     if let Ok(stores) = app.fetch_data_store_identifiers().await {
         for store in stores.into_iter().filter(|store| Some(*store) != keep) {
             let _ = app.remove_data_store(store).await;

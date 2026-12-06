@@ -173,7 +173,8 @@ fn clean_command(input: &str) -> Result<String, String> {
         return Err("请填写一个可执行文件名或绝对路径。".into());
     }
     if let Some(suffix) = command.strip_prefix("~/") {
-        let home = std::env::var("HOME").map_err(|_| "无法定位用户目录，请填写绝对路径。")?;
+        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map_err(|_| "无法定位用户目录，请填写绝对路径。")?;
         return Ok(Path::new(&home).join(suffix).to_string_lossy().into_owned());
     }
     let mut bytes = command.bytes();
@@ -321,10 +322,9 @@ mod tests {
     #[test]
     fn rejects_shell_command_composition_in_the_executable_field() {
         assert_eq!(clean_command(" example-acp ").unwrap(), "example-acp");
-        assert_eq!(
-            clean_command("/Applications/Example App/bin/agent").unwrap(),
-            "/Applications/Example App/bin/agent"
-        );
+        let absolute = std::env::temp_dir().join("Example App").join("agent");
+        let absolute = absolute.to_str().unwrap();
+        assert_eq!(clean_command(absolute).unwrap(), absolute);
         assert!(clean_command("example-acp --stdio").is_err());
         assert!(clean_command("../agent").is_err());
     }

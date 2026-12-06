@@ -157,7 +157,7 @@ describe("operating-system notifications", () => {
 
     expect(() => notifyDesktop("张三", { body: "在吗" })).not.toThrow();
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-      "Desktop notification failed: macOS 未接受这次通知请求，请重试并检查系统通知设置。"
+      "Desktop notification failed: 系统未接受这次通知请求，请重试并检查系统通知设置。"
     ));
     warn.mockRestore();
   });

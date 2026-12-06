@@ -1,4 +1,4 @@
-//! Native macOS regression: uses the production login-window factory, synthetic cookies only.
+//! Native desktop regression: uses the production login-window factory, synthetic cookies only.
 //! One request goes to weibo.com/robots.txt: a reopened data store loads its persisted cookies
 //! only once its network session starts, which in production is the navigation to weibo.com.
 //! Run: cargo run --manifest-path src-tauri/Cargo.toml --example login-isolation
@@ -86,13 +86,11 @@ async fn close(app: &AppHandle, window: WebviewWindow) -> Result<(), String> {
 }
 
 async fn remove(app: &AppHandle, store: [u8; 16]) -> Result<(), String> {
-    for _ in 0..20 {
-        if app.remove_data_store(store).await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    if login::remove_store(app, store).await {
+        Ok(())
+    } else {
+        Err("remove_store_failed".into())
     }
-    Err("remove_store_failed".into())
 }
 
 async fn probe(app: &AppHandle) -> Result<(), String> {

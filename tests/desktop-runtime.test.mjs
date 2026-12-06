@@ -8,6 +8,12 @@ import http from "node:http";
 import os from "node:os";
 import { chromium, webkit, expect } from "@playwright/test";
 
+const windows = process.platform === "win32";
+const nodeName = windows ? "node.exe" : "node";
+const shimName = windows ? "weibo-im.cmd" : "weibo-im";
+const isolatedEnv = windows
+  ? { SystemRoot: process.env.SystemRoot, USERPROFILE: process.env.USERPROFILE, TEMP: os.tmpdir(), PATH: path.join(process.env.SystemRoot, "System32") }
+  : { HOME: process.env.HOME, PATH: "/usr/bin:/bin" };
 const port = 43184;
 const origin = `http://127.0.0.1:${port}`;
 let child;
@@ -17,8 +23,7 @@ let output = "";
 
 function launcherEnvironment(overrides = {}) {
   return {
-    HOME: process.env.HOME,
-    PATH: "/usr/bin:/bin",
+    ...isolatedEnv,
     WEIBO_DESKTOP_PARENT_PID: String(process.pid),
     PORT: String(port),
     WEIBO_SESSION_FILE: path.join(directory, "missing-session.json"),
@@ -29,10 +34,10 @@ function launcherEnvironment(overrides = {}) {
 // Runs the relocated payload's own Node from outside the payload with a bare PATH, so nothing
 // from the developer's toolchain or the repository can satisfy a lookup.
 function runBundledNode(args, environment = {}) {
-  return spawnSync(path.join(directory, "node"), args, {
+  return spawnSync(path.join(directory, nodeName), args, {
     cwd: os.tmpdir(),
     encoding: "utf8",
-    env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin", ...environment },
+    env: { ...isolatedEnv, ...environment },
   });
 }
 
@@ -62,7 +67,7 @@ before(async () => {
   directory = mkdtempSync(path.join(os.tmpdir(), "weibo-desktop-relocated-"));
   cpSync(process.env.DESKTOP_RUNTIME_DIR || "src-tauri/runtime", directory, { recursive: true, verbatimSymlinks: true });
   manifest = JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8"));
-  child = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
+  child = spawn(path.join(directory, nodeName), [path.join(directory, "launcher.cjs")], {
     cwd: directory,
     env: launcherEnvironment(),
     stdio: ["ignore", "pipe", "pipe"],
@@ -133,7 +138,7 @@ test("missing Weibo credentials yield a session error, never sample history", as
 });
 
 test("occupied port fails instead of reusing a different service", async () => {
-  const duplicate = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
+  const duplicate = spawn(path.join(directory, nodeName), [path.join(directory, "launcher.cjs")], {
     cwd: directory, stdio: "ignore", env: launcherEnvironment(),
   });
   const timeout = setTimeout(() => duplicate.kill(), 5000);
@@ -161,18 +166,18 @@ test("read reaches parameter validation regardless of Origin: no CSRF origin che
 
 test("payload ships the CLI bundle and its shim, runnable by the bundled Node (ADR-0003 D6, D10)", () => {
   const cli = path.join(directory, "cli");
-  for (const name of ["cli.cjs", "weibo-im"]) {
+  for (const name of ["cli.cjs", shimName]) {
     assert.ok(manifest.files[`cli/${name}`], `${name} is listed in the manifest`);
-    assert.equal(statSync(path.join(cli, name)).mode & 0o111, 0o111, `${name} is executable`);
+    if (!windows) assert.equal(statSync(path.join(cli, name)).mode & 0o111, 0o111, `${name} is executable`);
   }
-  assert.ok(readFileSync(path.join(cli, "weibo-im"), "utf8").startsWith("#!/bin/sh\n"));
+  if (!windows) assert.ok(readFileSync(path.join(cli, shimName), "utf8").startsWith("#!/bin/sh\n"));
   const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
   assert.equal(bundle.status, 0, bundle.stderr);
   assert.match(bundle.stdout, /^weibo-im - read-only access to the local Weibo IM desktop app/);
   // PATH holds no node, so succeeding here proves the shim found the bundled one beside it
   // rather than falling back, and that the lookup survives relocation.
-  const shim = spawnSync(path.join(cli, "weibo-im"), ["--help"], {
-    cwd: os.tmpdir(), encoding: "utf8", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" },
+  const shim = spawnSync(windows ? process.env.ComSpec : path.join(cli, shimName), windows ? ["/d", "/c", shimName, "--help"] : ["--help"], {
+    cwd: cli, encoding: "utf8", env: isolatedEnv,
   });
   assert.equal(shim.status, 0, shim.stderr);
   assert.equal(shim.stdout, bundle.stdout);
@@ -201,7 +206,7 @@ Module.prototype.require = function (id) {
 };
 `);
   try {
-    const result = spawnSync(path.join(directory, "node"), ["--require", probe, path.join(directory, "launcher.cjs")], {
+    const result = spawnSync(path.join(directory, nodeName), ["--require", probe, path.join(directory, "launcher.cjs")], {
       cwd: directory, encoding: "utf8",
       env: launcherEnvironment({ WEIBO_IM_CLI_DIR: "/elsewhere/cli" }),
     });
@@ -213,7 +218,7 @@ Module.prototype.require = function (id) {
 });
 
 test("server exits when its owning process no longer exists", async () => {
-  const orphan = spawn(path.join(directory, "node"), [path.join(directory, "launcher.cjs")], {
+  const orphan = spawn(path.join(directory, nodeName), [path.join(directory, "launcher.cjs")], {
     cwd: directory, stdio: "ignore",
     env: launcherEnvironment({ WEIBO_DESKTOP_PARENT_PID: "99999999", PORT: "43185" }),
   });
@@ -224,7 +229,7 @@ test("server exits when its owning process no longer exists", async () => {
   } finally { clearTimeout(timeout); }
 });
 
-for (const [engine, browserType] of [["Chromium", chromium], ["WebKit", webkit]]) {
+for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chromium", chromium], ["WebKit", webkit]])) {
   test(`${engine}: production assets switch groups, auto-read, and receive a later poll`, async () => {
     const browser = await browserType.launch();
     try {

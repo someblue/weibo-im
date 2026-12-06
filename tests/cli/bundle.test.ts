@@ -63,7 +63,7 @@ describe("packaged CLI bundle", () => {
   it("bundles into a single file with a 0755 shim next to it", () => {
     expect(fs.existsSync(bundlePath)).toBe(true);
     expect(fs.readFileSync(shimPath, "utf8").startsWith("#!/bin/sh\n")).toBe(true);
-    expect(fs.statSync(shimPath).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect(fs.statSync(shimPath).mode & 0o777).toBe(0o755);
   });
 
   /**
@@ -71,7 +71,14 @@ describe("packaged CLI bundle", () => {
    * above it, and a developer checkout, where it must fall back to the caller's PATH.
    * Both branches are exercised here rather than pinned as source text.
    */
-  it("prefers a sibling Node but falls back to the one on PATH", async () => {
+  it.runIf(process.platform === "win32")("runs the Windows CLI shim", async () => {
+    const { stdout } = await execFileAsync("cmd.exe", ["/d", "/c", "weibo-im.cmd", "--help"], {
+      cwd: path.dirname(shimPath),
+    });
+    expect(stdout).toContain("weibo-im");
+  });
+
+  it.skipIf(process.platform === "win32")("prefers a sibling Node but falls back to the one on PATH", async () => {
     const layout = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-cli-shim-"));
     try {
       const binDirectory = path.join(layout, "cli");

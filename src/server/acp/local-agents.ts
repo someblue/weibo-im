@@ -88,6 +88,23 @@ function findMacAppLauncher(
   return undefined;
 }
 
+// npm installs Node CLIs as .cmd launchers. Resolve their package entry point without a shell.
+function windowsNodeEntry(directory: string, executable: string): string | undefined {
+  try {
+    const shim = path.join(directory, executable + ".cmd");
+    const stat = fs.statSync(shim, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 16384) return undefined;
+    const match = /"%(?:dp0%|~dp0)[\\/]?(node_modules[\\/][^"%\r\n]+\.(?:cjs|mjs|js))"\s+%\*/i.exec(fs.readFileSync(shim, "utf8"));
+    if (!match) return undefined;
+    const modules = path.join(directory, "node_modules");
+    const script = path.resolve(directory, ...match[1].split(/[\\/]/));
+    if (!script.startsWith(modules + path.sep) || !isAccessibleFile(script, fs.constants.R_OK)) return undefined;
+    return script;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Resolves known local ACP commands without starting them or using an installer. */
 export function discoverLocalAgents({
   searchPath = process.env.PATH ?? "",
@@ -109,11 +126,20 @@ export function discoverLocalAgents({
       for (const directory of macDirectories) directories.add(directory);
     }
     let command: string | undefined;
+    let nodeEntry: string | undefined;
     for (const directory of directories) {
-      const candidate = path.join(directory, entry.executable);
-      if (!isAccessibleFile(candidate, fs.constants.X_OK)) continue;
-      command = candidate;
-      break;
+      const candidate = path.join(directory, platform === "win32" ? `${entry.executable}.exe` : entry.executable);
+      if (isAccessibleFile(candidate, fs.constants.X_OK)) {
+        command = candidate;
+        break;
+      }
+      if (platform === "win32") {
+        nodeEntry = windowsNodeEntry(directory, entry.executable);
+        if (nodeEntry) {
+          command = process.execPath;
+          break;
+        }
+      }
     }
     if (!command && platform === "darwin" && entry.macApp) {
       command = findMacAppLauncher(entry.macApp, applicationDirectories);
@@ -123,7 +149,7 @@ export function discoverLocalAgents({
       id: entry.legacyId ?? `custom-detected-${entry.slug}`,
       name: entry.name,
       command,
-      args: [...entry.args],
+      args: nodeEntry ? [nodeEntry, ...entry.args] : [...entry.args],
       env: {},
       version: "local",
     });

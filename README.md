@@ -6,7 +6,7 @@
 | --- | --- |
 | macOS · Apple 芯片（M 系列） | **[下载 Apple 芯片版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-arm64.dmg)** · macOS 14 及以上 |
 | macOS · Intel 芯片 | **[下载 Intel 版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-x86_64.dmg)** · macOS 14 及以上，待真机验收 |
-| Windows | 适配中 |
+| Windows · x64、ARM64 | 可本地构建 EXE 安装包，见[开发说明](docs/desktop-development.md)。 |
 
 当前预览版为 0.3.0-preview.2，使用本机签名，尚未通过 Apple 公证，macOS 可能会阻止首次打开。[版本说明与 SHA-256](https://github.com/someblue/weibo-im/releases/tag/v0.3.0-preview.2)
 
@@ -16,7 +16,7 @@
 
 - **追消息。** 在独立窗口里切换私信和群聊，从未读分界接着看。有新消息时会收到系统通知，热闹的群可以单独静音。
 - **找回聊天内容。** 搜索本地历史，定位到原消息。可以连续翻看会话图片、复制或保存原图，也可以在聊天窗口里直接播放视频。
-- **顺手回复。** 输入框支持微博表情、拖入或粘贴图片和文件。经常写长消息可以在 macOS 上切到 ⌘Enter 发送。下次打开时，窗口大小和会话栏宽度会恢复。
+- **顺手回复。** 输入框支持微博表情、拖入或粘贴图片和文件。经常写长消息可以切到 Ctrl+Enter（Windows）或 ⌘Enter（macOS）发送。下次打开时，窗口大小和会话栏宽度会恢复。
 
 ## 几百条群聊，先看大家在讨论什么
 

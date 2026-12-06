@@ -35,5 +35,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAl
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences"] }
 
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2.11.3", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }

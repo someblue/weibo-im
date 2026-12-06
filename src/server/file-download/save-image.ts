@@ -33,7 +33,7 @@ export async function saveOriginalImage(url: string, cookie?: string): Promise<s
 let previewDirectory: Promise<string> | undefined;
 
 export async function openOriginalImage(url: string, cookie?: string): Promise<void> {
-  if (process.platform !== "darwin") {
+  if (process.platform !== "darwin" && process.platform !== "win32") {
     throw new WeiboApiError("当前系统不支持使用「预览」打开原图", 501, "IMAGE_OPEN_UNSUPPORTED");
   }
   const image = await originalImage(url, cookie);
@@ -54,7 +54,11 @@ export async function openOriginalImage(url: string, cookie?: string): Promise<v
     await writeFile(temporary, image.bytes, { mode: 0o600, flag: "wx" });
     // Concurrent opens publish complete, identical bytes at the same path.
     await rename(temporary, destination);
-    await promisify(execFile)("/usr/bin/open", ["-b", "com.apple.Preview", destination]);
+    if (process.platform === "win32") {
+      await promisify(execFile)("rundll32.exe", ["url.dll,FileProtocolHandler", destination], { windowsHide: true });
+    } else {
+      await promisify(execFile)("/usr/bin/open", ["-b", "com.apple.Preview", destination]);
+    }
   } catch {
     throw new WeiboApiError("无法在「预览」中打开原图", 500, "IMAGE_OPEN_FAILED");
   } finally {

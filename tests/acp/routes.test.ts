@@ -89,9 +89,10 @@ describe("/api/agent route contracts", () => {
 
   it("returns only the bundled command path and the loopback origin for Prompt handoff", async () => {
     harness = setupAcpHarness();
+    if (process.platform === "win32") process.env.WEIBO_IM_CLI_DIR = path.toNamespacedPath(harness.cliDir);
     const response = getCli();
     expect(await response.json()).toEqual({
-      ok: true, command: path.join(harness.cliDir, "weibo-im"), server: BASE,
+      ok: true, command: path.join(harness.cliDir, process.platform === "win32" ? "weibo-im.cmd" : "weibo-im"), server: BASE,
     });
     expect(response.headers.get("cache-control")).toBe("private, no-store");
   });

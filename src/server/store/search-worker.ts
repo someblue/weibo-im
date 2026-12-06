@@ -53,6 +53,15 @@ function rejectPending(state: SearchWorkerState, error: Error): void {
   state.pending.clear();
 }
 
+export async function closeSearchWorker(): Promise<void> {
+  const holder = globalThis as unknown as GlobalWithSearchWorker;
+  const state = holder.__weiboImSearchWorker__;
+  if (!state) return;
+  delete holder.__weiboImSearchWorker__;
+  rejectPending(state, new Error("Search worker closed"));
+  await state.worker.terminate();
+}
+
 function workerState(databasePath: string): SearchWorkerState {
   const holder = globalThis as unknown as GlobalWithSearchWorker;
   const existing = holder.__weiboImSearchWorker__;

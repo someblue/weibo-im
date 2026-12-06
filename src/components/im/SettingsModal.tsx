@@ -70,7 +70,7 @@ const PERMISSION_BADGES: Record<
 const DELIVERY_MESSAGES = {
   delivered: "已发送，请查看系统通知中心。",
   submitted:
-    "请求已提交给 macOS，请查看通知中心。应用无法确认横幅是否显示；若没有记录，请在“系统设置 → 通知 → Weibo IM”中允许通知。",
+    "请求已提交给系统，请查看通知中心。应用无法确认横幅是否显示；若没有记录，请在“系统设置 → 通知 → Weibo IM”中允许通知。",
   unsupported: "当前浏览器不支持系统通知，只能使用应用内提醒。",
   denied: "浏览器尚未授予通知权限。",
 } as const;
@@ -289,7 +289,7 @@ export function SettingsModal({
             </p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {accountId
-                ? "登录状态保存在应用数据目录，权限 600；退出只删除凭证，本地历史保留，重新登录同一账号后仍可读取。"
+                ? "登录状态保存在当前用户的应用数据目录。退出后会清除登录凭证，本地历史会保留，重新登录同一账号可继续查看。"
                 : "尚未登录。点击后会打开微博官方登录页，密码、扫码、短信都可以；本应用不经手你的密码。"}
             </p>
             <div className="mt-2 flex items-center gap-2">

@@ -1,3 +1,4 @@
+import { closeSearchWorker } from "@/server/store/search-worker";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -93,11 +94,11 @@ describe("store schema", () => {
     const previousDir = process.env.WEIBO_IM_DATA_DIR;
     try {
       delete process.env.WEIBO_IM_DB;
-      process.env.WEIBO_IM_DATA_DIR = "/tmp/weibo-im-store-test";
-      expect(resolveDatabasePath()).toBe("/tmp/weibo-im-store-test/weibo-im.sqlite");
+      process.env.WEIBO_IM_DATA_DIR = path.join(os.tmpdir(), "weibo-im-store-test");
+      expect(resolveDatabasePath()).toBe(path.join(os.tmpdir(), "weibo-im-store-test", "weibo-im.sqlite"));
 
       delete process.env.WEIBO_IM_DATA_DIR;
-      expect(resolveDatabasePath()).toBe(`${process.cwd()}/.local/weibo-im.sqlite`);
+      expect(resolveDatabasePath()).toBe(path.join(process.cwd(), ".local", "weibo-im.sqlite"));
     } finally {
       if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
       else process.env.WEIBO_IM_DB = previousDb;
@@ -123,7 +124,8 @@ describe("file backed database", () => {
     resetStoreForTests();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeSearchWorker();
     if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
     else process.env.WEIBO_IM_DB = previousDb;
     if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;

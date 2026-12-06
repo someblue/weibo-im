@@ -6,6 +6,8 @@ mod login_validation;
 mod notification_diagnostics;
 mod runtime;
 mod update;
+#[cfg(windows)]
+mod windows_desktop;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -20,7 +22,23 @@ fn configured_dev_url(url: Option<tauri::Url>) -> std::io::Result<tauri::Url> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            windows_desktop::show_main(app)
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_filter(|label| label == "main")
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        );
+    let app = builder
         .manage(update::PendingUpdate::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -58,7 +76,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Desktop startup failed; see application data directory desktop.log");
     app.run(|app, event| match event {
-        #[cfg(target_os = "macos")]
+        #[cfg(windows)]
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_),
+            ..
+        } if label == "main" => {
+            if let Some(window) = app.get_webview_window(&label) {
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.hide();
+                }
+            }
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         tauri::RunEvent::WindowEvent {
             label,
             event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -137,6 +167,8 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
             }
         })?;
     }
+    #[cfg(windows)]
+    windows_desktop::install(app)?;
     window.show()?;
     login::start_renewal(app.handle().clone());
     Ok(())
@@ -195,7 +227,9 @@ fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy:
         alert.setInformativeText(&objc2_foundation::NSString::from_str(&message));
         alert.runModal();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    windows_desktop::show_startup_error(&message);
+    #[cfg(not(any(windows, target_os = "macos")))]
     eprintln!("{message}");
 }
 

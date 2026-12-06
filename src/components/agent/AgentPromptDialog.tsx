@@ -56,7 +56,7 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
     } catch {
       textarea.current?.focus();
       textarea.current?.select();
-      setFeedback("已选中指令，按 ⌘C 复制。");
+      setFeedback("已选中指令，按 Ctrl+C 或 ⌘C 复制。");
     }
   };
 
@@ -81,7 +81,7 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
         <DialogHeader>
           <DialogTitle>用自己的 Agent</DialogTitle>
           <DialogDescription className="text-sm">
-            复制下方指令，粘贴到这台 Mac 上能执行命令的 Agent，例如终端里的 Codex。使用时保持 Weibo IM 打开。
+            复制下方指令，粘贴到这台电脑上能执行命令的 Agent，例如终端里的 Codex。使用时保持 Weibo IM 打开。
           </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-sm">

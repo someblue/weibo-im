@@ -230,7 +230,7 @@ function describeNativeFailure(error: unknown): NativeNotificationFailure {
   return {
     status: "failed",
     reason: "native-error",
-    message: "macOS 未接受这次通知请求，请重试并检查系统通知设置。",
+    message: "系统未接受这次通知请求，请重试并检查系统通知设置。",
   };
 }
 

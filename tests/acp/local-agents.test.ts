@@ -41,7 +41,21 @@ describe("local ACP Agent discovery", () => {
     ]);
   });
 
-  it("does not list generic aliases, missing commands, directories, or non-executables", () => {
+  it("discovers Windows native executables and ignores extensionless scripts", () => {
+    const command = executable(root, "codex-acp.exe");
+    executable(root, "claude-agent-acp");
+    expect(discoverLocalAgents({ searchPath: root, platform: "win32" })).toMatchObject([{ id: "codex", command }]);
+  });
+
+  it("uses the bundled Node to launch a Windows npm-installed ACP entry point", () => {
+    const script = executable(path.join(root, "node_modules", "fake-agent"), "index.mjs");
+    fs.writeFileSync(path.join(root, "codex-acp.cmd"), '"%_prog%" "%dp0%\\node_modules\\fake-agent\\index.mjs" %*');
+    expect(discoverLocalAgents({ searchPath: root, platform: "win32" })).toMatchObject([
+      { id: "codex", command: process.execPath, args: [script] },
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not list generic aliases, missing commands, directories, or non-executables", () => {
     executable(root, "agent");
     executable(root, "codex");
     executable(root, "claude");

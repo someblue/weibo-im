@@ -214,7 +214,7 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
 
       <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
         <ViewerAction
-          label="在预览中打开原图"
+          label="使用系统应用打开原图"
           onClick={openOriginal}
           disabled={openingOriginal}
         >

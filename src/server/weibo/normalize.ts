@@ -112,7 +112,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   const messageId = String(rawMessage.id || rawMessage.mid || "");
   const messageMid = String(rawMessage.mid || rawMessage.id || "");
   const bodyContent = rawMessage.content || rawMessage.text || "";
-  const groupReply = rawMessage.gid || rawMessage.group_chat_message_type !== undefined
+  const groupReply = !rawMessage.source_msg
     ? splitGroupReply(bodyContent) : undefined;
   const replyId = rawMessage.source_msg_id || rawMessage.annotations?.source_msg_id;
   const sourceId = (typeof replyId === "string" || Number.isSafeInteger(replyId)) && /^[1-9]\d*$/.test(String(replyId))

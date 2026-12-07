@@ -56,6 +56,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
+import { QuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
 
@@ -118,7 +119,8 @@ interface PendingScrollTarget extends ScrollTarget {
 interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
-  onOpenQuote: (id: string) => void;
+  locateQuote: LocateQuote;
+  onQuoteLocated: (id: string) => void;
   accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
@@ -149,7 +151,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  onReply, onLike, onOpenQuote,
+  onReply, onLike, locateQuote, onQuoteLocated,
   accountId,
   contact,
   conversationKey,
@@ -821,6 +823,13 @@ export const MessagePane = React.memo(function MessagePane({
     setActiveMatchIndex(0);
   }, []);
 
+  const [quoteRequest, setQuoteRequest] = useState<WeiboMessage | null>(null);
+  const closeQuote = useCallback(() => setQuoteRequest(null), []);
+  const chooseQuote = useCallback((id: string) => {
+    setQuoteRequest(null);
+    onQuoteLocated(id);
+  }, [onQuoteLocated]);
+
   const jumpToMessage = useCallback((index: number, messageId: string, reason: string) => {
     advanceScrollIntent(reason);
     focusMessageIndex(index, {
@@ -1097,6 +1106,8 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       </header>
 
+      {quoteRequest && <QuoteLookup key={getMessageId(quoteRequest)} reply={quoteRequest} locate={locateQuote}
+        onChoose={chooseQuote} onClose={closeQuote} />}
       {searchOpen && (
         <MessageSearch
           messages={messages}
@@ -1376,7 +1387,7 @@ export const MessagePane = React.memo(function MessagePane({
                   <MessageBubble
                     onReply={onReply}
                     onLike={onLike}
-                    onOpenQuote={onOpenQuote}
+                    onOpenQuote={setQuoteRequest}
                     knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                     message={messageItem}
                     presentation={presentation}

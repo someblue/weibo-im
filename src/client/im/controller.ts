@@ -6,6 +6,7 @@ import {
   reconcileContacts,
 } from "@/domain/im/conversation";
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
+import { matchesQuote } from "@/domain/im/message-quote";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
@@ -505,11 +506,49 @@ export class ImController {
     if (!view) return "unavailable";
     if (view.messages.some(message => getMessageId(message) === messageId)) return "found";
     if (view.loading || view.loadingHistory || view.searchExtending) return "loading";
-    await this.extendHistory(500, messageId);
+    await this.extendHistory(500, page => page.some(message => getMessageId(message) === messageId));
     if (!selectionIsCurrent()) return "superseded";
     return this.snapshot.conversations[key].messages.some(message => getMessageId(message) === messageId)
       ? "found"
       : "unavailable";
+  };
+
+  locateQuote = async (reply: WeiboMessage, signal: AbortSignal): Promise<WeiboMessage[]> => {
+    const { selectedKey: key } = this.snapshot;
+    if (!key || !reply.quote) return [];
+    const generation = this.generation;
+    const current = () => !signal.aborted && this.running && generation === this.generation;
+    const matches = (message: WeiboMessage) => matchesQuote(reply, message);
+    let view = this.snapshot.conversations[key];
+    if (!view?.messages.some(message => getMessageId(message) === getMessageId(reply))) return [];
+    let candidates = view.messages.filter(matches);
+    if (candidates.length) return candidates.reverse();
+    if (view.loading || view.loadingHistory || view.searchExtending) {
+      // An automatic page load can already own the cursor when the user clicks a quote.
+      await new Promise<void>(resolve => {
+        const finish = () => { unsubscribe(); signal.removeEventListener("abort", finish); resolve(); };
+        const unsubscribe = this.subscribe(() => {
+          const active = this.snapshot.conversations[key];
+          if (!current() || !active || !(active.loading || active.loadingHistory || active.searchExtending)) finish();
+        });
+        signal.addEventListener("abort", finish, { once: true });
+        if (!current()) finish();
+      });
+      if (!current()) return [];
+      view = this.snapshot.conversations[key];
+      candidates = view.messages.filter(matches);
+    }
+    if (!current() || candidates.length || !view.hasMoreHistory || !view.nextCursor) return candidates.reverse();
+    const sourceId = reply.quote.id;
+    await this.extendHistory(Infinity, (page, cursor) => {
+      candidates = page.filter(matches);
+      return !current() || candidates.length > 0 ||
+        Boolean(sourceId && cursor && /^\d+$/.test(sourceId) && /^\d+$/.test(cursor) && BigInt(cursor) <= BigInt(sourceId));
+    }, signal);
+    if (!current()) return [];
+    const error = this.snapshot.conversations[key].searchExtendError;
+    if (error) throw new Error(error);
+    return candidates.reverse();
   };
 
   setLike = async (messageId: string, selected: boolean) => {
@@ -613,18 +652,24 @@ export class ImController {
    * cancelled run can leave `searchExtending` true on the conversation it was serving; re-selecting
    * that conversation resets the whole view from EMPTY_VIEW.
    */
-  extendHistory = async (targetCount = 500, targetMessageId?: string) => {
+  extendHistory = async (targetCount = 500, stopAfterPage?: (messages: WeiboMessage[], cursor: string | null) => boolean, signal?: AbortSignal) => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
     if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
         !view.hasMoreHistory || !view.nextCursor) return;
     const { request, current } = this.begin("extend");
+    const cancel = () => {
+      if (!current()) return;
+      request.abort();
+      this.patchView(key, { searchExtending: false });
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     this.patchView(key, { searchExtending: true, searchExtendError: null });
     const pageBudget = Math.max(1, Math.ceil(targetCount / EXTEND_PAGE_SIZE)) * EXTEND_PAGE_BUDGET_FACTOR;
     let appended = 0;
     let pages = 0;
     try {
-      while (appended < targetCount && pages < pageBudget) {
+      while (!signal?.aborted && appended < targetCount && pages < pageBudget) {
         if (!current()) return;
         const active = this.snapshot.conversations[key];
         const cursor = active?.nextCursor;
@@ -639,7 +684,10 @@ export class ImController {
         this.publish({ messagesUpstream: result.upstream });
         this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
           nextCursor: result.nextCursor });
-        if (targetMessageId && result.messages.some(message => getMessageId(message) === targetMessageId)) break;
+        if (stopAfterPage?.(result.messages, result.nextCursor)) break;
+        if (signal && result.upstream.status !== "ok") throw new Error(result.upstream.error?.message || "无法加载更早的聊天记录。");
+        if (signal && result.nextCursor && /^\d+$/.test(cursor) && /^\d+$/.test(result.nextCursor) &&
+          BigInt(result.nextCursor) >= BigInt(cursor)) break;
       }
       if (!current()) return;
       this.patchView(key, { searchExtending: false });
@@ -647,6 +695,8 @@ export class ImController {
       if (!current()) return;
       const message = this.handleFailure(error);
       if (current()) this.patchView(key, { searchExtending: false, searchExtendError: message });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   };
 

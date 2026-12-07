@@ -28,6 +28,7 @@ export function useImController(options: ControllerOptions) {
     activeState: (snapshot.selectedKey && snapshot.conversations[snapshot.selectedKey]) || EMPTY_VIEW,
     selectConversation: controller.selectConversation,
     locateMessage: controller.locateMessage,
+    locateQuote: controller.locateQuote,
     sendMessage: controller.sendMessage,
     setLike: controller.setLike,
     loadHistory: controller.loadHistory,

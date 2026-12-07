@@ -110,7 +110,7 @@ export const MessageNotice = React.memo(function MessageNotice({
 interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
-  onOpenQuote: (id: string) => void;
+  onOpenQuote: (reply: WeiboMessage) => void;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
   presentation: MessagePresentation;
@@ -134,7 +134,6 @@ export const MessageBubble = React.memo(function MessageBubble({
   const [busy, setBusy] = useState(false);
   const [likeError, setLikeError] = useState("");
   const liked = Boolean(message.reactions?.some(reaction => reaction.name === "good" && reaction.selected));
-  const quoteId = message.quote?.id;
   async function toggleLike() {
     if (busy || !onLike) return;
     setBusy(true);
@@ -256,11 +255,10 @@ export const MessageBubble = React.memo(function MessageBubble({
           </div>
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {message.quote && <div className="mt-1 max-w-sm rounded-md border-l-2 border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
-          {quoteId ? <button type="button" title="定位原消息" className="line-clamp-2 cursor-pointer text-left hover:text-foreground"
-            onClick={() => onOpenQuote(quoteId)}>{message.quote.sender && message.quote.sender + "："}{message.quote.text}</button>
-            : <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>}
-        </div>}
+        {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}
+          className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
+          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>
+        </button>}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
           onLike={onLike && !recalled ? toggleLike : undefined} busy={busy} />}
         {likeError && <span role="alert" className="text-xs text-destructive">{likeError}</span>}

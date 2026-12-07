@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { formatGroupReply, splitGroupReply } from "@/domain/im/message-quote";
+import { formatGroupReply, matchesQuote, splitGroupReply } from "@/domain/im/message-quote";
 import { normalizeMessage } from "@/server/weibo/normalize";
 
 describe("quoted messages", () => {
+  it("matches an exact earlier source, respects authors and gives explicit IDs priority over text", () => {
+    const source = { id: "9007199254740992", content: "hello", sender_screen_name: "Alex" };
+    const reply = { id: "9007199254740993", quote: { text: "hello", sender: "Alex" } };
+    expect(matchesQuote(reply, source)).toBe(true);
+    expect(matchesQuote(reply, { ...source, sender_screen_name: "Bob" })).toBe(false);
+    expect(matchesQuote(reply, { ...source, id: "9007199254740994" })).toBe(false);
+    expect(matchesQuote(reply, { ...source, content: "hello world" })).toBe(false);
+    expect(matchesQuote({ ...reply, quote: { ...reply.quote, id: "2" } }, source)).toBe(false);
+    expect(matchesQuote({ ...reply, quote: { ...reply.quote, id: source.id } }, { ...source, content: "" })).toBe(true);
+  });
+
   it("separates the native DM source from the reply and keeps exact string IDs", () => {
     const original = { id: "9007199254740993", sender_screen_name: "Alex", text: "Original" };
     const reply = normalizeMessage({ id: "41", text: "Reply", source_msg_id: original.id, source_msg: original });

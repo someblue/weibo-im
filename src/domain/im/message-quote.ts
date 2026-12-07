@@ -24,3 +24,21 @@ export function splitGroupReply(content: string): { quote: MessageQuote; reply: 
     reply: content.slice(end + divider.length),
   };
 }
+
+/** WebIM sometimes delivers only an excerpt. Never match a later message or a different author. */
+export function matchesQuote(reply: WeiboMessage, candidate: WeiboMessage): boolean {
+  const quote = reply.quote;
+  if (!quote) return false;
+  const id = getMessageId(candidate);
+  if (quote.id) return id === quote.id;
+  const replyId = getMessageId(reply);
+  if (!/^\d+$/.test(id) || !/^\d+$/.test(replyId) || BigInt(id) >= BigInt(replyId)) return false;
+  if (candidate.kind && candidate.kind !== "chat" && !(candidate.kind === "recalled" && candidate.hasRecallArchive)) return false;
+  if (quote.sender && quote.sender !== getMessageSenderName(candidate)) return false;
+  const excerpt = quote.text.trim();
+  if (!excerpt) return false;
+  const text = (candidate.content || candidate.text || "").trim();
+  if (text === excerpt || (candidate.quote && formatGroupReply(candidate.quote, text) === excerpt)) return true;
+  if (candidate.media_type === 1 && ["图片", "[图片]", "「图片」"].includes(excerpt)) return true;
+  return Boolean(candidate.url_objects?.length && getConversationPreview(candidate) === excerpt);
+}

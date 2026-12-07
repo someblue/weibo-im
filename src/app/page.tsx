@@ -69,6 +69,7 @@ export default function Home() {
     upstream,
     selectConversation,
     locateMessage,
+    locateQuote,
     loadHistory,
     extendHistory,
     markCurrentConversationAsRead,
@@ -158,9 +159,10 @@ export default function Home() {
     });
   }, [addToast, locateMessage]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
-  const openQuote = useCallback((id: string) => {
-    if (agentConversationKey) handleOpenAgentMessage(agentConversationKey, id);
-  }, [agentConversationKey, handleOpenAgentMessage]);
+  const onQuoteLocated = useCallback((id: string) => {
+    ++messageJumpRequest.current;
+    if (agentConversationKey) setMessageJump({ key: agentConversationKey, messageId: id });
+  }, [agentConversationKey]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
@@ -197,7 +199,8 @@ export default function Home() {
           key={paneKey}
           onReply={replyToMessage}
           onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
-          onOpenQuote={openQuote}
+          locateQuote={locateQuote}
+          onQuoteLocated={onQuoteLocated}
           accountId={accountId}
           contact={selectedContact}
           conversationKey={selectedKey}

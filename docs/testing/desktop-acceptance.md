@@ -41,7 +41,7 @@
 
 桌面测试将 runtime 搬移到系统临时目录，避免从仓库的 node_modules 解析依赖。签名前复制 standalone 的相对软链接并逐条验证清单。
 
-adapter 树带 Codex 与 Claude Code 的 darwin-arm64 原生二进制（各约 200 MB），payload 随之增大约 540 MB；这是 ADR-0003 D10 已接受的代价，验收时以 `manifest.adapters` 与包内清单核对 adapter 身份，不以体积判断。
+桌面包的 `runtime/acp` 只包含两个 JavaScript 协议适配器及许可证。搬移后用随包 Node 检查两者的版本；本机有对应 CLI 时，再检查侧栏发现与握手。
 
 Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：证明该产物包含已读/切换/poll 代码，但不是在 Tauri 窗口点击，也不是上游真数据证据。运行命令支持 `DESKTOP_RUNTIME_DIR` 指向 `.app/Contents/Resources/runtime`，最终验收必须再从实际 bundle 运行一次。
 

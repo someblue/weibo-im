@@ -30,22 +30,11 @@ export async function listAgents(refresh: boolean): Promise<AgentDescriptor[]> {
   for (const id of acpGlobals().probes.keys()) {
     if (!configured.has(id)) acpGlobals().probes.delete(id);
   }
-  return Promise.all(specs.map((spec) => describeAgent(spec, refresh)));
+  const descriptors = await Promise.all(specs.map((spec) => describeAgent(spec, refresh)));
+  return descriptors.filter(agent => agent.source !== "detected" || agent.available);
 }
 
 async function describeAgent(spec: AdapterSpec, refresh: boolean): Promise<AgentDescriptor> {
-  if (spec.source === "detected") {
-    return {
-      id: spec.id,
-      name: spec.name,
-      source: spec.source,
-      adapterVersion: spec.version,
-      agentVersion: null,
-      available: true,
-      reason: null,
-      probedAt: nowSeconds(),
-    };
-  }
   const globals = acpGlobals();
   let adapter: ResolvedAdapter;
   try {
@@ -117,9 +106,10 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
   let reason: string | null = null;
   let reasonCode: string | undefined;
   try {
-    const initialized = await initializeAgent(managed);
+    const handshakeOnly = adapter.source === "detected" && requestedModel === undefined;
+    const initialized = await initializeAgent(managed, handshakeOnly ? 8000 : undefined);
     agentVersion = initialized.agentInfo?.version ?? null;
-    await createAgentSession(managed, workspace);
+    if (!handshakeOnly) await createAgentSession(managed, workspace);
     if (requestedModel !== undefined) {
       const option = findConfigOption(managed.configOptions, "model");
       if (!option || !selectOffersValue(option, requestedModel)) {
@@ -141,7 +131,7 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
     source: adapter.source,
     adapterVersion: adapter.version,
     agentVersion,
-    configOptions: reason === null ? managed.configOptions : undefined,
+    configOptions: reason === null && managed.acpSessionId ? managed.configOptions : undefined,
     available: reason === null,
     reason,
     reasonCode,

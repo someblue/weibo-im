@@ -63,7 +63,27 @@ describe("local ACP Agent discovery", () => {
     fs.writeFileSync(path.join(root, "goose"), "not executable", { mode: 0o600 });
     fs.symlinkSync(path.join(root, "missing"), path.join(root, "kiro-cli"));
 
-    expect(discoverLocalAgents({ searchPath: root, platform: "linux" })).toEqual([]);
+    expect(discoverLocalAgents({ searchPath: root, bridgeDirectory: root, platform: "linux" })).toEqual([]);
+  });
+
+  it("pairs each shipped bridge with its installed CLI and prefers an installed ACP command", () => {
+    const cli = executable(root, "claude");
+    fs.writeFileSync(path.join(root, "claude.mjs"), "");
+    fs.writeFileSync(path.join(root, "codex.mjs"), "");
+    const discover = () => discoverLocalAgents({ searchPath: root, bridgeDirectory: root, platform: "linux" });
+    expect(discover()).toMatchObject([{ id: "claude", command: process.execPath,
+      args: [path.join(root, "claude.mjs")], env: { CLAUDE_CODE_EXECUTABLE: cli } }]);
+    const native = executable(root, "claude-agent-acp");
+    expect(discover()).toMatchObject([{ id: "claude", command: native, args: [], env: {} }]);
+  });
+
+  it("locates Grok and Antigravity in their default macOS directories outside PATH", () => {
+    const grok = executable(path.join(root, ".grok/bin"), "grok");
+    const agy = executable(path.join(root, ".local/bin"), "agy");
+    expect(discoverLocalAgents({ searchPath: "", homeDirectory: root, platform: "darwin",
+      applicationDirectories: [], macSystemDirectories: [] })).toMatchObject([
+      { command: agy, args: ["acp"] }, { command: grok, args: ["agent", "stdio"] },
+    ]);
   });
 
   it("reconnects historical IDs only when a local ACP bridge exists", () => {

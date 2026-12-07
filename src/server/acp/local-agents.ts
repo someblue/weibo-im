@@ -24,6 +24,12 @@ const STDIO_AGENTS: readonly StdioAgent[] = [
   // Keep the stored session IDs when the user supplies the corresponding ACP executable.
   { slug: "claude", legacyId: "claude", name: "Claude Code", executable: "claude-agent-acp", args: [] },
   { slug: "codex", legacyId: "codex", name: "Codex", executable: "codex-acp", args: [] },
+  { slug: "antigravity", name: "Google Antigravity", executable: "agy", args: ["acp"], macHomeBin: ".local/bin" },
+  { slug: "grok-build", name: "Grok Build", executable: "grok", args: ["agent", "stdio"], macHomeBin: ".grok/bin" },
+  { slug: "amp", name: "Amp", executable: "amp-acp", args: [] },
+  { slug: "cline", name: "Cline", executable: "cline", args: ["--acp"] },
+  { slug: "kilo", name: "Kilo", executable: "kilo", args: ["acp"] },
+  { slug: "pi-acp", name: "pi ACP", executable: "pi-acp", args: [] },
   { slug: "cursor", name: "Cursor", executable: "cursor-agent", args: ["acp"], macHomeBin: ".local/bin" },
   { slug: "opencode", name: "OpenCode", executable: "opencode", args: ["acp"], macHomeBin: ".opencode/bin" },
   { slug: "gemini", name: "Gemini CLI", executable: "gemini", args: ["--acp"] },
@@ -58,6 +64,7 @@ interface DiscoveryEnvironment {
   platform?: NodeJS.Platform;
   applicationDirectories?: readonly string[];
   macSystemDirectories?: readonly string[];
+  bridgeDirectory?: string;
 }
 
 function isAccessibleFile(filename: string, mode: number): boolean {
@@ -112,6 +119,7 @@ export function discoverLocalAgents({
   platform = process.platform,
   applicationDirectories = ["/Applications", path.join(homeDirectory, "Applications")],
   macSystemDirectories = ["/opt/homebrew/bin", "/usr/local/bin"],
+  bridgeDirectory = process.env.WEIBO_IM_BRIDGE_DIR ?? path.join(process.cwd(), "dist", "acp"),
 }: DiscoveryEnvironment = {}): LocalAgentProfile[] {
   const pathDirectories = searchPath.split(path.delimiter).filter(path.isAbsolute);
   const macDirectories = macSystemDirectories.filter(path.isAbsolute);
@@ -120,6 +128,7 @@ export function discoverLocalAgents({
   for (const entry of STDIO_AGENTS) {
     const directories = new Set(pathDirectories);
     if (platform === "darwin") {
+      directories.add(path.join(homeDirectory, ".local/bin"));
       if (entry.macHomeBin && path.isAbsolute(homeDirectory)) {
         directories.add(path.join(homeDirectory, entry.macHomeBin));
       }
@@ -144,13 +153,28 @@ export function discoverLocalAgents({
     if (!command && platform === "darwin" && entry.macApp) {
       command = findMacAppLauncher(entry.macApp, applicationDirectories);
     }
+    const env: Record<string, string> = {};
+    if (!command && entry.legacyId) {
+      const id = entry.legacyId;
+      const bridge = path.join(bridgeDirectory, id + ".mjs");
+      const candidates = [...directories].map(directory => path.join(directory, platform === "win32" ? id + ".exe" : id));
+      if (platform === "darwin" && id === "codex") {
+        candidates.push(...applicationDirectories.map(directory => path.join(directory, "Codex.app/Contents/Resources/codex")));
+      }
+      const cli = candidates.find(filename => isAccessibleFile(filename, fs.constants.X_OK));
+      if (cli && isAccessibleFile(bridge, fs.constants.R_OK)) {
+        command = process.execPath;
+        nodeEntry = bridge;
+        env[id === "codex" ? "CODEX_PATH" : "CLAUDE_CODE_EXECUTABLE"] = cli;
+      }
+    }
     if (!command) continue;
     agents.push({
       id: entry.legacyId ?? `custom-detected-${entry.slug}`,
       name: entry.name,
       command,
       args: nodeEntry ? [nodeEntry, ...entry.args] : [...entry.args],
-      env: {},
+      env,
       version: "local",
     });
   }

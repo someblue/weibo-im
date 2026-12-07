@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { discoverLocalAgents } from "@/server/acp/local-agents";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { GET as getAgents } from "@/app/api/agent/agents/route";
@@ -55,6 +56,21 @@ describe("/api/agent route contracts", () => {
     ]);
     expect(body.agents[0]).toMatchObject({ name: "Claude Code", adapterVersion: "0.0.0-fake", agentVersion: "0.1.0", reason: null });
     expect(typeof body.agents[0].probedAt).toBe("number");
+  });
+
+  it("only lists detected commands that speak ACP, even if starting a session requires login", async () => {
+    harness = setupAcpHarness();
+    const base = { command: process.execPath, env: {}, version: "local" };
+    vi.mocked(discoverLocalAgents).mockReturnValue([
+      { ...base, id: "custom-native", name: "Native", args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")],
+        env: { FAKE_ACP_AUTH_REQUIRED: "1" } },
+      { ...base, id: "custom-unsupported", name: "Old CLI", args: ["--version"] },
+    ]);
+    const response = await getAgents(new NextRequest(`${BASE}/api/agent/agents`));
+    const { agents } = await response.json() as AgentsResponse;
+    expect(agents.filter(agent => agent.source === "detected")).toEqual([
+      expect.objectContaining({ id: "custom-native", agentVersion: "0.1.0", available: true }),
+    ]);
   });
 
   it("reads reasoning choices after configuring the requested model on a disposable ACP session", async () => {

@@ -125,7 +125,6 @@ export function AgentOptions({
             {agents.map((agent) => (
               <SelectItem key={agent.id} value={agent.id} disabled={!agent.available} data-testid={`agent-choice-${agent.id}`}>
                 <span>{agent.name}</span>
-                {agent.available && agent.source === "detected" && <small className="ml-1 text-muted-foreground">首次发送时连接</small>}
                 {!agent.available && <small className="ml-1 text-muted-foreground">{agent.reasonCode === "AUTH_REQUIRED" ? "需要登录" : agent.reason ?? "不可用"}</small>}
               </SelectItem>
             ))}

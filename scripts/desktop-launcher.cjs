@@ -13,6 +13,7 @@ process.env.PORT = process.env.PORT || "43183";
 // The Rust runtime injects the application data directory; a bare launcher run treats its cwd as that directory.
 process.env.WEIBO_IM_DATA_DIR = process.env.WEIBO_IM_DATA_DIR || process.cwd();
 process.env.WEIBO_IM_CLI_DIR = path.join(__dirname, "cli");
+process.env.WEIBO_IM_BRIDGE_DIR = path.join(__dirname, "acp");
 process.env.WEIBO_BUILD_ID = manifest.buildId;
 process.env.WEIBO_BUILD_REVISION = manifest.revision;
 process.env.WEIBO_BUILD_TIME = manifest.builtAt ?? "";

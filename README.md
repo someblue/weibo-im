@@ -28,7 +28,7 @@
 
 打开右侧的「问 Agent」，可以围绕当前私信直接提问。输入区的「用自己的 Agent」会按本次任务生成可复制的中文指令。输入框默认带上当前聊天，输入 `$` 可以搜索并添加其他群聊，也可以移除已添加的聊天。应用内回答带消息引用时，点击引用可回到聊天中的原消息。
 
-- **应用内对话**通过 ACP（Agent Client Protocol）连接你本机的 Agent。先按提供方的说明安装并登录。Weibo IM 会识别已安装的 OpenCode、Cursor 等 ACP 命令，也能识别 `claude-agent-acp` 和 `codex-acp`。未自动识别时，在「Agent 设置 → 添加自定义 ACP Agent」填写支持 ACP stdio 的可执行文件和参数。模型、推理强度及权限选项由所连接的 Agent 提供。
+- **应用内对话**通过 ACP（Agent Client Protocol）连接本机 Agent。侧栏显示通过握手的本机入口，包括 Antigravity、Grok Build、OpenCode 等。Claude Code 和 Codex 使用本机安装的 CLI，应用附带协议适配器。如果使用其他启动命令，可在「Agent 设置 → 添加自定义 ACP Agent」填写 stdio 命令和参数。登录、模型与权限选项由各 Agent 提供。
 - **用自己的 Agent**提供一段中文指令，包含所选聊天的标识及随包只读 CLI 的用法。将它粘贴到能在同一台电脑 运行命令的 Agent，并保持 Weibo IM 打开。
 
 日常收发、通知和搜索可以独立使用。

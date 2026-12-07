@@ -63,6 +63,7 @@ chmodSync(path.join(runtime, nodeName), 0o755);
 cpSync(path.join(path.dirname(bundledNode), windows ? "LICENSE" : "../LICENSE"), path.join(runtime, "NODE-LICENSE"));
 cpSync("scripts/desktop-launcher.cjs", path.join(runtime, "launcher.cjs"));
 copyCli();
+execFileSync(process.execPath, ["scripts/build-acp-bridges.mjs", path.join(runtime, "acp")], { stdio: "inherit" });
 const manifest = {
   revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   dirty: execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim().length > 0,

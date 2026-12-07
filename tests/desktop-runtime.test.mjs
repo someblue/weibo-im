@@ -186,6 +186,14 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
 test("the distributed runtime contains no Agent provider packages or executables", () => {
   assert.equal(existsSync(path.join(directory, "adapters")), false);
   assert.equal(manifest.adapters, undefined);
+  assert.deepEqual(readdirSync(path.join(directory, "acp")).sort(), [
+    "claude-LICENSE", "claude-sdk-LICENSE.md", "claude.mjs", "codex-LICENSE", "codex.mjs",
+  ]);
+  for (const id of ["claude", "codex"]) {
+    const bridge = runBundledNode([path.join(directory, "acp", id + ".mjs"), "--version"]);
+    assert.equal(bridge.status, 0, bridge.stderr);
+    assert.match(bridge.stdout, /\d+\.\d+\.\d+/);
+  }
   const provider = /(?:^|[/+])(?:@anthropic-ai|@openai[/+]codex[^/]*|claude-agent-acp|codex-acp|claude|codex)(?:$|[/@])/;
   for (const filename of Object.keys(manifest.files)) assert.doesNotMatch(filename, provider);
   const payloadRoot = realpathSync(directory);

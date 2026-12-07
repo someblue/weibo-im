@@ -490,7 +490,7 @@ export function toAcpError(managed: ManagedProcess, error: unknown, label: strin
   return new AdapterError(`${label} failed: ${message}`);
 }
 
-export async function initializeAgent(managed: ManagedProcess): Promise<acp.InitializeResponse> {
+export async function initializeAgent(managed: ManagedProcess, timeoutMs = INITIALIZE_TIMEOUT_MS): Promise<acp.InitializeResponse> {
   const response = await withTimeout(
     managed,
     managed.connection.agent.request(AGENT_METHODS.initialize, {
@@ -503,7 +503,7 @@ export async function initializeAgent(managed: ManagedProcess): Promise<acp.Init
       },
       clientInfo: clientInfo(),
     }),
-    INITIALIZE_TIMEOUT_MS,
+    timeoutMs,
     "initialize"
   );
   if (response.protocolVersion !== PROTOCOL_VERSION) {

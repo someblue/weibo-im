@@ -1,17 +1,25 @@
-import { describe, expect, it } from "vitest";
-import { formatGroupReply, matchesQuote, splitGroupReply } from "@/domain/im/message-quote";
+import { describe, expect, it, vi } from "vitest";
+import { splitGroupReply } from "@/domain/im/message-quote";
 import { normalizeMessage } from "@/server/weibo/normalize";
+import { sendMessage } from "@/server/weibo/service";
 
 describe("quoted messages", () => {
-  it("matches an exact earlier source, respects authors and gives explicit IDs priority over text", () => {
-    const source = { id: "9007199254740992", content: "hello", sender_screen_name: "Alex" };
-    const reply = { id: "9007199254740993", quote: { text: "hello", sender: "Alex" } };
-    expect(matchesQuote(reply, source)).toBe(true);
-    expect(matchesQuote(reply, { ...source, sender_screen_name: "Bob" })).toBe(false);
-    expect(matchesQuote(reply, { ...source, id: "9007199254740994" })).toBe(false);
-    expect(matchesQuote(reply, { ...source, content: "hello world" })).toBe(false);
-    expect(matchesQuote({ ...reply, quote: { ...reply.quote, id: "2" } }, source)).toBe(false);
-    expect(matchesQuote({ ...reply, quote: { ...reply.quote, id: source.id } }, { ...source, content: "" })).toBe(true);
+  it("sends group replies as native references with the unmodified reply body", async () => {
+    const post = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ mid: 13, gid: 1 }));
+    try {
+      await sendMessage("test-session", "group:1", "reply", undefined, "12");
+      const form = post.mock.calls[0][1]?.body as URLSearchParams;
+      expect(form.get("source_mid")).toBe("12");
+      expect(form.get("content")).toBe("reply");
+      expect(JSON.parse(form.get("annotations")!)).toMatchObject({ source_msg_id: "12" });
+    } finally { post.mockRestore(); }
+  });
+
+  it("reads the native group reference even with a conflicting web annotation", () => {
+    const raw = { text: "「same」\n- - - - - - - - - - - - - - -\nreply",
+      group_chat_xinfo: { source_mid: "9007199254740993" }, annotations: { source_msg_id: "6" } };
+    expect(normalizeMessage(raw)).toMatchObject({ text: "reply", quote: { id: "9007199254740993", text: "same" } });
+    expect(normalizeMessage({ ...raw, group_chat_xinfo: { source_mid: 0 } }).quote?.id).toBe("6");
   });
 
   it("separates the native DM source from the reply and keeps exact string IDs", () => {
@@ -24,8 +32,8 @@ describe("quoted messages", () => {
   it("reads both mobile and web group excerpts, including replies to a reply", () => {
     const mobile = "「original」\n- - - - - - - - - - - - - - -\n@Alex reply";
     expect(normalizeMessage({ gid: "1", content: mobile }).quote).toEqual({ sender: "", text: "original" });
-    const quote = { id: "7", text: mobile, sender: "Alex" };
-    const wire = formatGroupReply(quote, "next");
+    const quote = { id: "7", text: "@Alex reply", sender: "Alex" };
+    const wire = "「@Alex:" + mobile + "」\n- - - - - - - - - - - - - - -\nnext";
     expect(normalizeMessage({ gid: "1", content: wire, annotations: { source_msg_id: "7" } })).toMatchObject({ quote, content: "next" });
     expect(splitGroupReply("ordinary 「quoted」 text")).toBeUndefined();
   });

@@ -7,6 +7,7 @@ import {
   filterAndNormalizeContacts,
   groupContactMessage,
   normalizeMessage,
+  referenceId,
 } from "@/server/weibo/normalize";
 import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
@@ -198,6 +199,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
     ord: messageOrdFromId(messageId),
     time: normalized.time ?? 0,
     rawJson: JSON.stringify(raw),
+    quoteSourceId: referenceId(raw.group_chat_xinfo?.source_mid),
     isRecalled: classifyMessage(raw) === "recalled",
     bodyText: bodyText.length > 0 ? bodyText : null,
     imageUrl: normalized.imageUrl ?? null,
@@ -212,6 +214,10 @@ function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
   const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
   if (isBroadcastNotice(raw)) return null;
   let message = normalizeMessage(raw, ownUserId);
+  const sourceId = referenceId(row.quoteSourceId);
+  if (sourceId && message.kind === "chat") {
+    message.quote = { sender: "", text: "原消息", ...message.quote, id: sourceId };
+  }
   // "This identity was once seen recalled" is a fact the store holds and the raw record may no
   // longer carry. It is extra recall evidence, but it never outranks a higher-priority kind:
   // promoting a system notice to a recall is exactly the defect ADR-0004 §I removes.

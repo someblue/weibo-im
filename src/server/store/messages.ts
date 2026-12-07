@@ -8,6 +8,7 @@ export interface StoredMessageRow {
   time: number;
   rawJson: string;
   originalJson: string | null;
+  quoteSourceId: string | null;
   preservedText: string | null;
   preservedImage: string | null;
   isRecalled: boolean;
@@ -31,10 +32,11 @@ export interface MessageUpsert {
   bodyText: string | null;
   /** First non-recalled image url; persisted once and never overwritten. */
   imageUrl: string | null;
+  quoteSourceId?: string;
 }
 
 const SELECT_COLUMNS =
-  "message_id, message_ord, time, raw_json, original_json, preserved_text, preserved_image, is_recalled";
+  "message_id, message_ord, time, raw_json, original_json, quote_source_id, preserved_text, preserved_image, is_recalled";
 
 interface RawMessageRecord {
   message_id: string;
@@ -42,6 +44,7 @@ interface RawMessageRecord {
   time: bigint | number;
   raw_json: string;
   original_json: string | null;
+  quote_source_id: string | null;
   preserved_text: string | null;
   preserved_image: string | null;
   is_recalled: bigint | number;
@@ -58,6 +61,7 @@ function toStoredRow(record: RawMessageRecord): StoredMessageRow {
     time: asNumber(record.time),
     rawJson: record.raw_json,
     originalJson: record.original_json,
+    quoteSourceId: record.quote_source_id,
     preservedText: record.preserved_text,
     preservedImage: record.preserved_image,
     isRecalled: asNumber(record.is_recalled) === 1,
@@ -67,10 +71,11 @@ function toStoredRow(record: RawMessageRecord): StoredMessageRow {
 const UPSERT_SQL = `
 insert into messages (
   account_id, conversation_key, message_id, message_ord, time, raw_json,
-  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at
-) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, quote_source_id
+) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 on conflict (account_id, conversation_key, message_id) do update set
   message_ord = excluded.message_ord,
+  quote_source_id = coalesce(messages.quote_source_id, excluded.quote_source_id),
   time = excluded.time,
   raw_json = case when messages.is_recalled = 1 and excluded.is_recalled = 0
     then messages.raw_json else excluded.raw_json end,
@@ -111,7 +116,8 @@ export function upsertMessages(
         record.isRecalled ? null : record.imageUrl,
         recalledFlag,
         nowSeconds,
-        nowSeconds
+        nowSeconds,
+        record.quoteSourceId ?? null
       );
     }
   });
@@ -122,7 +128,12 @@ export function upsertMessageSnapshot(accountId: string, key: string, record: Me
   const prior = getDatabase().prepare(
     "select is_recalled, original_json is not null as archived from messages where account_id = ? and conversation_key = ? and message_id = ?"
   ).get(accountId, key, record.messageId);
-  if (prior && (record.isRecalled ? prior.is_recalled : !prior.is_recalled || prior.archived)) return false;
+  if (prior && (record.isRecalled ? prior.is_recalled : !prior.is_recalled || prior.archived)) {
+    if (record.quoteSourceId) getDatabase().prepare(
+      "update messages set quote_source_id=? where account_id=? and conversation_key=? and message_id=? and quote_source_id is null"
+    ).run(record.quoteSourceId, accountId, key, record.messageId);
+    return false;
+  }
   upsertMessages(accountId, key, [record], now);
   return !prior;
 }

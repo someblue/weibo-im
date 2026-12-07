@@ -17,10 +17,10 @@ const COOKIE_NAMESPACES = "account_id >= 'cookie:' and account_id < 'cookie;'";
 const ADOPT_MESSAGES_SQL = `
 insert into messages (
   account_id, conversation_key, message_id, message_ord, time, raw_json,
-  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, original_json
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, original_json, quote_source_id
 )
 select ?, conversation_key, message_id, message_ord, time, raw_json,
-  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, original_json
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, original_json, quote_source_id
 from messages where ${COOKIE_NAMESPACES}
 order by last_seen_at asc
 on conflict (account_id, conversation_key, message_id) do update set
@@ -29,6 +29,7 @@ on conflict (account_id, conversation_key, message_id) do update set
   raw_json = case when excluded.last_seen_at >= messages.last_seen_at
     then excluded.raw_json else messages.raw_json end,
   preserved_text = coalesce(messages.preserved_text, excluded.preserved_text),
+  quote_source_id = coalesce(messages.quote_source_id, excluded.quote_source_id),
   preserved_image = coalesce(messages.preserved_image, excluded.preserved_image),
   original_json = coalesce(messages.original_json, excluded.original_json, case
     when excluded.is_recalled = 1 and messages.is_recalled = 0 then messages.raw_json

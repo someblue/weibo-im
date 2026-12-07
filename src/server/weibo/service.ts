@@ -1,6 +1,4 @@
 import type { ConversationKey } from "@/types/api";
-import type { MessageQuote } from "@/types/im";
-import { formatGroupReply } from "@/domain/im/message-quote";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
@@ -107,7 +105,7 @@ export async function sendMessage(
   conversationKey: ConversationKey,
   text: string,
   attachment?: { fid: string; mediaType: 1 | 5 },
-  quote?: MessageQuote
+  replyTo?: string
 ): Promise<void> {
   const [kind, id] = conversationKey.split(":");
   const group = kind === "group";
@@ -115,15 +113,17 @@ export async function sendMessage(
     ? "https://api.weibo.com/webim/groupchat/send_message.json"
     : "https://api.weibo.com/webim/2/direct_messages/new.json";
   const form = new URLSearchParams({ source: "209678993", is_encoded: "0" });
-  const reference = quote?.id ? { source_msg_id: quote.id } : undefined;
-  if (quote?.id) form.set("source_msg_id", quote.id);
+  // Native group replies use source_mid. Keep the reference in annotations too because
+  // WebIM group history returns annotations even when it omits the native relationship.
+  const reference = replyTo ? { source_msg_id: replyTo } : undefined;
+  if (replyTo) form.set(group ? "source_mid" : "source_msg_id", replyTo);
   if (attachment) {
     form.set("fids", attachment.fid);
     form.set("media_type", String(attachment.mediaType));
   }
   if (group) {
     form.set("id", id);
-    form.set("content", quote ? formatGroupReply(quote, text) : text);
+    form.set("content", text);
     if (attachment) form.set("return_detail", "1");
     else form.set("media_type", "0");
     form.set("annotations", JSON.stringify({ webchat: 1, clientid: "", ...reference }));

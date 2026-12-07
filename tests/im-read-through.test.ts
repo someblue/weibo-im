@@ -777,6 +777,21 @@ describe("contacts read-through", () => {
     unread_count: unread,
   });
 
+  it.each([true, false])("keeps a native quote ID across history refreshes (history first: %s)", async historyFirst => {
+    useFrozenClock();
+    try {
+      const reply = { ...makeHistory(1, 4)[0], content: "「same」\n- - - - - - - - - - - - - - -\nreply" };
+      const group = contactRecord("101", 2, 0);
+      const target = { id: "101", isGroup: true };
+      installUpstream([reply], { contacts: [{ ...group, message: { ...reply, group_chat_xinfo: { source_mid: 1002 } } }] });
+      if (historyFirst) await readLatestMessages(SESSION, target);
+      await readContacts(SESSION);
+      advanceClock(5000);
+      const result = await readLatestMessages(SESSION, target);
+      expect(result.newMessages[0]).toMatchObject({ id: reply.id, content: "reply", quote: { id: "1002", text: "same" } });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("archives the group snapshot before the first history read, including a same-ID recall", async () => {
     useFrozenClock();
     const group = contactRecord("101", 2, 4);

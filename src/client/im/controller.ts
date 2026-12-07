@@ -6,7 +6,6 @@ import {
   reconcileContacts,
 } from "@/domain/im/conversation";
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
-import { matchesQuote } from "@/domain/im/message-quote";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
@@ -513,16 +512,16 @@ export class ImController {
       : "unavailable";
   };
 
-  locateQuote = async (reply: WeiboMessage, signal: AbortSignal): Promise<WeiboMessage[]> => {
+  locateQuote = async (reply: WeiboMessage, signal: AbortSignal): Promise<string | null> => {
     const { selectedKey: key } = this.snapshot;
-    if (!key || !reply.quote) return [];
+    const sourceId = reply.quote?.id;
+    if (!key || !sourceId) return null;
     const generation = this.generation;
     const current = () => !signal.aborted && this.running && generation === this.generation;
-    const matches = (message: WeiboMessage) => matchesQuote(reply, message);
+    const matches = (message: WeiboMessage) => getMessageId(message) === sourceId;
     let view = this.snapshot.conversations[key];
-    if (!view?.messages.some(message => getMessageId(message) === getMessageId(reply))) return [];
-    let candidates = view.messages.filter(matches);
-    if (candidates.length) return candidates.reverse();
+    if (!view?.messages.some(message => getMessageId(message) === getMessageId(reply))) return null;
+    if (view.messages.some(matches)) return sourceId;
     if (view.loading || view.loadingHistory || view.searchExtending) {
       // An automatic page load can already own the cursor when the user clicks a quote.
       await new Promise<void>(resolve => {
@@ -534,21 +533,17 @@ export class ImController {
         signal.addEventListener("abort", finish, { once: true });
         if (!current()) finish();
       });
-      if (!current()) return [];
+      if (!current()) return null;
       view = this.snapshot.conversations[key];
-      candidates = view.messages.filter(matches);
+      if (view.messages.some(matches)) return sourceId;
     }
-    if (!current() || candidates.length || !view.hasMoreHistory || !view.nextCursor) return candidates.reverse();
-    const sourceId = reply.quote.id;
-    await this.extendHistory(Infinity, (page, cursor) => {
-      candidates = page.filter(matches);
-      return !current() || candidates.length > 0 ||
-        Boolean(sourceId && cursor && /^\d+$/.test(sourceId) && /^\d+$/.test(cursor) && BigInt(cursor) <= BigInt(sourceId));
-    }, signal);
-    if (!current()) return [];
+    if (!current() || !view.hasMoreHistory || !view.nextCursor) return null;
+    await this.extendHistory(Infinity, (page, cursor) => !current() || page.some(matches) ||
+      Boolean(cursor && /^\d+$/.test(cursor) && BigInt(cursor) <= BigInt(sourceId)), signal);
+    if (!current()) return null;
     const error = this.snapshot.conversations[key].searchExtendError;
     if (error) throw new Error(error);
-    return candidates.reverse();
+    return this.snapshot.conversations[key].messages.some(matches) ? sourceId : null;
   };
 
   setLike = async (messageId: string, selected: boolean) => {

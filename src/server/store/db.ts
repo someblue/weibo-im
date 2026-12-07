@@ -110,6 +110,15 @@ const MIGRATIONS: Migration[] = [
   );
   `,
   `alter table messages add column original_json text;`,
+  `
+  alter table messages add column quote_source_id text;
+  update messages set quote_source_id = cast(json_extract(raw_json, '$.group_chat_xinfo.source_mid') as text)
+    where json_valid(raw_json) and cast(json_extract(raw_json, '$.group_chat_xinfo.source_mid') as integer) > 0;
+  update messages as m set quote_source_id = cast(json_extract(c.raw_json, '$.message.group_chat_xinfo.source_mid') as text)
+    from contacts as c where m.account_id=c.account_id and m.conversation_key=c.conversation_key
+      and m.message_id=c.last_message_id and m.quote_source_id is null and json_valid(c.raw_json)
+      and cast(json_extract(c.raw_json, '$.message.group_chat_xinfo.source_mid') as integer) > 0;
+  `,
 ];
 
 export function resolveDatabasePath(): string {

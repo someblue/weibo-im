@@ -79,7 +79,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(7);
+    expect(latestSchemaVersion()).toBe(8);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -206,7 +206,8 @@ describe("file backed database", () => {
     legacy.exec(`
       create table schema_version (version integer not null);
       insert into schema_version (version) values (4);
-      create table messages (message_id text primary key);
+      create table messages (message_id text primary key, account_id text, conversation_key text, raw_json text);
+      create table contacts (account_id text, conversation_key text, raw_json text, last_message_id text);
       create table sync_state (scope text primary key, fetched_at integer not null);
       insert into sync_state (scope, fetched_at) values ('account:legacy', 1700000000);
     `);
@@ -240,7 +241,8 @@ describe("file backed database", () => {
     legacy.exec(`
       create table schema_version (version integer not null);
       insert into schema_version (version) values (4);
-      create table messages (message_id text primary key);
+      create table messages (message_id text primary key, account_id text, conversation_key text, raw_json text);
+      create table contacts (account_id text, conversation_key text, raw_json text, last_message_id text);
     `);
     globals.db = legacy;
     globals.dbPath = databasePath;
@@ -383,6 +385,7 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
+    getDatabase().exec("alter table messages drop column quote_source_id");
     getDatabase().exec("alter table messages drop column original_json");
     getDatabase()
       .prepare("update schema_version set version = ?")

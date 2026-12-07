@@ -9,7 +9,6 @@ import { uploadAttachment } from "@/server/weibo/upload";
 import { parseConversationKeyParam, parseStringId } from "@/server/weibo/validation";
 import { activeMessageRaw } from "@/server/store/messages";
 import { normalizeMessage } from "@/server/weibo/normalize";
-import { quoteMessage } from "@/domain/im/message-quote";
 
 type MessageBody = {
   accountId: unknown;
@@ -70,7 +69,7 @@ export async function POST(request: NextRequest) {
       if (!raw) throw new InvalidParamsError("原消息已撤回或不在当前会话");
       const source = normalizeMessage(JSON.parse(raw), session.ownUserId);
       if (source.kind !== "chat") throw new InvalidParamsError("这条消息不支持引用");
-      await sendMessage(session.cookie, target, text, undefined, quoteMessage(source));
+      await sendMessage(session.cookie, target, text, undefined, replyTo);
     } else {
       await sendMessage(session.cookie, target, text);
     }

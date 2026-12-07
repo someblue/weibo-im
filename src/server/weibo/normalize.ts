@@ -51,7 +51,7 @@ export interface RawWeiboMsg {
   recall_status?: number;
   attitude_info?: { attitudes?: unknown };
   annotations?: WeiboMessage["annotations"];
-  group_chat_xinfo?: { at?: number };
+  group_chat_xinfo?: { at?: number; source_mid?: number | string };
   url_objects?: WeiboUrlObject[];
   [key: string]: unknown;
 }
@@ -108,21 +108,26 @@ export function normalizeUser(rawUser?: RawWeiboUser): WeiboUser | undefined {
   };
 }
 
+export function referenceId(value: unknown): string | undefined {
+  if (typeof value !== "string" && !Number.isSafeInteger(value)) return undefined;
+  return /^[1-9]\d*$/.test(String(value)) ? String(value) : undefined;
+}
+
 export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): WeiboMessage {
   const messageId = String(rawMessage.id || rawMessage.mid || "");
   const messageMid = String(rawMessage.mid || rawMessage.id || "");
   const bodyContent = rawMessage.content || rawMessage.text || "";
   const groupReply = !rawMessage.source_msg
     ? splitGroupReply(bodyContent) : undefined;
-  const replyId = rawMessage.source_msg_id || rawMessage.annotations?.source_msg_id;
-  const sourceId = (typeof replyId === "string" || Number.isSafeInteger(replyId)) && /^[1-9]\d*$/.test(String(replyId))
-    ? String(replyId) : undefined;
-  let quote = groupReply?.quote;
   const source = rawMessage.source_msg;
+  const sourceId = [rawMessage.group_chat_xinfo?.source_mid, rawMessage.source_msg_id, source?.id,
+    source?.mid, rawMessage.annotations?.source_msg_id].map(referenceId).find(Boolean);
+  let quote = groupReply?.quote;
   if (source && typeof source === "object") {
     // A reply to a reply displays one level, even when history embeds multiple records.
     const original = normalizeMessage({ ...source, source_msg: undefined, source_msg_id: undefined }, ownUserId);
-    quote = quoteMessage(original);
+    const preview = quoteMessage(original);
+    quote = { sender: preview.sender, text: preview.text };
   }
   if (sourceId) quote = { sender: "", text: "原消息", ...quote, id: sourceId };
 

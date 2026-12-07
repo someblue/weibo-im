@@ -73,7 +73,7 @@ function insertDraftText(source: string) {
 }
 
 export interface ComposerEditorHandle {
-  focus(): void;
+  focus(atEnd?: boolean): void;
   insertEmotion(token: string): void;
 }
 
@@ -126,7 +126,16 @@ export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onCh
   }, []);
 
   useImperativeHandle(ref, () => ({
-    focus() { host.current?.focus({ preventScroll: true }); },
+    focus(atEnd) {
+      const editor = host.current;
+      if (!editor) return;
+      editor.focus({ preventScroll: true });
+      if (atEnd) {
+        const selection = window.getSelection();
+        selection?.selectAllChildren(editor);
+        selection?.collapseToEnd();
+      }
+    },
     insertEmotion(token) {
       const editor = host.current;
       const selection = window.getSelection();

@@ -2,14 +2,14 @@
 
 import React, { useState, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
-import { IMFilterType, IMSettings } from "@/types/im";
+import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
-import { MessageComposer } from "@/components/im/MessageComposer";
+import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import type { ConversationKey } from "@/types/api";
@@ -34,6 +34,8 @@ export default function Home() {
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
   const messageJumpRequest = useRef(0);
+  const composer = useRef<ComposerActions>(null);
+  const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
   const addToast = useCallback((toastData: Omit<ToastItem, "id">) => {
     const generatedId =
       "toast-" + String(Date.now()) + "-" + Math.random().toString(36).slice(2, 6);
@@ -73,6 +75,7 @@ export default function Home() {
     retryActiveConversationMessages,
     retryContacts,
     sendMessage,
+    setLike,
     sessionChanged,
     toggleMute,
     saveDesktopReminder,
@@ -155,6 +158,9 @@ export default function Home() {
     });
   }, [addToast, locateMessage]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
+  const openQuote = useCallback((id: string) => {
+    if (agentConversationKey) handleOpenAgentMessage(agentConversationKey, id);
+  }, [agentConversationKey, handleOpenAgentMessage]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
@@ -189,6 +195,9 @@ export default function Home() {
       >
         <MessagePane
           key={paneKey}
+          onReply={replyToMessage}
+          onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
+          onOpenQuote={openQuote}
           accountId={accountId}
           contact={selectedContact}
           conversationKey={selectedKey}
@@ -217,7 +226,7 @@ export default function Home() {
           currentUser={currentUser}
         />
         {accountId && selectedKey && selectedContact && (
-          <MessageComposer key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
         )}
       </WorkspacePanels>
 

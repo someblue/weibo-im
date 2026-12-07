@@ -1,4 +1,6 @@
 import type { ConversationKey } from "@/types/api";
+import type { MessageQuote } from "@/types/im";
+import { formatGroupReply } from "@/domain/im/message-quote";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
@@ -104,7 +106,8 @@ export async function sendMessage(
   cookie: string,
   conversationKey: ConversationKey,
   text: string,
-  attachment?: { fid: string; mediaType: 1 | 5 }
+  attachment?: { fid: string; mediaType: 1 | 5 },
+  quote?: MessageQuote
 ): Promise<void> {
   const [kind, id] = conversationKey.split(":");
   const group = kind === "group";
@@ -112,21 +115,23 @@ export async function sendMessage(
     ? "https://api.weibo.com/webim/groupchat/send_message.json"
     : "https://api.weibo.com/webim/2/direct_messages/new.json";
   const form = new URLSearchParams({ source: "209678993", is_encoded: "0" });
+  const reference = quote?.id ? { source_msg_id: quote.id } : undefined;
+  if (quote?.id) form.set("source_msg_id", quote.id);
   if (attachment) {
     form.set("fids", attachment.fid);
     form.set("media_type", String(attachment.mediaType));
   }
   if (group) {
     form.set("id", id);
-    form.set("content", text);
+    form.set("content", quote ? formatGroupReply(quote, text) : text);
     if (attachment) form.set("return_detail", "1");
     else form.set("media_type", "0");
-    form.set("annotations", JSON.stringify({ webchat: 1, clientid: "" }));
+    form.set("annotations", JSON.stringify({ webchat: 1, clientid: "", ...reference }));
   } else {
     form.set("uid", id);
     form.set("text", text);
     form.set("decodetime", "1");
-    form.set("extensions", JSON.stringify({ clientid: "" }));
+    form.set("extensions", JSON.stringify({ clientid: "", ...reference }));
   }
 
   const payload = await fetchUpstreamJson(url, cookie, 8000, form);
@@ -155,6 +160,13 @@ export async function fetchRawContacts(cookie: string): Promise<RawWeiboContact[
     throw new UpstreamProtocolError("Missing contacts array in upstream response");
   }
   return payloadRecord.contacts as RawWeiboContact[];
+}
+
+export async function setGroupLike(cookie: string, gid: string, mid: string, selected: boolean) {
+  const form = new URLSearchParams({ source: "209678993", gid, mid, attitude: "good", type: selected ? "1" : "2" });
+  const receipt = await fetchUpstreamJson("https://api.weibo.com/webim/groupchat/attitude.json", cookie, 8000, form);
+  checkBusinessError(receipt);
+  if ((receipt as Record<string, unknown>).result !== true) throw new UpstreamProtocolError("微博未确认点赞状态");
 }
 
 export async function fetchRawMessages(

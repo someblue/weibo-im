@@ -29,6 +29,7 @@ export function useImController(options: ControllerOptions) {
     selectConversation: controller.selectConversation,
     locateMessage: controller.locateMessage,
     sendMessage: controller.sendMessage,
+    setLike: controller.setLike,
     loadHistory: controller.loadHistory,
     extendHistory: controller.extendHistory,
     markCurrentConversationAsRead: controller.markCurrentConversationAsRead,

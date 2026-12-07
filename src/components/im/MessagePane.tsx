@@ -116,6 +116,9 @@ interface PendingScrollTarget extends ScrollTarget {
 }
 
 interface MessagePaneProps {
+  onReply: (message: WeiboMessage) => void;
+  onLike?: (id: string, selected: boolean) => Promise<void>;
+  onOpenQuote: (id: string) => void;
   accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
@@ -146,6 +149,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
+  onReply, onLike, onOpenQuote,
   accountId,
   contact,
   conversationKey,
@@ -1370,6 +1374,9 @@ export const MessagePane = React.memo(function MessagePane({
                   />
                 ) : (
                   <MessageBubble
+                    onReply={onReply}
+                    onLike={onLike}
+                    onOpenQuote={onOpenQuote}
                     knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                     message={messageItem}
                     presentation={presentation}

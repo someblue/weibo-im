@@ -5,6 +5,7 @@ import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
+import { quoteMessage, splitGroupReply } from "@/domain/im/message-quote";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -25,6 +26,8 @@ export interface RawWeiboUser {
 }
 
 export interface RawWeiboMsg {
+  source_msg?: RawWeiboMsg;
+  source_msg_id?: number | string;
   id?: number | string;
   mid?: number | string;
   text?: string;
@@ -109,6 +112,19 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   const messageId = String(rawMessage.id || rawMessage.mid || "");
   const messageMid = String(rawMessage.mid || rawMessage.id || "");
   const bodyContent = rawMessage.content || rawMessage.text || "";
+  const groupReply = rawMessage.gid || rawMessage.group_chat_message_type !== undefined
+    ? splitGroupReply(bodyContent) : undefined;
+  const replyId = rawMessage.source_msg_id || rawMessage.annotations?.source_msg_id;
+  const sourceId = (typeof replyId === "string" || Number.isSafeInteger(replyId)) && /^[1-9]\d*$/.test(String(replyId))
+    ? String(replyId) : undefined;
+  let quote = groupReply?.quote;
+  const source = rawMessage.source_msg;
+  if (source && typeof source === "object") {
+    // A reply to a reply displays one level, even when history embeds multiple records.
+    const original = normalizeMessage({ ...source, source_msg: undefined, source_msg_id: undefined }, ownUserId);
+    quote = quoteMessage(original);
+  }
+  if (sourceId) quote = { sender: "", text: "原消息", ...quote, id: sourceId };
 
   let timeSeconds = 0;
   if (rawMessage.time !== undefined && rawMessage.time !== null) {
@@ -157,8 +173,9 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     ...(rawMessage.groupNotice ? { groupNotice: rawMessage.groupNotice } : {}),
     id: messageId,
     mid: messageMid,
-    text: bodyContent,
-    content: bodyContent,
+    text: groupReply?.reply ?? bodyContent,
+    content: groupReply?.reply ?? bodyContent,
+    ...(quote && !isRecalled ? { quote } : {}),
     created_at: timeString,
     time: timeSeconds,
     sender_id: senderIdNumber,

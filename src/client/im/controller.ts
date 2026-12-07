@@ -512,6 +512,21 @@ export class ImController {
       : "unavailable";
   };
 
+  setLike = async (messageId: string, selected: boolean) => {
+    const { selectedKey: key, accountId } = this.snapshot;
+    if (!accountId || !key?.startsWith("group:")) return;
+    const epoch = this.sessionEpoch;
+    const reactions = await transport.postLike(accountId, key, messageId, selected);
+    const view = this.snapshot.conversations[key];
+    if (!this.running || epoch !== this.sessionEpoch || !view) return;
+    if (this.snapshot.selectedKey === key) {
+      this.requests.get("poll")?.abort();
+      this.schedulePoll();
+    }
+    this.patchView(key, { messages: view.messages.map(message =>
+      getMessageId(message) === messageId ? { ...message, reactions } : message) });
+  };
+
   sendMessage = async (message: transport.SendMessageRequest): Promise<void> => {
     if (!this.running || this.snapshot.accountId !== message.accountId ||
         this.snapshot.selectedKey !== message.conversationKey) {

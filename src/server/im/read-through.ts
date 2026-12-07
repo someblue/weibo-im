@@ -11,6 +11,7 @@ import {
 import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { fetchRawContacts, fetchRawMessages } from "@/server/weibo/service";
+import { UpstreamProtocolError } from "@/server/weibo/errors";
 import {
   SessionMissingError,
   WeiboApiError,
@@ -174,6 +175,16 @@ function classifyFailure(error: unknown, localRowCount: number): WeiboApiError {
 
 function messageIdOf(raw: RawWeiboMsg): string {
   return String(raw.id ?? raw.mid ?? "");
+}
+
+export async function readGroupReactions(session: ServerSession, gid: string, mid: string) {
+  const raw = await fetchRawMessages(session.cookie, {
+    id: gid, isGroup: true, maxMid: String(messageOrdFromId(mid) + BigInt(1)), count: 2,
+  });
+  const message = raw.find(row => messageIdOf(row) === mid);
+  if (!message) throw new UpstreamProtocolError("未能回读这条消息的点赞状态");
+  upsertMessages(session.accountId, `group:${gid}`, [toUpsert(message)], nowSeconds());
+  return normalizeMessage(message).reactions ?? [];
 }
 
 function toUpsert(raw: RawWeiboMsg): MessageUpsert {

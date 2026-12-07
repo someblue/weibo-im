@@ -1,4 +1,4 @@
-import { WeiboContact } from "@/types/im";
+import { WeiboContact, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
   MessagesResponse,
@@ -14,7 +14,7 @@ export type { ContactsResponse, MessagesResponse, PollResponse, ReadResponse, Up
 export type SendMessageRequest = {
   accountId: string;
   conversationKey: string;
-} & ({ text: string } | { kind: UploadKind; file: File });
+} & ({ text: string; replyTo?: string } | { kind: UploadKind; file: File });
 
 export class ImTransportError extends Error {
   status: number;
@@ -45,6 +45,23 @@ function assertMessageList(messages: unknown) {
       !["string", "number"].includes(typeof message.id) || !String(message.id))) {
     throw new ImTransportError("Invalid message list response", 502, "PROTOCOL_ERROR");
   }
+}
+
+export async function postLike(accountId: string, conversationKey: string, messageId: string, selected: boolean): Promise<WeiboReaction[]> {
+  const response = await fetch("/api/weibo/like", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accountId, conversationKey, messageId, selected }),
+  });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  if (payload.ok !== true || payload.messageId !== messageId || !Array.isArray(payload.reactions)) {
+    throw new ImTransportError("未收到消息的点赞状态", 502, "PROTOCOL_ERROR");
+  }
+  return payload.reactions;
 }
 
 export async function postMessage(message: SendMessageRequest): Promise<void> {

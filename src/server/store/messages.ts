@@ -213,6 +213,13 @@ export function hasMessage(
   return row !== undefined;
 }
 
+export function activeMessageRaw(accountId: string, key: string, id: string): string | undefined {
+  const row = getDatabase().prepare(
+    "select raw_json from messages where account_id = ? and conversation_key = ? and message_id = ? and is_recalled = 0"
+  ).get(accountId, key, id);
+  return typeof row?.raw_json === "string" ? row.raw_json : undefined;
+}
+
 export function countMessages(accountId: string, conversationKey: string): number {
   const statement = getDatabase().prepare(
     "select count(*) as total from messages where account_id = ? and conversation_key = ?"

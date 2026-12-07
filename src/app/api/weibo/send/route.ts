@@ -1,17 +1,21 @@
 import type { NextRequest } from "next/server";
 import { isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
 import { invalidateAfterSend } from "@/server/im/read-through";
-import { InvalidParamsError, SessionMissingError, WeiboApiError } from "@/server/weibo/errors";
+import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { sendMessage } from "@/server/weibo/service";
-import { getServerSession } from "@/server/weibo/session";
+import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { uploadAttachment } from "@/server/weibo/upload";
-import { parseConversationKeyParam } from "@/server/weibo/validation";
+import { parseConversationKeyParam, parseStringId } from "@/server/weibo/validation";
+import { activeMessageRaw } from "@/server/store/messages";
+import { normalizeMessage } from "@/server/weibo/normalize";
+import { quoteMessage } from "@/domain/im/message-quote";
 
 type MessageBody = {
   accountId: unknown;
   conversationKey: unknown;
   text: string;
+  replyTo?: string;
   upload?: { kind: UploadKind; file: File };
 };
 
@@ -22,9 +26,9 @@ async function readMessage(request: NextRequest): Promise<MessageBody> {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new InvalidParamsError("Expected a message object");
     }
-    const { accountId, conversationKey, text } = body as Record<string, unknown>;
+    const { accountId, conversationKey, text, replyTo } = body as Record<string, unknown>;
     if (typeof text !== "string" || !text.trim()) throw new InvalidParamsError("A non-empty message is required");
-    return { accountId, conversationKey, text };
+    return { accountId, conversationKey, text, replyTo: replyTo === undefined ? undefined : parseStringId(replyTo, "replyTo") };
   }
   if (type !== "multipart/form-data") throw new InvalidParamsError("Expected JSON or a multipart upload");
   if (Number(request.headers.get("content-length")) > MAX_FILE_BYTES + 1024 * 1024) {
@@ -50,23 +54,10 @@ async function readMessage(request: NextRequest): Promise<MessageBody> {
   };
 }
 
-function sessionForAccount(accountId: unknown) {
-  const session = getServerSession();
-  if (!session) throw new SessionMissingError();
-  if (session.accountId !== accountId) {
-    throw new WeiboApiError("The active Weibo account has changed", 409, "ACCOUNT_MISMATCH");
-  }
-  return session;
-}
-
 export async function POST(request: NextRequest) {
-  // The standalone server's internal nextUrl host can differ from the WebView's loopback Host.
-  const host = request.headers.get("host");
-  if (!host || request.headers.get("origin") !== `${request.nextUrl.protocol}//${host}`) {
-    return toErrorResponse(new WeiboApiError("Cross-origin sends are not permitted", 403, "FORBIDDEN"));
-  }
   try {
-    const { accountId, conversationKey, text, upload } = await readMessage(request);
+    requireLocalOrigin(request);
+    const { accountId, conversationKey, text, upload, replyTo } = await readMessage(request);
     const target = parseConversationKeyParam(conversationKey);
     if (!target) throw new InvalidParamsError("A conversation is required");
     const session = sessionForAccount(accountId);
@@ -74,6 +65,12 @@ export async function POST(request: NextRequest) {
       const fid = await uploadAttachment(session.cookie, target, upload.kind, upload.file);
       const activeSession = sessionForAccount(accountId);
       await sendMessage(activeSession.cookie, target, text, { fid, mediaType: upload.kind === "image" ? 1 : 5 });
+    } else if (replyTo) {
+      const raw = activeMessageRaw(session.accountId, target, replyTo);
+      if (!raw) throw new InvalidParamsError("原消息已撤回或不在当前会话");
+      const source = normalizeMessage(JSON.parse(raw), session.ownUserId);
+      if (source.kind !== "chat") throw new InvalidParamsError("这条消息不支持引用");
+      await sendMessage(session.cookie, target, text, undefined, quoteMessage(source));
     } else {
       await sendMessage(session.cookie, target, text);
     }

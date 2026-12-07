@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
+import { Reply, ThumbsUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { buildMessageBody } from "@/domain/im/message-body";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
@@ -106,6 +108,9 @@ export const MessageNotice = React.memo(function MessageNotice({
   isSamePresentation(previous.presentation, next.presentation));
 
 interface MessageBubbleProps {
+  onReply: (message: WeiboMessage) => void;
+  onLike?: (id: string, selected: boolean) => Promise<void>;
+  onOpenQuote: (id: string) => void;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
   presentation: MessagePresentation;
@@ -115,6 +120,7 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
+  onReply, onLike, onOpenQuote,
   message,
   knownMentionNames,
   presentation,
@@ -125,6 +131,22 @@ export const MessageBubble = React.memo(function MessageBubble({
   const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const recalled = presentation.kind === "recalled";
+  const [busy, setBusy] = useState(false);
+  const [likeError, setLikeError] = useState("");
+  const liked = Boolean(message.reactions?.some(reaction => reaction.name === "good" && reaction.selected));
+  const quoteId = message.quote?.id;
+  async function toggleLike() {
+    if (busy || !onLike) return;
+    setBusy(true);
+    setLikeError("");
+    try {
+      await onLike(getMessageId(message), !liked);
+    } catch (error) {
+      setLikeError(error instanceof Error ? error.message : "点赞状态未确认");
+    } finally {
+      setBusy(false);
+    }
+  }
   if (recalled && !message.hasRecallArchive) {
     const notice = getRecallNotice(message) ?? "一条消息已撤回";
     const label = <HighlightedText text={notice} ranges={highlightRanges(notice, highlightQuery || "")} />;
@@ -234,12 +256,25 @@ export const MessageBubble = React.memo(function MessageBubble({
           </div>
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {!!message.reactions?.length && <MessageReactions reactions={message.reactions} />}
+        {message.quote && <div className="mt-1 max-w-sm rounded-md border-l-2 border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
+          {quoteId ? <button type="button" title="定位原消息" className="line-clamp-2 cursor-pointer text-left hover:text-foreground"
+            onClick={() => onOpenQuote(quoteId)}>{message.quote.sender && message.quote.sender + "："}{message.quote.text}</button>
+            : <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>}
+        </div>}
+        {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
+          onLike={onLike && !recalled ? toggleLike : undefined} busy={busy} />}
+        {likeError && <span role="alert" className="text-xs text-destructive">{likeError}</span>}
       </div>
+      {!recalled && <div className="flex shrink-0 self-center items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+        <Button type="button" variant="ghost" size="icon-xs" title="引用回复" aria-label="引用回复" onClick={() => onReply(message)}><Reply /></Button>
+        {onLike && <Button type="button" variant="ghost" size="icon-xs" title={liked ? "取消点赞" : "点赞"}
+          aria-label={liked ? "取消点赞" : "点赞"} aria-pressed={liked} disabled={busy} onClick={toggleLike}><ThumbsUp /></Button>}
+      </div>}
     </div>
   );
 }, (previous, next) =>
   previous.message === next.message &&
+  previous.onReply === next.onReply && previous.onLike === next.onLike && previous.onOpenQuote === next.onOpenQuote &&
   previous.highlightQuery === next.highlightQuery &&
   previous.onOpenImage === next.onOpenImage &&
   previous.knownMentionNames === next.knownMentionNames &&

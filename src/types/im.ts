@@ -43,7 +43,14 @@ export interface WeiboUrlObject {
 
 export type GroupNotice = "特别提醒" | "红包通知" | "空降通知";
 
+export interface MessageQuote {
+  id?: string;
+  sender: string;
+  text: string;
+}
+
 export interface WeiboMessage {
+  quote?: MessageQuote;
   groupNotice?: GroupNotice;
   id: number | string;
   mid?: number | string;
@@ -81,6 +88,7 @@ export interface WeiboMessage {
     at?: number;
   };
   annotations?: {
+    source_msg_id?: string | number;
     smart_search?: { is_complete?: number };
     video_pic_fid?: number | string;
   };

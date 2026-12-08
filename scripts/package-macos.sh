@@ -29,7 +29,8 @@ case "$mode" in
   candidate|preview) ;;
   *) exit 2 ;;
 esac
-stage=$(mktemp -d)
+# Tauri rejects macOS executable paths with symlink components (including /var).
+stage=$(cd "$(mktemp -d)" && pwd -P)
 mount="$stage/mount"
 mounted=false
 cleanup() {

@@ -57,7 +57,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          if [[ -z "$CERTIFICATE" && ("$RELEASE_TAG" == v0.3.0 || "$RELEASE_TAG" == *-*) ]]; then
+          if [[ -z "$CERTIFICATE" ]]; then
             echo "MACOS_PACKAGE_MODE=release-adhoc" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -84,7 +84,10 @@ jobs:
           NOTARY_PROFILE: weibo-release
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bash scripts/package-macos.sh "${MACOS_PACKAGE_MODE:-release}" dist/release
+        run: |
+          mode=${MACOS_PACKAGE_MODE:-release}
+          bash scripts/package-macos.sh "$mode" dist/release
+          echo "$mode" > dist/release/signing-mode.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release-${{ matrix.arch }}
@@ -116,12 +119,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          ADHOC_RELEASE_TAG: ${{ vars.MACOS_ADHOC_RELEASE_TAG }}
         run: |
           mkdir -p dist/release
           sudo apt-get update -qq && sudo apt-get install -y minisign
           jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
           for arch in arm64 x86_64; do
             dir="dist/packages/macos-release-$arch"
+            if [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_TAG" != *-* && "$RELEASE_TAG" != "$ADHOC_RELEASE_TAG" ]]; then
+              [[ "$(cat "$dir/signing-mode.txt")" == release ]] || { echo "::error::Stable publication requires Apple notarization or an explicit exception for this tag."; exit 1; }
+            fi
             (cd "$dir" && sha256sum --check SHA256SUMS)
             base="$dir/Weibo-IM-macOS-$arch"
             cp "$base.dmg" "$base.app.tar.gz" "$base.app.tar.gz.sig" dist/release/

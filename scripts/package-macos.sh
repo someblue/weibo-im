@@ -18,10 +18,13 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 [[ -z "$(ls -A "$out")" ]] || { echo "Output directory must be empty"; exit 1; }
 case "$mode" in
-  release)
-    : "${APPLE_SIGNING_IDENTITY:?}" "${NOTARY_PROFILE:?}" "${GITHUB_REPOSITORY:?}" "${GITHUB_REF_NAME:?}"
-    [[ "$GITHUB_REF_NAME" == "v$version" ]]
-    codesign -dv --verbose=4 "$app" 2>&1 | grep -F "Authority=$APPLE_SIGNING_IDENTITY"
+  release|release-adhoc)
+    : "${GITHUB_REPOSITORY:?}" "${RELEASE_TAG:?}"
+    [[ "$RELEASE_TAG" == "v$version" ]]
+    if [[ "$mode" == release ]]; then
+      : "${APPLE_SIGNING_IDENTITY:?}" "${NOTARY_PROFILE:?}"
+      codesign -dv --verbose=4 "$app" 2>&1 | grep -F "Authority=$APPLE_SIGNING_IDENTITY"
+    fi
     ;;
   candidate|preview) ;;
   *) exit 2 ;;
@@ -87,14 +90,14 @@ if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
   node -e 'const fs=require("fs"),h=JSON.parse(fs.readFileSync(process.argv[1])),m=require(process.argv[2]); if(h.buildId!==m.buildId || h.revision!==m.revision) process.exit(1)' "$stage/health" "$mount/Weibo IM.app/Contents/Resources/runtime/manifest.json"
 fi
 DESKTOP_RUNTIME_DIR="$mount/Weibo IM.app/Contents/Resources/runtime" pnpm test:desktop
-if [[ "$mode" == release ]]; then
+if [[ "$mode" == release || "$mode" == release-adhoc ]]; then
   archive="Weibo-IM-macOS-$arch.app.tar.gz"
   COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$stage/image" "Weibo IM.app"
   pnpm exec tauri signer sign "$out/$archive" >/dev/null
   node -e 'process.stdout.write(Buffer.from(require("./src-tauri/tauri.conf.json").plugins.updater.pubkey, "base64"))' >"$stage/updater.pub"
   base64 -D <"$out/$archive.sig" >"$stage/update.minisig"
   minisign -Vm "$out/$archive" -p "$stage/updater.pub" -x "$stage/update.minisig"
-  node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$stage/notes.md"
+  node scripts/release-notes.mjs "$RELEASE_TAG" > "$stage/notes.md"
   node --input-type=module - "$out" "$version" "$archive" "$updater_arch" "$stage/notes.md" <<'JS'
 import fs from "node:fs";
 const [out, version, archive, updaterArch, notesFile] = process.argv.slice(2);

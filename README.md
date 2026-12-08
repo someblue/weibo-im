@@ -1,48 +1,65 @@
-# Weibo IM · 微博私信桌面客户端
+<h1 align="center"><img src="src-tauri/icons/128x128.png" width="56" alt=""> Weibo IM</h1>
 
-把微博私信带到桌面。收发私信和群聊、用系统通知追新消息、搜索本地聊天记录。错过几百条消息时，可以让自己的 Agent 梳理大家聊了什么，再点引用回到原话。
+<p align="center">在 macOS 和 Windows 上收发微博私信、跟进群聊，也可以让自己的 Agent 帮你读聊天记录。</p>
+<p align="center"><a href="https://github.com/someblue/weibo-im/releases">下载安装包</a> · <a href="#常见问题">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 
-| 平台 | 当前状态 |
-| --- | --- |
-| macOS · Apple 芯片（M 系列） | **[下载 Apple 芯片版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-arm64.dmg)** · macOS 14 及以上 |
-| macOS · Intel 芯片 | **[下载 Intel 版 DMG](https://github.com/someblue/weibo-im/releases/download/v0.3.0-preview.2/Weibo-IM-macOS-x86_64.dmg)** · macOS 14 及以上，待真机验收 |
-| Windows · x64、ARM64 | 可本地构建 EXE 安装包，见[开发说明](docs/desktop-development.md)。 |
+![微博私信桌面窗口，左侧为会话列表，右侧为虚构的河湾读书会群聊](docs/images/weibo-im-macos.jpg)
 
-当前预览版为 0.3.0-preview.2，使用本机签名，尚未通过 Apple 公证，macOS 可能会阻止首次打开。[版本说明与 SHA-256](https://github.com/someblue/weibo-im/releases/tag/v0.3.0-preview.2)
+## 下载安装
 
-![微博私信桌面窗口，左侧是会话和未读筛选，右侧是河湾读书会讨论旧书店的虚构聊天](docs/images/weibo-im-macos.jpg)
+在[版本发布页](https://github.com/someblue/weibo-im/releases)展开对应版本的「Assets」，按电脑芯片选择安装包。
 
-## 平时怎么用
+| 你的电脑 | 下载文件 | 如何安装 |
+| --- | --- | --- |
+| Mac · Apple 芯片（M 系列） | `Weibo-IM-macOS-arm64.dmg` | 打开 DMG，把 Weibo IM 拖入「应用程序」 |
+| Mac · Intel | `Weibo-IM-macOS-x86_64.dmg` | 同上，两种 Mac 均需 macOS 14 或更高版本 |
+| Windows · Intel 或 AMD 64 位处理器 | `Weibo-IM-Windows-x64.exe` | 双击安装，按向导完成 |
+| Windows · ARM 处理器（如骁龙） | `Weibo-IM-Windows-arm64.exe` | 同上 |
 
-- **追消息。** 在独立窗口里切换私信和群聊，从未读分界接着看。有新消息时会收到系统通知，热闹的群可以单独静音。
-- **找回聊天内容。** 搜索本地历史，定位到原消息。可以连续翻看会话图片、复制或保存原图，也可以在聊天窗口里直接播放视频。
-- **顺手回复。** 输入框支持微博表情、拖入或粘贴图片和文件。经常写长消息可以切到 Ctrl+Enter（Windows）或 ⌘Enter（macOS）发送。下次打开时，窗口大小和会话栏宽度会恢复。
+第一次启动后，点击「登录微博」，在微博登录窗口扫码或登录。Weibo IM 是第三方客户端，微博登录状态过期时需要重新登录。
 
-## 几百条群聊，先看大家在讨论什么
+## 用它做什么
 
-打开群聊，点「问 Agent」，问一句「今天群里讨论了哪几个话题？每个话题有哪些主要观点？小林对其中哪件事有不同看法？」回答里的消息引用可以点回聊天记录，继续读上下文。
+### 接着上次读到的地方聊
 
-> 演示录屏待补 · 从数百条虚构群聊中梳理核心议题、对比观点，并回看一位群成员的原话。
+从未读分界继续看，拖入图片或文件即可发送。把指针移到消息上可以引用回复，点击引用会跳回并高亮原消息。即使两条消息文字相同也能准确定位。群聊还支持点赞、取消点赞和查看点赞数。
 
-## Agent
+### 只收关心的群提醒
 
-打开右侧的「问 Agent」，可以围绕当前私信直接提问。输入区的「用自己的 Agent」会按本次任务生成可复制的中文指令。输入框默认带上当前聊天，输入 `$` 可以搜索并添加其他群聊，也可以移除已添加的聊天。应用内回答带消息引用时，点击引用可回到聊天中的原消息。
+群里太热闹时，可以静音普通消息，只让指定成员、关键词或 @我的消息触发桌面提醒。关掉主窗口后，客户端仍可在后台接收消息。[群通知设置说明](docs/group-notifications.md)
 
-- **应用内对话**通过 ACP（Agent Client Protocol）连接本机 Agent。侧栏显示通过握手的本机入口，包括 Antigravity、Grok Build、OpenCode 等。Claude Code 和 Codex 使用本机安装的 CLI，应用附带协议适配器。如果使用其他启动命令，可在「Agent 设置 → 添加自定义 ACP Agent」填写 stdio 命令和参数。登录、模型与权限选项由各 Agent 提供。
-- **用自己的 Agent**提供一段中文指令，包含所选聊天的标识及随包只读 CLI 的用法。将它粘贴到能在同一台电脑 运行命令的 Agent，并保持 Weibo IM 打开。
+### 查到原话，也看得到上下文
 
-日常收发、通知和搜索可以独立使用。
+搜索本机已保存的聊天记录，点击结果回到原消息。点开聊天图片可连续翻看、复制或保存原图，视频可以直接在会话里播放。
 
-## 安装和登录（macOS 预览版）
+### 让自己的 Agent 读群聊
 
-1. 打开 DMG，将 Weibo IM 拖入「应用程序」，从那里启动。
-2. 点击「登录微博」，在微博自己的登录窗口扫码或登录。
-3. 在「通知与系统偏好设置」调整提醒，也可以点「检查更新」查看新版说明，再决定何时安装并重启。
+在群里点「问 Agent」，试试问「今天讨论了哪几本书？分别是谁推荐的？」。点回答里的消息引用，就能核对原话。输入 `$` 可以把其他会话加入本次提问。
 
-聊天历史按微博账号保存在本机。Agent 可以通过本机接口读取聊天；使用在线模型时，发送给模型的内容取决于所选 Agent 及其设置。微博接口或登录状态发生变化时，桌面端可能需要重新登录或更新版本。
+侧栏可通过 ACP 连接本机 Agent，已安装的 Claude Code 和 Codex 可使用随包适配器。也可以点「用自己的 Agent」复制指令，交给同一台电脑上的 Agent 执行。聊天历史按微博账号保存在本机。使用在线模型时，所选 Agent 可能会将相关消息发送给模型服务商。
 
-## 反馈与开发
+## 常见问题
 
-遇到问题，可以在应用设置里点「反馈问题」，或[填写 GitHub 问题模板](https://github.com/someblue/weibo-im/issues/new?template=bug_report.yml)。请用虚构内容描述现象。
+**如何确认电脑芯片？** Mac 点苹果菜单 →「关于本机」，查看「芯片」或「处理器」。Windows 打开「设置 → 系统 → 系统信息」，查看「系统类型」。
 
-[更新日志](CHANGELOG.md) · [本地构建与验证](docs/desktop-development.md) · [Agent 协作入口](AGENTS.md) · [发布流程](docs/releasing.md) · [MIT 许可证](LICENSE)
+**macOS 提示无法验证开发者，如何打开？** v0.3.0 采用本机签名，未经 Apple 公证。确认文件来自本仓库并核对下方 SHA-256 后，从「应用程序」尝试打开一次，再到「系统设置 → 隐私与安全性」找到 Weibo IM，点「仍要打开」并确认。如果系统明确提示检测到恶意软件或校验值不符，请停止安装。[Apple 操作说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)
+
+**Windows 提示「Windows 已保护你的电脑」怎么办？** v0.3.0 的 EXE 没有发布者代码签名。先核对文件名和 SHA-256。若仅提示应用信誉未知，确认信任来源后，可在 SmartScreen 窗口点「更多信息 → 仍要运行」。受组织策略管理的电脑请联系管理员。
+
+**如何校验下载文件？** 在同一版本的 Assets 下载 `SHA256SUMS`，在下载目录执行对应命令，把输出与清单中同名文件的值逐位比较。将示例文件名替换为你下载的版本。
+
+```sh
+# macOS
+shasum -a 256 Weibo-IM-macOS-arm64.dmg
+```
+
+```powershell
+# Windows PowerShell
+Get-FileHash .\Weibo-IM-Windows-x64.exe -Algorithm SHA256
+```
+
+**下载显示 404，或应用内无法检查更新？** 私有仓库的下载需要先用有访问权限的 GitHub 账号登录浏览器。客户端检查更新时使用匿名请求，此时可以从浏览器打开[版本发布页](https://github.com/someblue/weibo-im/releases)手动下载。
+
+## 许可证
+
+Weibo IM 采用 [MIT 许可证](LICENSE)。

@@ -5,9 +5,9 @@ import { execFileSync } from "node:child_process";
 const read = file => readFileSync(file, "utf8");
 const { version } = JSON.parse(read("package.json"));
 const tag = process.argv[2];
-const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-if (!stable.test(version) || (tag !== undefined && tag !== "v" + version)) {
-  throw new Error(`Expected the stable version ${version} and matching tag v${version}`);
+const releaseVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+if (!releaseVersion.test(version) || (tag !== undefined && tag !== "v" + version)) {
+  throw new Error(`Expected a release version and matching tag v${version}`);
 }
 const metadata = JSON.parse(execFileSync("cargo", [
   "metadata", "--no-deps", "--locked", "--format-version", "1", "--manifest-path", "src-tauri/Cargo.toml",

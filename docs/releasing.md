@@ -1,6 +1,6 @@
 # 版本与发布
 
-Apple Silicon 和 Intel 分别构建，最低均为 macOS 14。Intel 版待真机验收。首次安装下载对应芯片的 DMG，应用内更新从同一份 `latest.json` 按架构选择已签名的压缩包。
+macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 x64 和 ARM64 的 EXE。应用内更新从同一份 `latest.json` 按架构选择已签名的更新包。
 
 第一次作为个人开发者发布，请先完成[会员申请、Developer ID 证书和公证配置](apple-signing.md)。
 
@@ -24,12 +24,13 @@ Apple Silicon 和 Intel 分别构建，最低均为 macOS 14。Intel 版待真�
 2. 同步设置 `package.json` 和 `src-tauri/Cargo.toml` 的版本。Tauri 从 Cargo 继承正式版号。运行 `cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null` 更新锁文件，核对并提交本应用在 `src-tauri/Cargo.lock` 中的版本变化。运行 `node scripts/release-notes.mjs` 检查版本并预览本批文案。
 3. 确定发布日，将标题改为 `## 0.3.0 - YYYY-MM-DD`（填入实际日期）。用 `node scripts/release-notes.mjs v0.3.0` 复核标签、日期和最终说明，提交并等待 main 的 Checks 通过。
 
-## 正式版
+## 标签发布
 
-1. 确认上面的版本提交和对应桌面安装包已经验收。普通 main 提交运行 Checks；推送稳定标签才启动 macOS 发布工作流。
-2. 配置仓库 Actions secrets。Apple 身份使用 `APPLE_CERTIFICATE_P12`（Base64）、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD`、`APPLE_TEAM_ID`。更新包单独使用 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，公钥随客户端分发。私钥和密码需备份在仓库外。
-3. 为已验收提交打稳定标签，例如 `v0.3.0`。发布任务先签随包原生代码，再生成运行时清单，最后签外层 App。App 与 DMG 分别公证并装订票据。任务挂载最终 DMG，检查 Gatekeeper 和拖放入口，在挂载的运行时上执行桌面测试，生成更新包、签名、版本清单与 SHA-256。所有产物一起进入草稿 Release；草稿正文和客户端更新清单的说明均提取自同一段 CHANGELOG。
-4. 从草稿下载对应的 DMG，在两种芯片的 Mac 上分别验证首次启动、登录和通知。在测试安装上验证升级后账号和历史可继续使用。确认后发布草稿并设为 latest，再将 README 下载入口指向已公开的安装包。下载文件分别为 `Weibo-IM-macOS-arm64.dmg` 和 `Weibo-IM-macOS-x86_64.dmg`，更新清单的平台键分别为 `darwin-aarch64` 和 `darwin-x86_64`。
+1. 同步 `package.json`、Cargo 版本及锁文件，准备有日期的同版本 CHANGELOG。预发布也使用完整版本号，例如 `0.4.0-beta.1`。在 `main` 上手动运行「Desktop release」可预演四个架构的构建、签名和校验，预演成功后可以从 Actions 下载产物验收。
+2. 配置项目更新密钥 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。正式 macOS 分发还需要 `APPLE_CERTIFICATE_P12`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD` 和 `APPLE_TEAM_ID`。[Apple 签名与公证](apple-signing.md)
+3. 将已验收提交的版本标签推到 GitHub，例如 `git push origin v0.3.0`。Actions 在原生 runner 上分别构建两个 macOS DMG（Apple 芯片、Intel）和两个 Windows EXE（x64、ARM64）。macOS 有 Developer ID 时会签名并公证 App 和 DMG。v0.3.0 已获准使用 ad-hoc 签名，预发布也可使用此模式。后续正式版仍需配置 Apple 凭据。
+4. 各平台的更新包用项目私钥签名。汇总任务用客户端内置公钥验签，复核文件散列与四个平台键，再将安装包、更新包、签名、`SHA256SUMS` 和 `latest.json` 一起发布。Release 正文来自该标签的 CHANGELOG。含预发布后缀的版本标记为 GitHub 预发布，稳定客户端仍读取最新正式版。
+5. 从 Release 下载对应平台的安装包，核对校验值，记录实机首次启动、登录、通知和保留历史的升级结果。私有仓库需要访问权限，浏览器可登录后手动下载。
 
 ## 本机预览
 

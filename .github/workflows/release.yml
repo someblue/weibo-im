@@ -1,13 +1,27 @@
 name: Desktop release
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 permissions:
   contents: read
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: version
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then tag="v$(node -p 'require("./package.json").version')"; fi
+          node scripts/release-notes.mjs "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
   package:
-    if: ${{ !contains(github.ref_name, '-') }}
+    needs: version
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: macos-15
@@ -18,6 +32,7 @@ jobs:
             node_arch: x64
     runs-on: ${{ matrix.runner }}
     env:
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     timeout-minutes: 90
     steps:
@@ -31,7 +46,6 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(node -p process.arch)" = "${{ matrix.node_arch }}"
-          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > /dev/null
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium webkit
       - name: Import signing identity and register notarization credentials
@@ -43,6 +57,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$CERTIFICATE" && ("$RELEASE_TAG" == v0.3.0 || "$RELEASE_TAG" == *-*) ]]; then
+            echo "MACOS_PACKAGE_MODE=release-adhoc" >> "$GITHUB_ENV"
+            exit 0
+          fi
           : "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
           keychain="$RUNNER_TEMP/release.keychain-db"
           keypass=$(openssl rand -hex 32)
@@ -66,7 +84,7 @@ jobs:
           NOTARY_PROFILE: weibo-release
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bash scripts/package-macos.sh release dist/release
+        run: bash scripts/package-macos.sh "${MACOS_PACKAGE_MODE:-release}" dist/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release-${{ matrix.arch }}
@@ -74,15 +92,16 @@ jobs:
           retention-days: 3
           compression-level: 0
   package-windows:
-    if: ${{ !contains(github.ref_name, '-') }}
+    needs: version
     uses: ./.github/workflows/windows.yml
     with:
       release: true
+      tag: ${{ needs.version.outputs.tag }}
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-  draft:
-    needs: [package, package-windows]
+  publish:
+    needs: [version, package, package-windows]
     permissions:
       actions: read
       contents: write
@@ -93,11 +112,14 @@ jobs:
         with:
           pattern: "*-release-*"
           path: dist/packages
-      - name: Create draft with verified assets
+      - name: Verify and publish all desktop packages
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           mkdir -p dist/release
+          sudo apt-get update -qq && sudo apt-get install -y minisign
+          jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
           for arch in arm64 x86_64; do
             dir="dist/packages/macos-release-$arch"
             (cd "$dir" && sha256sum --check SHA256SUMS)
@@ -109,7 +131,11 @@ jobs:
             (cd "$dir" && sha256sum --check SHA256SUMS)
             cp "$dir/Weibo-IM-Windows-$arch.exe" "$dir/Weibo-IM-Windows-$arch.exe.sig" dist/release/
           done
-          jq -es --arg version "${GITHUB_REF_NAME#v}" '
+          for sig in dist/release/*.sig; do
+            base64 -d "$sig" > "$RUNNER_TEMP/signature"
+            minisign -Vm "${sig%.sig}" -p "$RUNNER_TEMP/updater.pub" -x "$RUNNER_TEMP/signature"
+          done
+          jq -es --arg version "${RELEASE_TAG#v}" '
             if (all(.[]; .version == $version))
             then .[0] + { platforms: (map(.platforms) | add) }
             else error("Inconsistent desktop release versions") end
@@ -117,5 +143,8 @@ jobs:
               then . else error("Missing desktop platform") end
           ' dist/packages/{macos-release-arm64,macos-release-x86_64,windows-release-arm64,windows-release-x64}/latest.json > dist/release/latest.json
           (cd dist/release && sha256sum ./* > SHA256SUMS)
-          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-notes.md" dist/release/*
+          node scripts/release-notes.mjs "$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag "${args[@]}" --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-notes.md" dist/release/*

@@ -1,10 +1,10 @@
 name: Windows desktop packages
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*-*']
   workflow_call:
     inputs:
+      tag:
+        type: string
       release:
         type: boolean
         default: false
@@ -57,12 +57,13 @@ jobs:
         if: inputs.release
         shell: pwsh
         env:
+          RELEASE_TAG: ${{ inputs.tag }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Release version mismatch' }
+          if ($env:RELEASE_TAG -ne "v$version") { throw 'Release version mismatch' }
           $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)
           if ($files.Count -ne 1) { throw 'Expected one NSIS installer' }
           New-Item -ItemType Directory -Force dist/release | Out-Null
@@ -74,7 +75,7 @@ jobs:
           $target = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows-aarch64' } else { 'windows-x86_64' }
           $entry = @{
             signature = (Get-Content "$installer.sig" -Raw).Trim()
-            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$name"
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$name"
           }
           @{ version = $version; platforms = @{ $target = $entry } } |
             ConvertTo-Json -Depth 4 | Set-Content dist/release/latest.json -Encoding utf8NoBOM

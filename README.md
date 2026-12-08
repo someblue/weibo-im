@@ -7,7 +7,7 @@
 
 ## 下载安装
 
-在[版本发布页](https://github.com/someblue/weibo-im/releases)展开对应版本的「Assets」，按电脑芯片选择安装包。
+在[最新版下载页](https://github.com/someblue/weibo-im/releases/latest)的「下载安装包」表格中，点击与你的电脑芯片对应的链接。
 
 | 你的电脑 | 下载文件 | 如何安装 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ shasum -a 256 Weibo-IM-macOS-arm64.dmg
 Get-FileHash .\Weibo-IM-Windows-x64.exe -Algorithm SHA256
 ```
 
-**下载显示 404，或应用内无法检查更新？** 私有仓库的下载需要先用有访问权限的 GitHub 账号登录浏览器。客户端检查更新时使用匿名请求，此时可以从浏览器打开[版本发布页](https://github.com/someblue/weibo-im/releases)手动下载。
+**下载显示 404，或应用内无法检查更新？** 从浏览器打开[最新版下载页](https://github.com/someblue/weibo-im/releases/latest)，使用该版本说明中的链接手动下载。安装包可直接下载，无需登录 GitHub。
 
 ## 许可证
 

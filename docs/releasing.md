@@ -29,8 +29,8 @@ macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 
 1. 同步 `package.json`、Cargo 版本及锁文件，准备有日期的同版本 CHANGELOG。预发布也使用完整版本号，例如 `0.4.0-beta.1`。在 `main` 上手动运行「Desktop release」可预演四个架构的构建、签名和校验，预演成功后可以从 Actions 下载产物验收。
 2. 配置项目更新密钥 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。正式 macOS 分发还需要 `APPLE_CERTIFICATE_P12`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD` 和 `APPLE_TEAM_ID`。[Apple 签名与公证](apple-signing.md)
 3. 将已验收提交的版本标签推到 GitHub，例如 `git push origin v0.3.0`。Actions 在原生 runner 上分别构建两个 macOS DMG（Apple 芯片、Intel）和两个 Windows EXE（x64、ARM64）。有 Developer ID 时会签名并公证 App 和 DMG。缺少证书时仍构建四个安装包，macOS 使用 ad-hoc 签名。发布这类正式版需要维护者将仓库变量 `MACOS_ADHOC_RELEASE_TAG` 设为获准的完整标签，并在发布说明中披露签名状态。v0.3.0 获准以此方式发布。预发布可直接使用 ad-hoc 签名。
-4. 各平台的更新包用项目私钥签名。汇总任务用客户端内置公钥验签，复核文件散列与四个平台键，再将安装包、更新包、签名、`SHA256SUMS` 和 `latest.json` 一起发布。Release 正文来自该标签的 CHANGELOG。含预发布后缀的版本标记为 GitHub 预发布，稳定客户端仍读取最新正式版。
-5. 从 Release 下载对应平台的安装包，核对校验值，记录实机首次启动、登录、通知和保留历史的升级结果。私有仓库需要访问权限，浏览器可登录后手动下载。
+4. 汇总任务用客户端内置公钥验证四份更新包签名，并逐项比对更新清单中的签名和下载地址。Release 附件包含四个安装包、两个 macOS 更新压缩包、`latest.json` 和 `SHA256SUMS`。Windows 更新复用 EXE，四份签名内嵌于更新清单。Release 正文顶部按芯片提供安装包直达链接，下方是该标签的 CHANGELOG。预发布版本标记为 GitHub 预发布，稳定客户端仍读取最新正式版。
+5. 从 Release 下载对应平台的安装包，核对校验值，记录实机首次启动、登录、通知和保留历史的升级结果。
 
 ## 本机预览
 

@@ -149,8 +149,15 @@ jobs:
             | if (.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "windows-aarch64", "windows-x86_64"]
               then . else error("Missing desktop platform") end
           ' dist/packages/{macos-release-arm64,macos-release-x86_64,windows-release-arm64,windows-release-x64}/latest.json > dist/release/latest.json
+          # Updaters read signatures from the feed. Publish only after checking the embedded copies.
+          for sig in dist/release/*.sig; do
+            name=$(basename "${sig%.sig}")
+            jq -e --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$name" \
+              --arg signature "$(cat "$sig")" 'any(.platforms[]; .url == $url and .signature == $signature)' dist/release/latest.json >/dev/null
+            rm "$sig"
+          done
           (cd dist/release && sha256sum ./* > SHA256SUMS)
-          node scripts/release-notes.mjs "$RELEASE_TAG" > "$RUNNER_TEMP/release-notes.md"
+          node scripts/release-notes.mjs "$RELEASE_TAG" --downloads > "$RUNNER_TEMP/release-notes.md"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
           args=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease --latest=false); fi

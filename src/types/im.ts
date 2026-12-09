@@ -1,4 +1,5 @@
 import type { MessageKind } from "@/domain/im/message-kind";
+import type { PictureInfo } from "@/domain/im/message-image";
 
 export interface WeiboUser {
   id: number | string;
@@ -30,12 +31,16 @@ export interface WeiboUrlObject {
   object?: {
     object_type?: string;
     display_name?: string;
+    gif_name?: string;
+    pic_ids?: string[];
     object?: {
       display_name?: string;
       image?: { url: string; width?: number; height?: number };
       summary?: string;
       url?: string;
       target_url?: string;
+      gif_name?: string;
+      pic_ids?: string[];
       author?: { display_name?: string };
     };
   };
@@ -66,6 +71,7 @@ export interface WeiboMessage {
   recipient_id?: number;
   media_type?: number;
   fids?: (number | string)[];
+  pic_infos?: PictureInfo[];
   imageUrl?: string;
   type?: number;
   sub_type?: number;

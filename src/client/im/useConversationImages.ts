@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { parseConversationKey } from "@/domain/im/conversation";
-import { getMessageId, resolveImageUrl } from "@/domain/im/message";
-import { isImageAttachment } from "@/domain/im/message-content";
+import { getMessageId, resolveMessageImage } from "@/domain/im/message";
+import type { MessageImageSource } from "@/domain/im/message-image";
 import { classifyMessage } from "@/domain/im/message-kind";
 import type { WeiboMessage } from "@/types/im";
 import { fetchMessages } from "./transport";
 
-interface GalleryImage { id: string; url: string }
+interface GalleryImage { id: string; source: MessageImageSource }
 interface ImageHistory {
   images: GalleryImage[];
   /** Undefined starts at the chat window; null means we reached the beginning. */
@@ -20,8 +20,8 @@ function conversationImages(messages: WeiboMessage[], selectedId?: string): Gall
   for (const message of messages) {
     const id = getMessageId(message);
     if (!id || (id !== selectedId && (message.kind ?? classifyMessage(message)) !== "chat")) continue;
-    const url = isImageAttachment(message) && resolveImageUrl(message);
-    if (url) images.push({ id, url });
+    const source = resolveMessageImage(message);
+    if (source) images.push({ id, source });
   }
   return images;
 }
@@ -34,7 +34,10 @@ export function useConversationImages(accountId: string, conversationKey: string
   const [loadingPrevious, setLoadingPrevious] = useState(false);
   const [previousError, setPreviousError] = useState<string | null>(null);
   const scan = useRef<AbortController | null>(null);
-  useEffect(() => () => scan.current?.abort(), []);
+  useLayoutEffect(() => () => {
+    scan.current?.abort();
+    scan.current = null;
+  }, [selectedId]);
 
   const images = useMemo(() => {
     if (!selectedId) return [];
@@ -45,13 +48,15 @@ export function useConversationImages(accountId: string, conversationKey: string
   }, [messages, selectedId, history.images]);
 
   const selectImage = useCallback((id: string | null) => {
-    scan.current?.abort();
-    scan.current = null;
     setLoadingPrevious(false);
     setPreviousError(null);
     setSelectedId(id);
     if (id === null) setHistory({ images: [] });
   }, []);
+
+  const selectedIndex = images.findIndex(image => image.id === selectedId);
+  // Reset the selection before rendering when a refreshed message loses its image.
+  if (selectedId !== null && selectedIndex < 0) selectImage(null);
 
   const before = history.before === undefined ? chatCursor : history.before;
   async function loadPrevious() {
@@ -94,7 +99,7 @@ export function useConversationImages(accountId: string, conversationKey: string
   }
 
   return {
-    images, selectedId, selectImage, loadingPrevious, previousError,
+    images, selectedIndex, selectImage, loadingPrevious, previousError,
     onLoadPrevious: before && !historyBusy && selectedId && selectedId === images[0]?.id ? loadPrevious : undefined,
   };
 }

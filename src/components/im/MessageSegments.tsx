@@ -8,7 +8,10 @@ import type { MessageTextRun } from "@/domain/im/emoticon";
 import { highlightRanges, type HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
-import { originalMessageImageUrl, weiboFileUrl } from "@/domain/im/message";
+import { weiboFileUrl } from "@/domain/im/message";
+import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
+import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
+import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
 
 /**
@@ -428,19 +431,35 @@ function FileSegment({
   );
 }
 
-function MessageImage({ url, messageId, onOpen }: {
-  url: string; messageId: string; onOpen: (id: string) => void;
+function VisibleMessageImage({ originalUrl, previewUrl }: { originalUrl: string; previewUrl: string }) {
+  const [rendition, setRendition] = React.useState<"original" | "preview" | "failed">("original");
+  if (rendition === "failed") return <span role="status" className="flex h-full items-center justify-center text-xs text-muted-foreground">图片加载失败，点击预览重试</span>;
+  return <>
+    {/* eslint-disable-next-line @next/next/no-img-element -- authenticated message image */}
+    <img src={rendition === "original" ? originalUrl : previewUrl} alt="消息图片" loading="lazy" decoding="async" fetchPriority="low"
+      onError={() => setRendition(rendition === "original" && previewUrl !== originalUrl ? "preview" : "failed")}
+      className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101" />
+    {rendition === "preview" && <span className="absolute bottom-0 inset-x-0 bg-background/90 text-xs">原图加载失败，显示预览图</span>}
+  </>;
+}
+
+function MessageImage({ source, messageId, onOpen }: {
+  source: MessageImageSource; messageId: string; onOpen: (id: string) => void;
 }) {
-  const actions = useImageActions(originalMessageImageUrl(url));
+  const accountId = React.useContext(MessageImageAccount);
+  const { ref, visible } = useVisibleImage(React.useContext(MessageImagesVisible));
+  const original = originalImageSource(source);
+  const actions = useImageActions(original);
+  const originalUrl = messageImageUrl(original, accountId);
+  const previewUrl = source.kind === "url" && source.previewUrl
+    ? messageImageUrl({ kind: "url", url: source.previewUrl }, accountId) : messageImageUrl(source, accountId);
   return (
     <>
       <ImageActionMenu actions={actions} trigger={
         <Button type="button" variant="ghost" data-slot="message-image" onClick={() => onOpen(messageId)}
           title="点击放大预览" className="mt-1.5 h-auto w-48 max-w-full flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary">
-          <span className="relative block aspect-4/3 w-full overflow-hidden bg-muted">
-            {/* eslint-disable-next-line @next/next/no-img-element -- authenticated message image */}
-            <img src={toProxiedUrl(url)} alt="消息图片" loading="lazy" decoding="async" fetchPriority="low"
-              className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101" />
+          <span ref={ref} className="relative block aspect-4/3 w-full overflow-hidden bg-muted">
+            {visible && <VisibleMessageImage key={originalUrl + "|" + previewUrl} originalUrl={originalUrl} previewUrl={previewUrl} />}
           </span>
         </Button>
       } />
@@ -503,7 +522,8 @@ export function MessageSegments({
         }
 
         if (segment.kind === "image") {
-          return <MessageImage key={segmentIndex} url={segment.url} messageId={messageId} onOpen={onOpenImage} />;
+          const identity = segment.source.kind === "pid" ? segment.source.pid : segment.source.url;
+          return <MessageImage key={`${segmentIndex}-${identity}`} source={segment.source} messageId={messageId} onOpen={onOpenImage} />;
         }
 
         if (segment.kind === "video") {

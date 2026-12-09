@@ -49,6 +49,7 @@ import {
 import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
+import { MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
 import {
   MessageBubble,
   MessageNotice,
@@ -1015,6 +1016,8 @@ export const MessagePane = React.memo(function MessagePane({
   const isMuted = contact.isMuted;
 
   return (
+    <MessageImageAccount value={accountId}>
+    <MessageImagesVisible value={viewer.selectedIndex < 0}>
     <main
       ref={paneRef}
       data-testid="message-pane"
@@ -1437,7 +1440,7 @@ export const MessagePane = React.memo(function MessagePane({
 
       <ImageViewerModal
         images={viewer.images}
-        selectedId={viewer.selectedId}
+        index={viewer.selectedIndex}
         onSelect={viewer.selectImage}
         onClose={() => viewer.selectImage(null)}
         onLoadPrevious={viewer.onLoadPrevious}
@@ -1445,5 +1448,7 @@ export const MessagePane = React.memo(function MessagePane({
         previousError={viewer.previousError}
       />
     </main>
+    </MessageImagesVisible>
+    </MessageImageAccount>
   );
 });

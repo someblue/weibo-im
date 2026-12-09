@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RotateCcw, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { openOriginalMessageImage } from "@/client/im/image-actions";
-import { originalMessageImageUrl } from "@/domain/im/message";
+import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
+import { MessageImageAccount, messageImageUrl } from "@/client/im/message-image";
+import { usePageVisible } from "@/client/im/useVisibleImage";
 import { Spinner } from "@/components/ui/spinner";
 
 import { Button } from "@/components/ui/button";
@@ -18,8 +20,8 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface ImageViewerModalProps {
-  images: readonly { id: string; url: string }[];
-  selectedId: string | null;
+  images: readonly { id: string; source: MessageImageSource }[];
+  index: number;
   onSelect: (id: string) => void;
   onClose: () => void;
   onLoadPrevious?: () => void;
@@ -70,12 +72,17 @@ function ViewerAction({
   );
 }
 
-function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, loadingPrevious, previousError }: {
-  imageUrl: string; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
+function ImageViewerContent({ source, onClose, previous, next, index, total, loadingPrevious, previousError }: {
+  source: MessageImageSource; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
   loadingPrevious?: boolean; previousError?: string | null;
 }) {
-  const originalUrl = originalMessageImageUrl(imageUrl);
-  const actions = useImageActions(originalUrl);
+  const accountId = useContext(MessageImageAccount);
+  const pageVisible = usePageVisible();
+  const originalSource = originalImageSource(source);
+  const imageUrl = messageImageUrl(source.kind === "url" && source.previewUrl
+    ? { kind: "url", url: source.previewUrl } : source, accountId);
+  const originalUrl = messageImageUrl(originalSource, accountId);
+  const actions = useImageActions(originalSource);
   const [rendition, setRendition] = useState<"original" | "preview" | "failed">("original");
   const [pixels, setPixels] = useState<{ width: number; height: number } | null>(null);
   const [original, setOriginal] = useState<{ url: string; busy: boolean; error?: string } | null>(null);
@@ -87,9 +94,9 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
   const dragStartRef = useRef({ x: 0, y: 0 });
   const pressedMask = useRef(false);
   // Keep the dialog and its focused controls mounted while resetting the next photo's transform.
-  const [viewedUrl, setViewedUrl] = useState(imageUrl);
-  if (viewedUrl !== imageUrl) {
-    setViewedUrl(imageUrl);
+  const [viewedUrl, setViewedUrl] = useState(originalUrl);
+  if (viewedUrl !== originalUrl) {
+    setViewedUrl(originalUrl);
     setScale(1);
     setRotation(0);
     setPosition({ x: 0, y: 0 });
@@ -184,12 +191,12 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
     }
   };
 
-  const proxiedUrl = `/api/avatar?url=${encodeURIComponent(rendition === "original" ? originalUrl : imageUrl)}`;
+  const proxiedUrl = rendition === "original" ? originalUrl : imageUrl;
   async function openOriginal() {
     const pending = { url: imageUrl, busy: true };
     setOriginal(pending);
     try {
-      await openOriginalMessageImage(originalUrl);
+      await openOriginalMessageImage(originalSource, accountId);
       setOriginal(current => current === pending ? null : current);
     } catch (error) {
       setOriginal(current => current === pending ? {
@@ -238,7 +245,7 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
           }}
           className="pointer-events-none flex shrink-0 items-center justify-center"
         >
-          {rendition !== "failed" && <ImageActionMenu actions={actions} trigger={
+          {pageVisible && rendition !== "failed" && <ImageActionMenu actions={actions} trigger={
             // eslint-disable-next-line @next/next/no-img-element -- authenticated message image
             <img
               key={proxiedUrl}
@@ -323,8 +330,7 @@ function ImageViewerContent({ imageUrl, onClose, previous, next, index, total, l
   );
 }
 
-export function ImageViewerModal({ images, selectedId, onSelect, onClose, onLoadPrevious, loadingPrevious, previousError }: ImageViewerModalProps) {
-  const index = images.findIndex(image => image.id === selectedId);
+export function ImageViewerModal({ images, index, onSelect, onClose, onLoadPrevious, loadingPrevious, previousError }: ImageViewerModalProps) {
   if (index < 0) return null;
 
   return (
@@ -336,7 +342,7 @@ export function ImageViewerModal({ images, selectedId, onSelect, onClose, onLoad
         }
       }}
     >
-      <ImageViewerContent imageUrl={images[index].url} onClose={onClose}
+      <ImageViewerContent source={images[index].source} onClose={onClose}
         index={index} total={images.length}
         previous={index > 0 ? () => onSelect(images[index - 1].id) : onLoadPrevious}
         loadingPrevious={loadingPrevious} previousError={previousError}

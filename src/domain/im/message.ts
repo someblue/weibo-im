@@ -1,6 +1,7 @@
 import { WeiboMessage } from "@/types/im";
 import { classifyMessage, recallTombstoneText } from "./message-kind";
 import { areStructurallyEqual } from "./structural-equality";
+import { collectionPictureId, parsePictureInfos, type MessageImageSource } from "./message-image";
 
 export function getMessageId(message: WeiboMessage): string {
   if (message.id !== undefined && message.id !== null) {
@@ -118,10 +119,12 @@ export function getBoundedMessageWindow(
 }
 
 /** The image-bearing fields of an upstream record; raw and normalized messages both satisfy it. */
-export interface MessageImageSource {
+export interface MessageImageFields {
   media_type?: number;
   imageUrl?: string;
   fids?: (number | string)[];
+  pic_infos?: unknown;
+  url_objects?: WeiboMessage["url_objects"];
 }
 
 export const VIDEO_MEDIA_TYPE = 10;
@@ -142,13 +145,32 @@ export function originalMessageImageUrl(source: string): string {
 }
 
 /** Video bytes and their poster use separate file IDs. */
-export function resolveImageUrl(message: MessageImageSource): string | undefined {
+export function resolveImageUrl(message: MessageImageFields): string | undefined {
   if (message.media_type === VIDEO_MEDIA_TYPE) return undefined;
   if (message.imageUrl) {
     return message.imageUrl;
   }
   if (message.fids && message.fids.length > 0) {
     return weiboFileUrl(message.fids[0]);
+  }
+  return undefined;
+}
+
+/** One image attachment per message, matching the existing gallery identity contract. */
+export function resolveMessageImage(message: MessageImageFields): MessageImageSource | undefined {
+  if (message.media_type === VIDEO_MEDIA_TYPE || message.media_type === 5) return undefined;
+  const picture = parsePictureInfos(message.pic_infos)?.[0];
+  // A thumbnail can be a static poster of an animated original. Use the address WebIM supplies,
+  // rather than trying to derive an original from the thumbnail filename.
+  const url = picture?.original_pic ?? picture?.bmiddle_pic ?? picture?.thumbnail_pic;
+  if (url) return { kind: "url", url, previewUrl: picture?.thumbnail_pic ?? picture?.bmiddle_pic };
+  for (const object of message.url_objects ?? []) {
+    const pid = collectionPictureId(object);
+    if (pid) return { kind: "pid", pid };
+  }
+  if (message.imageUrl || message.media_type === undefined || message.media_type === 1) {
+    const url = resolveImageUrl(message);
+    if (url) return { kind: "url", url, originalUrl: originalMessageImageUrl(url) };
   }
   return undefined;
 }

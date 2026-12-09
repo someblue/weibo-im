@@ -6,6 +6,7 @@ import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
 import { quoteMessage, splitGroupReply } from "@/domain/im/message-quote";
+import { parsePictureInfos } from "@/domain/im/message-image";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -161,6 +162,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
    * convenience URL for pictures, but leave typed non-images to resolve their own attachment URL.
    */
   const imageUrl = isImageAttachment(rawMessage) ? resolveImageUrl(rawMessage) : undefined;
+  const pic_infos = parsePictureInfos(rawMessage.pic_infos);
 
   // One classification, projected into the two legacy booleans the CLI and the existing UI still
   // read. They can never contradict each other again, because they are two views of one value.
@@ -191,6 +193,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     recipient_id: recipientIdNumber,
     media_type: rawMessage.media_type,
     fids: rawMessage.fids,
+    ...(pic_infos ? { pic_infos } : {}),
     ...(rawMessage.media_type === VIDEO_MEDIA_TYPE && rawMessage.annotations?.video_pic_fid
       ? { annotations: { video_pic_fid: rawMessage.annotations.video_pic_fid } } : {}),
     imageUrl,

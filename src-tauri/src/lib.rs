@@ -1,4 +1,5 @@
 mod agent_settings;
+mod image_clipboard;
 mod login;
 mod login_env;
 mod login_flow;
@@ -39,6 +40,7 @@ pub fn run() {
                 .build(),
         );
     let app = builder
+        .manage(image_clipboard::ClipboardFile::default())
         .manage(update::PendingUpdate::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -48,6 +50,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             update::check_desktop_update,
+            image_clipboard::copy_original_image,
             update::install_desktop_update,
             login::start_weibo_login,
             login::renew_weibo_session,

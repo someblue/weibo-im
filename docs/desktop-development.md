@@ -91,6 +91,7 @@ pnpm test:desktop
 
 ## 阅读入口
 
+- 对标微博原版时，按[桌面功能的官方基准](development-workflow.md#桌面功能的官方基准)选取验收条件。[动图实测对照表](testing/2026-12-09-animated-media.md)按发送来源列出了气泡、预览、保存和粘贴的差别。
 - 本机群提醒规则、微博账号通知设置，以及 Android 与桌面接口的实测结果见[群消息提醒与特别关注](group-notifications.md)。
 - `docs/adr/0001-conversation-consistency.md`：历史需求、根因、边界、不变量、取舍。
 - `docs/adr/0002-desktop-runtime.md`：独立桌面运行时决策及发布门槛。

@@ -51,7 +51,7 @@ export async function setupDeterministicMocks(
    * square, a message attachment comes back landscape. A screenshot now shows whether the bytes
    * arrived, and `naturalWidth` in the specs proves the browser actually decoded them.
    */
-  await page.route("**/api/avatar*", async (route: Route, requestItem: Request) => {
+  await page.route(/\/api\/(?:avatar|message-image)\?/, async (route: Route, requestItem: Request) => {
     const target = new URL(requestItem.url()).searchParams.get("url") ?? "";
     const label = decodeURIComponent(target).split("/").pop()?.split("?")[0] ?? "image";
     const isAttachment = /msget|\.(jpg|jpeg|png|gif|webp)$/i.test(label);

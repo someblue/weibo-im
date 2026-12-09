@@ -146,7 +146,7 @@ describe("buildMessageBody", () => {
     expect(segments).toHaveLength(2);
     expect(segments[0]).toEqual({ kind: "text", text: "早上发的这三个都不错" });
     expect(segments[1].kind).toBe("image");
-    expect(segments[1]).toMatchObject({ url: expect.stringContaining("fid_stream_4444") });
+    expect(segments[1]).toMatchObject({ source: { url: expect.stringContaining("fid_stream_4444") } });
   });
 
   it("renders a non-image attachment as a file, not as a broken image", () => {
@@ -211,7 +211,7 @@ describe("buildMessageBody", () => {
       imageUrl: "https://custom.example.com/photo.jpg",
       fids: ["fid_ignored"],
     });
-    expect(segments).toEqual([{ kind: "image", url: "https://custom.example.com/photo.jpg" }]);
+    expect(segments).toEqual([{ kind: "image", source: { kind: "url", url: "https://custom.example.com/photo.jpg", originalUrl: "https://custom.example.com/photo.jpg" } }]);
   });
 
   it("drops a placeholder body only when there is an image to replace it with", () => {
@@ -225,7 +225,7 @@ describe("buildMessageBody", () => {
   it("treats every known placeholder spelling the same way", () => {
     for (const placeholder of ["分享图片", "「图片」", "[图片]", "图片"]) {
       expect(buildMessageBody({ content: placeholder, fids: ["fid_1"] })).toEqual([
-        { kind: "image", url: expect.stringContaining("fid_1") },
+        { kind: "image", source: { kind: "url", url: expect.stringContaining("fid_1"), originalUrl: expect.stringContaining("imageType=origin") } },
       ]);
       expect(buildMessageBody({ content: placeholder })).toEqual([
         { kind: "text", text: placeholder },

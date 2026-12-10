@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as getContacts } from "@/app/api/weibo/contacts/route";
+import { fetchContacts } from "@/client/im/transport";
 import { GET as getGroupNotifications } from "@/app/api/weibo/group-notifications/route";
 import { GET as getMessages } from "@/app/api/weibo/messages/route";
 import { GET as getPoll } from "@/app/api/weibo/poll/route";
@@ -191,6 +192,43 @@ describe("Route Integration Contracts", () => {
   describe("Read-Through Envelope", () => {
     beforeEach(() => {
       process.env.WEIBO_COOKIE = "fake-test-only";
+    });
+
+    it.each([
+      { name: "empty", types: [] },
+      { name: "fully filtered", types: [12, 3, 13] },
+    ])("serves the last $name contacts snapshot through an outage", async ({ types }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const upstream = vi.fn()
+          .mockResolvedValueOnce(new Response(null, { status: 503 }))
+          .mockResolvedValueOnce(Response.json({
+            contacts: types.map(type => ({ user: { id: 100 + type, type } })),
+          }))
+          .mockResolvedValueOnce(new Response(null, { status: 503 }))
+          .mockResolvedValueOnce(Response.json({ error_code: 21301, error: "Auth failed" }));
+        global.fetch = vi.fn(async input => String(input) === "/api/weibo/contacts" ? getContacts() : upstream());
+
+        await expect(fetchContacts()).rejects.toMatchObject({ status: 502, code: "UPSTREAM_ERROR" });
+        const fetchedAt = Math.floor(Date.now() / 1000);
+        const success = await fetchContacts();
+        expect(success).toMatchObject({ contacts: [], upstream: { status: "ok", fetchedAt } });
+        vi.setSystemTime(Date.now() + 2999);
+        expect(await fetchContacts()).toEqual(success);
+        expect(upstream).toHaveBeenCalledTimes(2);
+
+        vi.setSystemTime(Date.now() + 1);
+        for (const code of ["UPSTREAM_ERROR", "SESSION_EXPIRED"]) {
+          expect(await fetchContacts()).toMatchObject({
+            contacts: [], upstream: { status: "unreachable", fetchedAt, error: { code } },
+          });
+        }
+        expect(upstream).toHaveBeenCalledTimes(4);
+        delete process.env.WEIBO_COOKIE;
+        await expect(fetchContacts()).rejects.toMatchObject({ status: 401, code: "SESSION_MISSING" });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("labels a successful read as reachable and drops the provenance field", async () => {

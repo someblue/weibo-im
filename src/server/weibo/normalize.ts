@@ -2,6 +2,7 @@ import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } 
 import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domain/im/message-kind";
 import { isImageAttachment } from "@/domain/im/message-content";
 import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
+import { isArchivableContactType } from "@/domain/im/conversation";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
@@ -248,10 +249,7 @@ export function filterAndNormalizeContacts(
     if (userIdNumber <= 0) {
       return false;
     }
-    if (targetUser.type === 12 || targetUser.type === 3) {
-      return false;
-    }
-    return true;
+    return isArchivableContactType(targetUser.type);
   });
 
   return validContacts.map((contact) => {
@@ -265,7 +263,7 @@ export function filterAndNormalizeContacts(
       avatar_large: canonicalizePublicAvatarUrl(targetUser.avatar_large) || profileImageUrl,
       verified: Boolean(targetUser.verified),
       verified_type: targetUser.verified_type,
-      type: targetUser.type,
+      type: targetUser.type ?? 1,
       remindSetting: targetUser.remindSetting,
       creator: targetUser.creator,
       admins: targetUser.admins,

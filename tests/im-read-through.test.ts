@@ -16,6 +16,7 @@ import {
   getDatabase,
   listRanges,
   listStoredContacts,
+  readSyncState,
   replaceContactsSnapshot,
   mergeRange,
   messageOrdFromId,
@@ -893,6 +894,80 @@ describe("contacts read-through", () => {
 
     const result = await readContacts(SESSION);
     expect(result.contacts[0].message.sender_screen_name).toBe("Example Member");
+  });
+
+  it("keeps private and group chats in order when a virtual folder shares a private chat ID", async () => {
+    const legacy = contactRecord("404", 1, 0);
+    installUpstream([], { contacts: [
+      contactRecord("303", 1, 4),
+      contactRecord("303", 13, 99),
+      contactRecord("101", 2, 2),
+      { ...legacy, user: { id: legacy.user.id } },
+    ] });
+
+    const { contacts } = await readContacts(SESSION);
+    expect(contacts.map(({ user, unread_count }) => [user.id, user.type, unread_count])).toEqual([
+      ["303", 1, 4], ["101", 2, 2], ["404", 1, 0],
+    ]);
+  });
+
+  it("skips unsupported contacts in a cached snapshot when upstream is unavailable", async () => {
+    const cached = [contactRecord("303", 13, 99), contactRecord("101", 2, 2)];
+    replaceContactsSnapshot(SESSION.accountId, cached.map((contact, position) => ({
+      conversationKey: position === 0 ? "dm:303" : "group:101",
+      rawJson: JSON.stringify(contact), unreadCount: contact.unread_count,
+      position, lastMessageId: null, lastMessageOrd: null,
+    })), 100);
+    installUpstream([], { status: 503 });
+
+    const result = await readContacts(SESSION);
+    expect(result.upstream).toMatchObject({ status: "unreachable", fetchedAt: null });
+    expect(result.contacts.map(contact => contact.user.id)).toEqual(["101"]);
+  });
+
+  it("serves an empty snapshot after reopening the SQLite file", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "contacts-restart-"));
+    vi.stubEnv("WEIBO_IM_DB", path.join(directory, "store.sqlite"));
+    try {
+      resetStoreForTests();
+      installUpstream([], { contacts: [contactRecord("101", 12, 3)] });
+      const { upstream: { fetchedAt } } = await readContacts(SESSION);
+      expect(fetchedAt).toEqual(expect.any(Number));
+
+      resetStoreForTests();
+      const outage = installUpstream([], { status: 503 });
+      expect(await readContacts(SESSION)).toMatchObject({
+        contacts: [], upstream: { status: "unreachable", fetchedAt, error: { code: "UPSTREAM_ERROR" } },
+      });
+      expect(outage.calls).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+      resetStoreForTests();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls back a replacement when its sync marker fails and retries immediately", async () => {
+    useFrozenClock();
+    try {
+      installUpstream([], { contacts: [contactRecord("303", 1, 4)] });
+      const original = await readContacts(SESSION);
+      const scope = `contacts:${SESSION.accountId}`;
+      advanceClock(4000);
+      getDatabase().exec(`create temp trigger reject_sync before insert on sync_state
+        begin select raise(abort, 'sync write failed'); end`);
+      const replacement = installUpstream([], { contacts: [contactRecord("101", 2, 2)] });
+      await expect(readContacts(SESSION)).rejects.toThrow("sync write failed");
+      expect(listStoredContacts(SESSION.accountId).map(row => row.conversationKey)).toEqual(["dm:303"]);
+      expect(countMessages(SESSION.accountId, "group:101")).toBe(0);
+      expect(readSyncState(scope)).toBe(original.upstream.fetchedAt);
+
+      getDatabase().exec("drop trigger reject_sync");
+      expect((await readContacts(SESSION)).contacts.map(contact => contact.user.id)).toEqual(["101"]);
+      expect(replacement.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("mirrors the latest snapshot and drops conversations it no longer contains", async () => {

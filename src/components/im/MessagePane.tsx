@@ -22,7 +22,9 @@ import {
   Volume2,
 } from "lucide-react";
 import type { DesktopGroupReminder } from "@/types/im";
-import { GroupNotificationSettings } from "./GroupNotificationSettings";
+import { NoticeActionMenu } from "./NoticeActionMenu";
+import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
+import { filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { Button } from "@/components/ui/button";
 import {
@@ -137,6 +139,7 @@ interface MessagePaneProps {
   openingLatestId: string | null;
   onLoadHistory: () => void;
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
+  onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
@@ -156,7 +159,7 @@ export const MessagePane = React.memo(function MessagePane({
   accountId,
   contact,
   conversationKey,
-  messages,
+  messages: history,
   loading,
   loadingHistory,
   hasMoreHistory,
@@ -169,6 +172,7 @@ export const MessagePane = React.memo(function MessagePane({
   onLoadHistory,
   onToggleMute,
   onSaveDesktopReminder,
+  onBannerFilterSaved,
   onMarkRead,
   onRetryMessages,
   jumpToMessageId,
@@ -181,6 +185,14 @@ export const MessagePane = React.memo(function MessagePane({
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
+  const scope = JSON.stringify([accountId, conversationKey]);
+  const settings = useRef<GroupSettingsActions>(null);
+  const [reveal, setReveal] = useState<{ scope: string; id: string; reason: string } | null>(null);
+  const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
+  const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
+    ? history.filter(message => !message.summaryOnly || !hidesBanner(filter, message)) : history, [filter, history]);
+  const messages = useMemo(() => filter?.enabled ? history.filter(m => !hidesBanner(filter, m) ||
+    (!m.summaryOnly && reveal?.scope === scope && reveal.id === getMessageId(m))) : history, [filter, history, reveal, scope]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -243,8 +255,15 @@ export const MessagePane = React.memo(function MessagePane({
   }, [messages]);
   const hasUnreadAtOpen = initialUnreadCount > 0;
   const unreadBoundaryIndex = useMemo(
-    () => openingUnreadIndex(messages, openingLatestId, initialUnreadCount),
-    [messages, openingLatestId, initialUnreadCount]
+    () => {
+      if (!filter?.enabled) return openingUnreadIndex(messages, openingLatestId, initialUnreadCount);
+      const end = history.findIndex(m => getMessageId(m) === openingLatestId);
+      if (end < 0) return -1;
+      const eligible = history.slice(0, end + 1).filter(m => !hidesBanner(filter, m));
+      const start = openingUnreadIndex(eligible, eligible.length ? getMessageId(eligible[eligible.length - 1]) : null, initialUnreadCount);
+      return start < 0 ? -1 : messages.indexOf(eligible[start]);
+    },
+    [messages, history, filter, openingLatestId, initialUnreadCount]
   );
   const isJumpPillVisible =
     hasUnreadAtOpen &&
@@ -254,9 +273,9 @@ export const MessagePane = React.memo(function MessagePane({
   const isSearchPending = searchOpen && searchQuery.trim() !== executedSearchQuery.trim();
   const candidateMatches = useMemo(
     () => (searchOpen
-      ? searchLoadedMessages(messages, executedSearchQuery, SEARCH_RESULT_LIMIT + 1)
+      ? searchLoadedMessages(searchableHistory, executedSearchQuery, SEARCH_RESULT_LIMIT + 1)
       : []),
-    [executedSearchQuery, messages, searchOpen]
+    [executedSearchQuery, searchableHistory, searchOpen]
   );
   const searchResultsLimited = candidateMatches.length > SEARCH_RESULT_LIMIT;
   const matches = isSearchPending ? [] : candidateMatches.slice(0, SEARCH_RESULT_LIMIT);
@@ -484,6 +503,7 @@ export const MessagePane = React.memo(function MessagePane({
   useLayoutEffect(() => {
     if (scrollIntentConversationRef.current === conversationKey) return;
     scrollIntentConversationRef.current = conversationKey;
+    setReveal(null);
     advanceScrollIntent("conversation-change");
     positionedConversationRef.current = null;
     setPinnedToBottom(true, "conversation-reset");
@@ -812,6 +832,7 @@ export const MessagePane = React.memo(function MessagePane({
   };
 
   const handleCloseSearch = useCallback(() => {
+    setReveal(current => current?.reason === "search-result" ? null : current);
     setSearchOpen(false);
     setSearchQuery("");
     setExecutedSearchQuery("");
@@ -849,19 +870,28 @@ export const MessagePane = React.memo(function MessagePane({
   }, [advanceScrollIntent, focusMessageIndex]);
 
   const handleJumpToMatch = useCallback((match: SearchMatch) => {
-    if (match.messageId) jumpToMessage(match.index, match.messageId, "search-result");
-  }, [jumpToMessage]);
+    if (match.messageId) setReveal({ scope, id: match.messageId, reason: "search-result" });
+  }, [scope]);
+
+  const positionedReveal = useRef<typeof reveal>(null);
+  useLayoutEffect(() => {
+    if (!reveal || reveal.scope !== scope || positionedReveal.current === reveal) return;
+    const index = messages.findIndex(m => getMessageId(m) === reveal.id);
+    if (index < 0) return;
+    positionedReveal.current = reveal;
+    jumpToMessage(index, reveal.id, reveal.reason);
+  }, [messages, scope, reveal, jumpToMessage]);
 
   useEffect(() => {
     if (!jumpToMessageId) return;
-    const index = messages.findIndex(message => getMessageId(message) === jumpToMessageId);
+    const index = history.findIndex(message => getMessageId(message) === jumpToMessageId);
     if (index < 0) return;
     const frame = requestAnimationFrame(() => {
-      jumpToMessage(index, jumpToMessageId, "agent-reference");
+      setReveal({ scope, id: jumpToMessageId, reason: "agent-reference" });
       onMessageJump?.();
     });
     return () => cancelAnimationFrame(frame);
-  }, [jumpToMessage, jumpToMessageId, messages, onMessageJump]);
+  }, [scope, jumpToMessageId, history, onMessageJump]);
 
   const handleShowOlderWindow = useCallback(() => {
     if (renderedWindow.start <= 0) return;
@@ -1058,8 +1088,16 @@ export const MessagePane = React.memo(function MessagePane({
             <Search className="h-3.5 w-3.5" />
           </Button>
 
-          {isGroup ? <GroupNotificationSettings key={accountId + conversationKey} accountId={accountId}
-            id={String(contact.user.id)} name={contact.user.name} onSaved={onToggleMute} reminder={desktopReminderDraft(contact)} onSaveDesktop={onSaveDesktopReminder} /> : <Button
+          {isGroup ? <GroupSettings ref={settings} key={scope} accountId={accountId} id={String(contact.user.id)}
+            name={contact.user.name} filter={filter} onFilterSaved={(account, group, next) => {
+              setReveal(current => current?.scope === scope ? null : current);
+              onBannerFilterSaved(account, group, next);
+              requestAnimationFrame(() => {
+                if (document.activeElement === document.body && paneRef.current?.dataset.conversationKey === "group:" + group)
+                  streamContainerRef.current?.focus({ preventScroll: true });
+              });
+            }}
+            onSaved={onToggleMute} reminder={desktopReminderDraft(contact)} onSaveDesktop={onSaveDesktopReminder} /> : <Button
             type="button"
             size="sm"
             variant={isMuted ? "destructive" : "outline"}
@@ -1113,7 +1151,7 @@ export const MessagePane = React.memo(function MessagePane({
         onChoose={chooseQuote} onClose={closeQuote} />}
       {searchOpen && (
         <MessageSearch
-          messages={messages}
+          messages={searchableHistory}
           query={searchQuery}
           matches={matches}
           activeIndex={safeMatchIndex}
@@ -1244,6 +1282,7 @@ export const MessagePane = React.memo(function MessagePane({
           ref={streamContainerRef}
           onScroll={handleScroll}
           onWheel={handleWheel}
+          tabIndex={-1}
           role="log"
           aria-live="polite"
           style={{ overflowAnchor: "none" }}
@@ -1349,6 +1388,23 @@ export const MessagePane = React.memo(function MessagePane({
             };
             const isNotice = kind === "system-notice" || kind === "join-notice";
 
+            const noticeMenu = isGroup && (isNotice || kind === "recalled" && !messageItem.hasRecallArchive);
+            const banner = noticeMenu ? filterableBanner(messageItem) : undefined;
+            const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
+            const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
+              <MessageBubble
+                onReply={onReply}
+                onLike={onLike}
+                onOpenQuote={setQuoteRequest}
+                knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
+                message={messageItem}
+                presentation={presentation}
+                currentUser={currentUser}
+                highlightQuery={highlightQuery}
+                onOpenImage={viewer.selectImage}
+              />
+            );
+
             return (
               <React.Fragment key={messageIdentifier}>
                 {isDayStart && (
@@ -1380,25 +1436,8 @@ export const MessagePane = React.memo(function MessagePane({
                   </div>
                 )}
 
-                {isNotice ? (
-                  <MessageNotice
-                    message={messageItem}
-                    presentation={presentation}
-                    highlightQuery={highlightQuery}
-                  />
-                ) : (
-                  <MessageBubble
-                    onReply={onReply}
-                    onLike={onLike}
-                    onOpenQuote={setQuoteRequest}
-                    knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
-                    message={messageItem}
-                    presentation={presentation}
-                    currentUser={currentUser}
-                    highlightQuery={highlightQuery}
-                    onOpenImage={viewer.selectImage}
-                  />
-                )}
+                {noticeMenu ? <NoticeActionMenu choice={choice} hidden={!!banner && !!filter?.keys.includes(banner.key)}
+                  onToggle={value => settings.current?.toggleBanner(value)}>{row}</NoticeActionMenu> : row}
               </React.Fragment>
             );
           })}

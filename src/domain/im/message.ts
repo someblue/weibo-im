@@ -238,6 +238,7 @@ export function mergeMessages(
         const mergedMessage: WeiboMessage = message.hasRecallArchive !== undefined ? message : {
           ...previousMessage,
           ...message,
+          summaryOnly: message.summaryOnly,
           text: resolvedText,
           content: resolvedContent,
           kind: resolvedKind,

@@ -2,6 +2,7 @@
 
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
+import { MessageActionMenu, menuItemStyle } from "./MessageActionMenu";
 import { Copy, Download } from "lucide-react";
 import { copyMessageImage, prepareClipboardImage, saveMessageImage } from "@/client/im/image-actions";
 import type { MessageImageSource } from "@/domain/im/message-image";
@@ -62,20 +63,12 @@ export function ImageActionMenu({ trigger, actions }: {
   trigger: ReactElement;
   actions: ReturnType<typeof useImageActions>;
 }) {
-  const itemStyle = "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground";
   return (
-    <ContextMenu.Root onOpenChange={actions.menuChanged}>
-      <ContextMenu.Trigger render={trigger} />
-      <ContextMenu.Portal>
-        <ContextMenu.Positioner className="z-[70]" sideOffset={2}>
-          <ContextMenu.Popup aria-label="图片操作" className="min-w-32 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg">
-            <ContextMenu.Item className={itemStyle} disabled={!actions.canCopy} onClick={actions.copy}>
-              <Copy className="size-4" />{actions.canCopy ? "复制图片" : actions.prepareError ? "原图读取失败，请重新打开菜单" : "正在读取原图…"}
-            </ContextMenu.Item>
-            <ContextMenu.Item className={itemStyle} onClick={actions.save}><Download className="size-4" />保存图片</ContextMenu.Item>
-          </ContextMenu.Popup>
-        </ContextMenu.Positioner>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+    <MessageActionMenu trigger={trigger} label="图片操作" onOpenChange={actions.menuChanged}>
+      <ContextMenu.Item className={menuItemStyle} disabled={!actions.canCopy} onClick={actions.copy}>
+        <Copy className="size-4" />{actions.canCopy ? "复制图片" : actions.prepareError ? "原图读取失败，请重新打开菜单" : "正在读取原图…"}
+      </ContextMenu.Item>
+      <ContextMenu.Item className={menuItemStyle} onClick={actions.save}><Download className="size-4" />保存图片</ContextMenu.Item>
+    </MessageActionMenu>
   );
 }

@@ -80,6 +80,7 @@ export default function Home() {
     sessionChanged,
     toggleMute,
     saveDesktopReminder,
+    bannerFilterSaved,
   } = useImController({
     settings,
     onToast: addToast,
@@ -223,6 +224,7 @@ export default function Home() {
           // forwarded into it as one.
           onExtendHistory={handleExtendHistory}
           onSaveDesktopReminder={saveDesktopReminder}
+          onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}
           onMarkRead={markCurrentConversationAsRead}
           onRetryMessages={retryActiveConversationMessages}

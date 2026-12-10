@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import type { DesktopGroupReminder } from "@/types/im";
 import { MemberPicker } from "./MemberPicker";
 
@@ -12,7 +12,7 @@ type Props = {
   close: () => void; accountSettings: ReactNode;
 };
 
-export function DesktopReminderEditor({ accountId, id, name, reminder, onSaveDesktop, close, accountSettings }: Props) {
+export function DesktopReminderEditor({ accountId, id, reminder, onSaveDesktop, close, accountSettings }: Props) {
   const [rule, setRule] = useState(reminder);
   const [picking, setPicking] = useState(false);
   const [input, setInput] = useState("");
@@ -28,8 +28,8 @@ export function DesktopReminderEditor({ accountId, id, name, reminder, onSaveDes
       close();
     } catch { setError("未能保存，请重新打开群通知后再试。"); }
   }
-  return <DialogContent className="max-h-[88dvh]">
-    <div className="pr-5"><DialogTitle>这台设备上的群通知</DialogTitle><DialogDescription className="mt-1 truncate text-sm">{name}</DialogDescription></div>
+  return <section aria-label="这台设备上的群通知" className="space-y-4">
+    <h3 className="font-medium">这台设备上的群通知</h3>
     <div className="min-h-0 space-y-4 overflow-y-auto">
       <fieldset className="divide-y rounded-lg border">
         <legend className="sr-only">通知方式</legend>
@@ -69,5 +69,5 @@ export function DesktopReminderEditor({ accountId, id, name, reminder, onSaveDes
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>
     <DialogFooter><Button variant="outline" onClick={close}>取消</Button><Button onClick={save}>保存</Button></DialogFooter>
-  </DialogContent>;
+  </section>;
 }

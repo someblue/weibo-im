@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DesktopGroupReminder } from "@/types/im";
 import { DesktopReminderEditor } from "./DesktopReminderEditor";
-import { Bell, ChevronRight, ExternalLink } from "lucide-react";
+import { ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import {
@@ -39,21 +39,17 @@ async function requestGroup(accountId: string, id: string, signal?: AbortSignal,
 }
 
 export function GroupNotificationSettings(props: Props & {
-  reminder: DesktopGroupReminder;
+  close: () => void; reminder: DesktopGroupReminder;
   onSaveDesktop: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [accountSettings, setAccountSettings] = useState(false);
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger render={<Button size="sm" variant="outline" />}><Bell />群通知</DialogTrigger>
-    {open && <DesktopReminderEditor {...props} close={() => setOpen(false)} accountSettings={
-      <Dialog open={accountSettings} onOpenChange={value => { if (!saving) setAccountSettings(value); }}>
-        <DialogTrigger render={<Button variant="ghost" size="sm" className="px-0 text-sm text-muted-foreground" />}>微博账号通知设置<ChevronRight /></DialogTrigger>
-        {accountSettings && <GroupEditor {...props} saving={saving} setSaving={setSaving} close={() => setAccountSettings(false)} />}
-      </Dialog>
-    } />}
-  </Dialog>;
+  return <DesktopReminderEditor {...props} accountSettings={
+    <Dialog open={accountSettings} onOpenChange={value => { if (!saving) setAccountSettings(value); }}>
+      <DialogTrigger render={<Button variant="ghost" size="sm" className="px-0 text-sm text-muted-foreground" />}>微博账号通知设置<ChevronRight /></DialogTrigger>
+      {accountSettings && <GroupEditor {...props} saving={saving} setSaving={setSaving} close={() => setAccountSettings(false)} />}
+    </Dialog>
+  } />;
 }
 
 function GroupEditor({ accountId, id, name, onSaved, saving, setSaving, close }: Props & {

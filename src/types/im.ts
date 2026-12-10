@@ -1,5 +1,6 @@
 import type { MessageKind } from "@/domain/im/message-kind";
 import type { PictureInfo } from "@/domain/im/message-image";
+import type { BannerClass, BannerFilter } from "@/domain/im/banner-filter";
 
 export interface WeiboUser {
   id: number | string;
@@ -55,6 +56,9 @@ export interface MessageQuote {
 }
 
 export interface WeiboMessage {
+  /** The contacts snapshot reached us before this message's full history record. */
+  summaryOnly?: boolean;
+  banner?: BannerClass;
   quote?: MessageQuote;
   groupNotice?: GroupNotice;
   id: number | string;
@@ -70,6 +74,7 @@ export interface WeiboMessage {
   sender?: WeiboUser;
   recipient_id?: number;
   media_type?: number;
+  is_redenvelope?: number;
   fids?: (number | string)[];
   pic_infos?: PictureInfo[];
   imageUrl?: string;
@@ -129,6 +134,7 @@ export interface DesktopGroupReminder {
 }
 
 export interface WeiboContact {
+  bannerFilter?: BannerFilter;
   desktopReminder?: DesktopGroupReminder;
   groupNotificationSetting?: string;
   groupNotices?: Record<string, GroupNotice>;

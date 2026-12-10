@@ -79,18 +79,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Desktop startup failed; see application data directory desktop.log");
     app.run(|app, event| match event {
-        #[cfg(windows)]
-        tauri::RunEvent::WindowEvent {
-            label,
-            event: tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_),
-            ..
-        } if label == "main" => {
-            if let Some(window) = app.get_webview_window(&label) {
-                if window.is_minimized().unwrap_or(false) {
-                    let _ = window.hide();
-                }
-            }
-        }
         #[cfg(any(windows, target_os = "macos"))]
         tauri::RunEvent::WindowEvent {
             label,

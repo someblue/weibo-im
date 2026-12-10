@@ -1,4 +1,4 @@
-import { WeiboContact, type WeiboReaction } from "@/types/im";
+import { WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
   MessagesResponse,
@@ -200,6 +200,20 @@ export async function fetchContacts(options?: {
     contacts: contactsList,
     upstream,
   };
+}
+
+export async function fetchQuoteRecord(accountId: string, conversationKey: string, messageId: string,
+  upstream: boolean, signal: AbortSignal): Promise<WeiboMessage[]> {
+  const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream) });
+  const response = await fetch("/api/weibo/quote-record?" + query, { signal });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  assertMessageList(payload.messages);
+  return payload.messages;
 }
 
 export async function fetchMessages(params: {

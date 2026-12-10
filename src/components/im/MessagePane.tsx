@@ -24,7 +24,7 @@ import {
 import type { DesktopGroupReminder } from "@/types/im";
 import { NoticeActionMenu } from "./NoticeActionMenu";
 import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
-import { filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
+import { canRevealMessage, filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,7 +59,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { QuoteLookup, type LocateQuote } from "./QuoteLookup";
+import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
 
@@ -109,6 +109,7 @@ interface HistoryScrollDiagnosticContext {
 
 interface ScrollTarget {
   id: string;
+  flashId?: string;
   block: ScrollLogicalPosition;
   behavior?: ScrollBehavior;
   reason: string;
@@ -123,7 +124,6 @@ interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
   locateQuote: LocateQuote;
-  onQuoteLocated: (id: string) => void;
   accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
@@ -155,7 +155,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  onReply, onLike, locateQuote, onQuoteLocated,
+  onReply, onLike, locateQuote,
   accountId,
   contact,
   conversationKey,
@@ -190,7 +190,7 @@ export const MessagePane = React.memo(function MessagePane({
   const [reveal, setReveal] = useState<{ scope: string; id: string; reason: string } | null>(null);
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
-    ? history.filter(message => !message.summaryOnly || !hidesBanner(filter, message)) : history, [filter, history]);
+    ? history.filter(message => canRevealMessage(filter, message)) : history, [filter, history]);
   const messages = useMemo(() => filter?.enabled ? history.filter(m => !hidesBanner(filter, m) ||
     (!m.summaryOnly && reveal?.scope === scope && reveal.id === getMessageId(m))) : history, [filter, history, reveal, scope]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
@@ -379,6 +379,14 @@ export const MessagePane = React.memo(function MessagePane({
     const offset = target.block === "center" ? (container.clientHeight - rect.height) / 2
       : target.block === "end" ? container.clientHeight - rect.height : 0;
     writeScrollTop(container.scrollTop + rect.top - bounds.top - container.clientTop - offset, target.reason);
+    if (target.flashId) {
+      setFlashedMessageId(target.flashId);
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = window.setTimeout(() => {
+        setFlashedMessageId(null);
+        flashTimerRef.current = null;
+      }, JUMP_FLASH_MS);
+    }
     // Navigation replaces the old transaction's anchor with the newly chosen reading position.
     // Future page commits preserve that position, never the pre-navigation request location.
     if (loadingHistory || searchExtending) captureReadingAnchor("page");
@@ -845,28 +853,19 @@ export const MessagePane = React.memo(function MessagePane({
     setActiveMatchIndex(0);
   }, []);
 
-  const [quoteRequest, setQuoteRequest] = useState<WeiboMessage | null>(null);
-  const closeQuote = useCallback(() => setQuoteRequest(null), []);
   const chooseQuote = useCallback((id: string) => {
-    setQuoteRequest(null);
-    onQuoteLocated(id);
-  }, [onQuoteLocated]);
+    setReveal({ scope, id, reason: "quote" });
+  }, [scope]);
+  const quote = useQuoteLookup(locateQuote, chooseQuote);
 
   const jumpToMessage = useCallback((index: number, messageId: string, reason: string) => {
     advanceScrollIntent(reason);
     focusMessageIndex(index, {
       id: messageDomId(messageId),
+      flashId: messageId,
       block: "center",
       reason,
     });
-    setFlashedMessageId(messageId);
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-    }
-    flashTimerRef.current = window.setTimeout(() => {
-      setFlashedMessageId(null);
-      flashTimerRef.current = null;
-    }, JUMP_FLASH_MS);
   }, [advanceScrollIntent, focusMessageIndex]);
 
   const handleJumpToMatch = useCallback((match: SearchMatch) => {
@@ -1147,8 +1146,6 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       </header>
 
-      {quoteRequest && <QuoteLookup key={getMessageId(quoteRequest)} reply={quoteRequest} locate={locateQuote}
-        onChoose={chooseQuote} onClose={closeQuote} />}
       {searchOpen && (
         <MessageSearch
           messages={searchableHistory}
@@ -1395,7 +1392,10 @@ export const MessagePane = React.memo(function MessagePane({
               <MessageBubble
                 onReply={onReply}
                 onLike={onLike}
-                onOpenQuote={setQuoteRequest}
+                onOpenQuote={quote.open}
+                quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
+                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={() => quote.open(messageItem)} />
+                  : undefined}
                 knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}
                 presentation={presentation}

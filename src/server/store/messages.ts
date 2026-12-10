@@ -134,6 +134,15 @@ export function upsertMessages(
   });
 }
 
+
+export function storedMessage(account: string, key: string, id: string) {
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_id=?`);
+  query.setReadBigInts(true);
+  const row = query.get(account, key, id) as unknown as RawMessageRecord | undefined;
+  return row && toStoredRow(row);
+}
+
 /** A contact-list observation can add a missing body or recall but never replace a full history record. */
 export function upsertMessageSnapshot(accountId: string, key: string, record: MessageUpsert, now: number): boolean {
   const prior = getDatabase().prepare(

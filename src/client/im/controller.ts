@@ -8,7 +8,7 @@ import {
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
-import { hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
+import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
@@ -519,38 +519,40 @@ export class ImController {
       : "unavailable";
   };
 
-  locateQuote = async (reply: WeiboMessage, signal: AbortSignal): Promise<string | null> => {
-    const { selectedKey: key } = this.snapshot;
-    const sourceId = reply.quote?.id;
-    if (!key || !sourceId) return null;
+  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void): Promise<string | null> => {
+    const { selectedKey: key, accountId } = this.snapshot;
+    if (!key || !accountId) return null;
     const generation = this.generation;
-    const current = () => !signal.aborted && this.running && generation === this.generation;
-    const matches = (message: WeiboMessage) => getMessageId(message) === sourceId;
-    let view = this.snapshot.conversations[key];
-    if (!view?.messages.some(message => getMessageId(message) === getMessageId(reply))) return null;
-    if (view.messages.some(matches)) return sourceId;
-    if (view.loading || view.loadingHistory || view.searchExtending) {
-      // An automatic page load can already own the cursor when the user clicks a quote.
-      await new Promise<void>(resolve => {
-        const finish = () => { unsubscribe(); signal.removeEventListener("abort", finish); resolve(); };
-        const unsubscribe = this.subscribe(() => {
-          const active = this.snapshot.conversations[key];
-          if (!current() || !active || !(active.loading || active.loadingHistory || active.searchExtending)) finish();
-        });
-        signal.addEventListener("abort", finish, { once: true });
-        if (!current()) finish();
-      });
-      if (!current()) return null;
-      view = this.snapshot.conversations[key];
-      if (view.messages.some(matches)) return sourceId;
-    }
-    if (!current() || !view.hasMoreHistory || !view.nextCursor) return null;
-    await this.extendHistory(Infinity, (page, cursor) => !current() || page.some(matches) ||
-      Boolean(cursor && /^\d+$/.test(cursor) && BigInt(cursor) <= BigInt(sourceId)), signal);
-    if (!current()) return null;
-    const error = this.snapshot.conversations[key].searchExtendError;
-    if (error) throw new Error(error);
-    return this.snapshot.conversations[key].messages.some(matches) ? sourceId : null;
+    const current = () => !signal.aborted && this.running && generation === this.generation &&
+      this.snapshot.accountId === accountId && this.snapshot.selectedKey === key;
+    const view = () => this.snapshot.conversations[key];
+    const replyId = getMessageId(reply);
+    if (!current() || !view()?.messages.some(message => getMessageId(message) === replyId)) return null;
+
+    const canReveal = (message: WeiboMessage) => {
+      const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
+      return canRevealMessage(contact?.user.type === 2 ? contact.bannerFilter : undefined, message);
+    };
+    const lookup = async (id: string, needsRelation: boolean) => {
+      for (const upstream of [false, true]) {
+        if (!current()) break;
+        if (upstream) onUpstream();
+        const page = await transport.fetchQuoteRecord(accountId, key, id, upstream, signal);
+        if (!current()) break;
+        const record = page.find(message => getMessageId(message) === id);
+        if (record && (needsRelation ? record.quote?.id : canReveal(record))) {
+          // A direct probe does not cover the gap up to the live timeline. Its pagination
+          // cursor must stay at the last continuously loaded page.
+          this.patchView(key, { messages: mergeMessages(view().messages, needsRelation ? [record] : page) });
+          return record;
+        }
+      }
+      return null;
+    };
+    const sourceId = reply.quote?.id ?? (await lookup(replyId, true))?.quote?.id;
+    if (!sourceId || !current()) return null;
+    if (view().messages.some(message => getMessageId(message) === sourceId && canReveal(message))) return sourceId;
+    return await lookup(sourceId, false) ? sourceId : null;
   };
 
   setLike = async (messageId: string, selected: boolean) => {

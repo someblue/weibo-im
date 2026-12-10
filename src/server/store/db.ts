@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { storeGlobals } from "./globals";
 import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
+import { migrateQuoteSources } from "./migrations/quote-sources";
 
 const MEMORY_DATABASE = ":memory:";
 
@@ -157,6 +158,7 @@ const MIGRATIONS: Migration[] = [
     slot integer not null, quality text not null, digest text not null, mime text not null, name text not null,
     primary key(account_id, conversation_key, message_id, slot)
   );`,
+  migrateQuoteSources,
 ];
 
 export function resolveDatabasePath(): string {

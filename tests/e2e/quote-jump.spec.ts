@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
-import { SYNTHETIC_ACCOUNT_ID } from "../fixtures/synthetic-data";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE } from "../fixtures/synthetic-data";
 
 const msg = (id: number, text: string, sender = "Alex") => ({
   id: String(id), text, content: text, sender_screen_name: sender, time: 1700000000 + id,
@@ -8,11 +8,48 @@ const msg = (id: number, text: string, sender = "Alex") => ({
 const reply = { ...msg(501, "reply"), quote: { id: "80", text: "original", sender: "" } };
 const envelope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
 
+for (const recovered of [false, true]) {
+  test(`filtered summary target when history ${recovered ? "recovers a full row" : "still has only a summary"}`, async ({ page }) => {
+    const summary = { ...msg(80, "original"), summaryOnly: true };
+    const contacts = SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({
+      ...contact, bannerFilter: { enabled: true, keys: ["known:receipt"] },
+    }));
+    await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts },
+      messagesMap: { "101": { ...envelope, messages: [summary, reply], hasMore: false, nextCursor: null } },
+    });
+    const probes: string[] = [];
+    await page.route("**/api/weibo/quote-record?*", route => {
+      const params = new URL(route.request().url()).searchParams;
+      probes.push(params.get("messageId") + ":" + params.get("upstream"));
+      const target = params.get("upstream") === "true" && recovered ? msg(80, "original") : summary;
+      return route.fulfill({ json: { ok: true, ...envelope, messages: [target] } });
+    });
+    await page.goto("/");
+    const bubble = page.getByTestId("message-501");
+    await expect(page.getByTestId("message-80")).toHaveCount(0);
+    await bubble.getByRole("button", { name: "original" }).click();
+    if (recovered) {
+      await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+      await expect(page.getByTestId("message-80")).toBeInViewport();
+    } else {
+      await expect(bubble.getByText("无法定位原消息")).toBeVisible();
+      await expect(page.getByTestId("message-80")).toHaveCount(0);
+    }
+    expect(probes).toEqual(["80:false", "80:true"]);
+  });
+}
+
 test("a protocol reference loads the exact source past identical messages and scrolls it into view", async ({ page }) => {
   const messages = Array.from({ length: 245 }, (_, index) => msg(200 + index, "filler"));
   await setupDeterministicMocks(page, {
     messagesMap: { "101": { ...envelope, messages: [...messages, msg(490, "original"), reply], hasMore: true, nextCursor: "200" } },
     historyMessagesMap: { "101": { ...envelope, messages: [msg(80, "original")], hasMore: false, nextCursor: "80" } },
+  });
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const found = params.get("messageId") === "80" && params.get("upstream") === "true";
+    return route.fulfill({ json: { ok: true, ...envelope, messages: found ? [msg(80, "original")] : [] } });
   });
   await page.goto("/");
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
@@ -27,9 +64,49 @@ test("an excerpt without a protocol reference cannot resolve to any matching mes
       { ...reply, quote: { text: "original", sender: "" } }],
     hasMore: false, nextCursor: null,
   } } });
+  const probes: string[] = [];
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    probes.push(params.get("messageId") + ":" + params.get("upstream"));
+    return route.fulfill({ json: { ok: true, ...envelope, messages: [] } });
+  });
   await page.goto("/");
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
-  await expect(page.getByText("这条引用缺少原消息 ID，无法定位。")).toBeVisible();
+  await expect(page.getByText("无法定位原消息")).toBeVisible();
+  expect(probes).toEqual(["501:false", "501:true"]);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator('[data-slot="message-bubble"].ring-highlight')).toHaveCount(0);
+});
+
+test("missing relation can be recovered after a retry and a cancelled request cannot jump", async ({ page }) => {
+  const old = { ...reply, quote: { text: "original", sender: "" } };
+  await setupDeterministicMocks(page, { messagesMap: { "101": { ...envelope,
+    messages: [msg(80, "original"), msg(92, "original"), old], hasMore: false, nextCursor: null } } });
+  let attempt = 0;
+  let resume!: () => void;
+  const delayed = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/api/weibo/quote-record?*", async route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("messageId")).toBe("501");
+    if (params.get("upstream") === "false") {
+      return route.fulfill({ json: { ...envelope, ok: true, messages: [old] } });
+    }
+    attempt++;
+    if (attempt === 1) await delayed;
+    if (attempt === 2) return route.fulfill({ status: 503, json: { error: { message: "temporary" } } });
+    return route.fulfill({ json: { ...envelope, ok: true, messages: [reply] } });
+  });
+  await page.goto("/");
+  const bubble = page.getByTestId("message-501");
+  const button = bubble.getByRole("button", { name: "original" });
+  await button.click();
+  await expect(bubble.getByText("正在查找更早的聊天记录…")).toBeVisible();
+  await bubble.getByRole("button", { name: "取消", exact: true }).click();
+  resume();
+  await expect(page.locator(".ring-highlight")).toHaveCount(0);
+  await button.click();
+  await expect(bubble.getByText("聊天记录加载失败")).toBeVisible();
+  await bubble.getByRole("button", { name: "重试" }).click();
+  await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await expect(page.getByTestId("message-92").locator('[data-slot="message-bubble"]')).not.toHaveClass(/ring-highlight/);
 });

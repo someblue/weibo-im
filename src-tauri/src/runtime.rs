@@ -35,16 +35,6 @@ fn lock_startup(data: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-fn open_desktop_log(data: &Path) -> std::io::Result<File> {
-    let path = data.join("desktop.log");
-    OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&path)?;
-    OpenOptions::new().create(true).append(true).open(path)
-}
-
 pub struct DesktopRuntime {
     child: Mutex<Child>,
     pub url: tauri::Url,
@@ -63,9 +53,24 @@ impl DesktopRuntime {
         // Keep the lock file in place so all launches lock the same inode.
         let _startup_lock = lock_startup(&data)?;
         let address = format!("127.0.0.1:{PORT}");
+        // A duplicate or port conflict must not rotate the running owner's log.
         let reservation = TcpListener::bind(&address)?;
+        let mut log = crate::desktop_log::start(app, &data);
+        let result = Self::launch(app, &data, reservation, &address, log.as_mut());
+        if let (Err(error), Some(log)) = (&result, log.as_mut()) {
+            let _ = writeln!(log, "Desktop startup failed: {error}");
+        }
+        result
+    }
+
+    fn launch(
+        app: &tauri::AppHandle,
+        data: &Path,
+        reservation: TcpListener,
+        address: &str,
+        mut log: Option<&mut File>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let runtime = app.path().resource_dir()?.join("runtime");
-        let mut log = open_desktop_log(&data)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(runtime.join("manifest.json"))?)?;
         #[cfg(unix)]
@@ -76,12 +81,14 @@ impl DesktopRuntime {
             source: "Windows process environment".into(),
         };
         // Only the provenance and the count are logged; the variables themselves stay private.
-        writeln!(
-            log,
-            "Login environment: {} ({} variables)",
-            captured.source,
-            captured.variables.len()
-        )?;
+        if let Some(file) = log.as_mut() {
+            let _ = writeln!(
+                file,
+                "Login environment: {} ({} variables)",
+                captured.source,
+                captured.variables.len()
+            );
+        }
         drop(reservation);
         let mut command =
             Command::new(runtime.join(if cfg!(windows) { "node.exe" } else { "node" }));
@@ -90,7 +97,7 @@ impl DesktopRuntime {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        command.arg(runtime.join("launcher.cjs")).current_dir(&data);
+        command.arg(runtime.join("launcher.cjs")).current_dir(data);
         login_env::apply(
             &mut command,
             &captured.variables,
@@ -110,13 +117,24 @@ impl DesktopRuntime {
                     "WEIBO_DESKTOP_PARENT_PID",
                     OsString::from(std::process::id().to_string()),
                 ),
-                ("WEIBO_IM_DATA_DIR", data.clone().into_os_string()),
+                ("WEIBO_IM_DATA_DIR", data.as_os_str().to_owned()),
             ],
         );
+        #[cfg(windows)]
+        command.env(
+            "WEIBO_NATIVE_ARCH",
+            crate::windows_desktop::native_architecture(),
+        );
+        let output = || {
+            log.as_ref()
+                .and_then(|file| file.try_clone().ok())
+                .map(Stdio::from)
+                .unwrap_or_else(Stdio::null)
+        };
         let child = command
             .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log)
+            .stdout(output())
+            .stderr(output())
             .spawn()?;
         let service = Self {
             child: Mutex::new(child),
@@ -186,16 +204,13 @@ mod tests {
     }
 
     #[test]
-    fn desktop_log_truncates_previous_run_and_preserves_interleaved_writes() {
-        let directory = std::env::temp_dir().join(format!(
-            "weibo-runtime-log-interleaved-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&directory);
-        fs::create_dir_all(&directory).unwrap();
+    fn desktop_log_keeps_only_the_previous_run_and_preserves_interleaved_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
+        fs::write(directory.join("desktop.previous.log"), "oldest run\n").unwrap();
         fs::write(directory.join("desktop.log"), "previous run\n").unwrap();
 
-        let mut runtime_writer = open_desktop_log(&directory).unwrap();
+        let mut runtime_writer = crate::desktop_log::rotate(directory).unwrap();
         writeln!(runtime_writer, "startup").unwrap();
         runtime_writer.flush().unwrap();
 
@@ -215,6 +230,10 @@ mod tests {
             "startup\ndiagnostic\nruntime\n"
         );
 
-        let _ = fs::remove_dir_all(directory);
+        assert_eq!(
+            fs::read_to_string(directory.join("desktop.previous.log")).unwrap(),
+            "previous run\n"
+        );
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
     }
 }

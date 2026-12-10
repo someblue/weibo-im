@@ -2,9 +2,10 @@
 
 import React, { useEffect, useState } from "react";
 import { version } from "../../../package.json";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import type { HealthResponse } from "@/types/api";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiagnosticsDialog } from "./DiagnosticsDialog";
 
 /**
  * Which build is this window actually running.
@@ -62,11 +63,13 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
   issue.searchParams.set("template", "bug_report.yml");
   const appVersion = health?.version ?? version;
   const details = [`Weibo IM ${appVersion}`];
-  if (health) details.push(`Build: ${health.buildId}`, `Revision: ${health.revision}`);
+  details.push(`Build: ${health?.buildId ?? "未知"}`, `Revision: ${health?.revision ?? "未知"}`,
+    `系统: ${health?.system ?? "未知"}`, `CPU: ${health?.architecture ?? "未知"}`);
   if (contactsErrorCode && ["SESSION_EXPIRED", "SESSION_MISSING", "UPSTREAM_TIMEOUT", "PROTOCOL_ERROR", "UPSTREAM_BUSINESS_ERROR", "UPSTREAM_ERROR"].includes(contactsErrorCode)) {
     details.push(`Contacts: ${contactsErrorCode}`);
   }
-  issue.searchParams.set("diagnostics", details.join("\n"));
+  const diagnostics = details.join("\n");
+  issue.searchParams.set("diagnostics", diagnostics);
 
   return <>
     {health ? <Tooltip>
@@ -90,8 +93,9 @@ export function BuildStamp({ contactsErrorCode }: { contactsErrorCode?: string |
         </span>
       </TooltipContent>
     </Tooltip> : <span className="mr-auto self-center font-mono text-3xs text-muted-foreground">版本 {appVersion}</span>}
-    <Button nativeButton={false} size="sm" variant="ghost" render={<a href={issue.href} target="_blank" rel="noopener noreferrer" />}>
+    <DiagnosticsDialog summary={diagnostics} />
+    <a href={issue.href} target="_blank" rel="noopener noreferrer" className={buttonVariants({ size: "sm", variant: "ghost" })}>
       反馈问题 ↗
-    </Button>
+    </a>
   </>;
 }

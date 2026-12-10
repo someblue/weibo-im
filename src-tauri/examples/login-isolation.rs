@@ -3,6 +3,8 @@
 //! only once its network session starts, which in production is the navigation to weibo.com.
 //! Run: cargo run --manifest-path src-tauri/Cargo.toml --example login-isolation
 #![allow(dead_code)]
+#[path = "../src/desktop_log.rs"]
+mod desktop_log;
 #[path = "../src/login.rs"]
 mod login;
 #[path = "../src/login_flow.rs"]

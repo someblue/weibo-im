@@ -46,6 +46,8 @@ if (process.argv.includes("--downloads")) {
 | Mac · Intel 处理器 | [下载 Intel 版 DMG](${base}/Weibo-IM-macOS-x86_64.dmg) |
 
 Windows 可以在「设置 → 系统 → 系统信息」查看「系统类型」。Mac 可以在苹果菜单 →「关于本机」查看芯片。[下载 SHA-256 校验清单](${base}/SHA256SUMS)
+
+[Windows 启动失败？](https://github.com/${process.env.GITHUB_REPOSITORY}/blob/main/docs/windows-startup-feedback.md)
 `);
 }
 console.log(notes);

@@ -1,4 +1,5 @@
 mod agent_settings;
+mod desktop_log;
 mod image_clipboard;
 mod login;
 mod login_env;
@@ -11,6 +12,25 @@ mod update;
 mod windows_desktop;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[tauri::command]
+fn reveal_desktop_log(app: tauri::AppHandle) -> Result<(), &'static str> {
+    let path = desktop_log::current_directory(&app)?.join("desktop.log");
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            #[cfg(windows)]
+            {
+                windows_desktop::reveal_log(&path)
+            }
+            #[cfg(not(windows))]
+            {
+                tauri_plugin_opener::reveal_item_in_dir(path).map_err(|_| "unavailable")
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err("missing"),
+        _ => Err("unavailable"),
+    }
+}
 
 fn configured_dev_url(url: Option<tauri::Url>) -> std::io::Result<tauri::Url> {
     url.ok_or_else(|| {
@@ -50,6 +70,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             update::check_desktop_update,
+            reveal_desktop_log,
             image_clipboard::copy_original_image,
             update::install_desktop_update,
             login::start_weibo_login,
@@ -194,13 +215,16 @@ fn activate_existing_instance(app: &tauri::App) -> bool {
 fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy: bool) {
     use std::io::Write;
     eprintln!("Desktop startup failed: {error}");
-    if let Ok(data) = app.path().app_data_dir() {
-        if let Ok(mut log) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(data.join("desktop.log"))
-        {
-            let _ = writeln!(log, "Desktop startup failed: {error}");
+    // Only append window/setup failures once this instance owns a runtime.
+    // A failed reservation must not make a previous or another owner's log look current.
+    if app.try_state::<runtime::DesktopRuntime>().is_some() {
+        if let Ok(data) = desktop_log::current_directory(app.handle()) {
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .append(true)
+                .open(data.join("desktop.log"))
+            {
+                let _ = writeln!(log, "Desktop startup failed: {error}");
+            }
         }
     }
     let message = if busy {

@@ -102,11 +102,14 @@ test("the distributed server contains only runtime directories and its Agent tem
 test("relocated bundled Node serves exact build without system Node, pnpm, port 3000, tokens, or cookies", async () => {
   const response = await fetch(`${origin}/api/desktop/health`);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
+  const { architecture, ...health } = await response.json();
+  assert.match(architecture, /^(arm64|aarch64|x86_64)$/);
+  assert.deepEqual(health, {
     service: "weibo-im-desktop",
     version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
     buildId: manifest.buildId,
     revision: manifest.revision,
+    system: windows ? `Windows NT ${os.release()}` : `macOS ${spawnSync("/usr/bin/sw_vers", ["-productVersion"], { encoding: "utf8" }).stdout.trim()}`,
     // The corner stamp reads these; a packaged build must never report them as unknown.
     builtAt: manifest.builtAt,
     commitAt: manifest.commitAt,

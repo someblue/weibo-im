@@ -10,7 +10,6 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::Manager;
 
 const MAX_ELAPSED_MS: u64 = 60_000;
 
@@ -203,10 +202,8 @@ pub fn record_notification_diagnostic(
     result: NotificationDiagnosticResult,
     elapsed_ms: u64,
 ) -> Result<(), &'static str> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "diagnostic_unavailable")?;
+    let directory =
+        crate::desktop_log::current_directory(&app).map_err(|_| "diagnostic_unavailable")?;
     append_diagnostic(&directory, event, result, elapsed_ms)
 }
 

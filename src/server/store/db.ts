@@ -129,6 +129,34 @@ const MIGRATIONS: Migration[] = [
   // Only active selections survive removal of the former per-group master switch.
   `update group_banner_filters set settings='{"enabled":false,"keys":[]}', checkpoint=null
     where json_extract(settings,'$.enabled')=0 or json_array_length(settings,'$.keys')=0;`,
+  `create table if not exists backup_conversations (
+    account_id text not null, conversation_key text not null, name text not null,
+    primary key(account_id, conversation_key)
+  );
+  create table if not exists backup_saved_images (
+    account_id text not null, source text not null, filename text not null, mime text not null, digest text not null,
+    primary key(account_id, source)
+  );
+  create table if not exists backup_download_owners (
+    message_id text not null, attachment_url text not null, account_id text not null,
+    primary key(message_id, attachment_url)
+  );
+  insert or ignore into backup_download_owners
+    select d.message_id, d.attachment_url, min(m.account_id) from downloaded_files d
+    join messages m on m.message_id=d.message_id group by d.message_id,d.attachment_url
+    having count(distinct m.account_id)=1;
+  create trigger if not exists clear_backup_download_owner after delete on downloaded_files begin
+    delete from backup_download_owners where message_id=old.message_id and attachment_url=old.attachment_url;
+  end;
+  create table if not exists backup_blobs (
+    account_id text not null, digest text not null, bytes blob not null,
+    primary key(account_id, digest)
+  );
+  create table if not exists backup_attachments (
+    account_id text not null, conversation_key text not null, message_id text not null,
+    slot integer not null, quality text not null, digest text not null, mime text not null, name text not null,
+    primary key(account_id, conversation_key, message_id, slot)
+  );`,
 ];
 
 export function resolveDatabasePath(): string {
@@ -231,13 +259,13 @@ export function runInTransaction<Result>(work: () => Result): Result {
   globals.transactionDepth += 1;
   try {
     const result = work();
-    globals.transactionDepth -= 1;
     database.exec("commit");
     return result;
   } catch (transactionError: unknown) {
-    globals.transactionDepth -= 1;
     database.exec("rollback");
     throw transactionError;
+  } finally {
+    globals.transactionDepth -= 1;
   }
 }
 

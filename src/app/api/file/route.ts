@@ -96,14 +96,18 @@ export async function POST(request: NextRequest) {
   };
   try {
     if ((action === "openImage" || action === "saveImage") && source !== undefined) {
-      const { url, session } = await resolveServerImage(parseImageSource(source), accountId);
+      const imageSource = parseImageSource(source);
+      const { url, session } = await resolveServerImage(imageSource, accountId);
       // Saving happens only after image acquisition and another account check.
       const guard = () => { messageImageSession(accountId); };
       if (action === "openImage") {
         await openOriginalImage(url, session.cookie, guard);
         return jsonResponse({ ok: true });
       }
-      const filename = await saveOriginalImage(url, session.cookie, guard);
+      const filename = await saveOriginalImage(url, session.cookie, guard, {
+        account: session.accountId,
+        source: imageSource.kind === "pid" ? imageSource.pid : imageSource.url,
+      });
       return jsonResponse({ ok: true, file: { filename } });
     }
     if (typeof targetUrl !== "string" || targetUrl.length === 0) throw new InvalidParamsError("Missing url field");
@@ -119,12 +123,13 @@ export async function POST(request: NextRequest) {
       throw new InvalidParamsError("Missing messageId field");
     }
     if (action !== "download" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
-    const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl };
+    const session = getServerSession();
+    const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
     const file = action === "reveal"
       ? await revealRecordedAttachment(identity)
       : toDownloadedAttachment(await downloadRecordedAttachment(
         identity,
-        getServerSession()?.cookie
+        session?.cookie
       ));
     return jsonResponse({ ok: true, file, download: { status: "saved" as const } });
   } catch (error: unknown) {

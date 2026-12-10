@@ -10,6 +10,8 @@ import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/deskto
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
+import { HistoryDialog } from "@/components/backup/HistoryDialog";
+import { backupRequest } from "@/components/backup/api";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import type { ConversationKey } from "@/types/api";
@@ -33,6 +35,7 @@ export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
+  const [archivedJump, setArchivedJump] = useState<{ account: string; key: string; id: string } | null>(null);
   const messageJumpRequest = useRef(0);
   const composer = useRef<ComposerActions>(null);
   const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
@@ -147,18 +150,26 @@ export default function Home() {
   const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
     const request = ++messageJumpRequest.current;
     setMessageJump(null);
-    void locateMessage(key, messageId).then(outcome => {
+    void locateMessage(key, messageId).then(async outcome => {
       if (messageJumpRequest.current !== request || outcome === "superseded") return;
       if (outcome === "found") {
         setMessageJump({ key, messageId });
       } else {
+        if (outcome === "unavailable" && accountId) {
+          const archived = await backupRequest<{ key: string }[]>(accountId, { action: "threads" }).catch(() => []);
+          if (messageJumpRequest.current !== request) return;
+          if (archived.some(thread => thread.key === key)) {
+            setArchivedJump({ account: accountId, key, id: messageId });
+            return;
+          }
+        }
         addToast({
           title: "定位原消息",
           body: outcome === "loading" ? "聊天记录正在加载，请稍后再点一次。" : "在可用的聊天记录中找不到这条消息。",
         });
       }
     });
-  }, [addToast, locateMessage]);
+  }, [accountId, addToast, locateMessage]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
   const onQuoteLocated = useCallback((id: string) => {
     ++messageJumpRequest.current;
@@ -246,6 +257,9 @@ export default function Home() {
         onLogout={handleLogout}
         loginPending={loginPending}
       />
+
+      {archivedJump && accountId === archivedJump.account && <HistoryDialog account={accountId}
+        initial={archivedJump} close={() => setArchivedJump(null)} />}
 
       <NotificationToastContainer
         toasts={toasts}

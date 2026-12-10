@@ -94,6 +94,7 @@ export const MessageNotice = React.memo(function MessageNotice({
         )}
       >
         <MessageSegments
+          offlineFiles={message.offlineAttachments}
           messageId={getMessageId(message)}
           segments={segments}
           highlightQuery={highlightQuery}
@@ -245,6 +246,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             )}
 
             <MessageSegments
+          offlineFiles={message.offlineAttachments}
               messageId={getMessageId(message)}
               segments={segments}
               highlightQuery={highlightQuery}

@@ -1,5 +1,7 @@
 "use client";
 
+import { OfflineFiles } from "@/components/backup/OfflineFiles";
+import { offlineResourceUrl } from "@/components/backup/api";
 import React from "react";
 import { Download, ExternalLink, FileArchive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -57,15 +59,15 @@ function toProxiedUrl(rawUrl: string): string {
   return "/api/avatar?url=" + encodeURIComponent(rawUrl);
 }
 
-function CardThumbnail({ url, fallbackUrl, width, height }: {
-  url: string; fallbackUrl?: string; width?: number; height?: number;
+function CardThumbnail({ url, fallbackUrl, local, width, height }: {
+  url: string; fallbackUrl?: string; local?: string; width?: number; height?: number;
 }) {
   const [source, setSource] = React.useState<string | null>(url);
   if (!source) return null;
   return (
     // eslint-disable-next-line @next/next/no-img-element -- proxied upstream card thumbnail.
     <img
-      src={toProxiedUrl(source)}
+      src={local ?? toProxiedUrl(source)}
       alt={source === DEFAULT_POST_COVER ? "" : "缩略图"}
       width={width ?? 40}
       height={height ?? 40}
@@ -74,7 +76,8 @@ function CardThumbnail({ url, fallbackUrl, width, height }: {
       fetchPriority="low"
       className="h-10 w-10 flex-shrink-0 rounded object-cover"
       onError={() => {
-        if (source === url && fallbackUrl) setSource(fallbackUrl);
+        if (local) setSource(null);
+        else if (source === url && fallbackUrl) setSource(fallbackUrl);
         else setSource(source === DEFAULT_POST_COVER ? null : DEFAULT_POST_COVER);
       }}
     />
@@ -469,6 +472,7 @@ function MessageImage({ source, messageId, onOpen }: {
 }
 
 interface MessageSegmentsProps {
+  offlineFiles?: import("@/types/im").OfflineAttachment[];
   messageId: string;
   segments: MessageSegment[];
   /**
@@ -490,6 +494,7 @@ interface MessageSegmentsProps {
 }
 
 export function MessageSegments({
+  offlineFiles,
   messageId,
   segments,
   highlightQuery,
@@ -498,6 +503,7 @@ export function MessageSegments({
 }: MessageSegmentsProps) {
   const query = highlightQuery?.trim() ?? "";
   const lastIndex = segments.length - 1;
+  let mediaSlot = 0;
 
   return (
     <>
@@ -521,6 +527,10 @@ export function MessageSegments({
           );
         }
 
+        const hasMedia = segment.kind !== "link-card" || !!segment.imageUrl;
+        const slot = hasMedia ? mediaSlot++ : -1;
+        const offline = offlineFiles?.find(file => file.slot === slot);
+        if (offline && segment.kind !== "link-card") return <OfflineFiles key={segmentIndex} files={[offline]} />;
         if (segment.kind === "image") {
           const identity = segment.source.kind === "pid" ? segment.source.pid : segment.source.url;
           return <MessageImage key={`${segmentIndex}-${identity}`} source={segment.source} messageId={messageId} onOpen={onOpenImage} />;
@@ -554,7 +564,7 @@ export function MessageSegments({
             className="group/card mt-2 flex items-center gap-2.5 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-primary/50"
           >
             {segment.imageUrl && (
-              <CardThumbnail key={segment.imageUrl} url={segment.imageUrl} fallbackUrl={segment.fallbackImageUrl}
+              <CardThumbnail key={offline?.digest ?? segment.imageUrl} url={segment.imageUrl} fallbackUrl={segment.fallbackImageUrl} local={offline && offlineResourceUrl(offline)}
                 width={segment.imageWidth} height={segment.imageHeight} />
             )}
             <span className="min-w-0 flex-1">

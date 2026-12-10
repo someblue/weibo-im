@@ -1,3 +1,4 @@
+import { offlineAttachments } from "@/server/backup/history";
 import type { ConversationKey, SearchHit, UpstreamStatus } from "@/types/api";
 import type { WeiboContact, WeiboMessage } from "@/types/im";
 import { isArchivableContactType } from "@/domain/im/conversation";
@@ -647,10 +648,16 @@ export async function readMessages(
     hasMore = range ? !range.reachedStart : !reachedStartHint;
   }
 
+  const offline = offlineAttachments(session.accountId, conversationKey, window.map(row => row.messageId));
   return {
     conversationKey,
     messages: window
-      .map((row) => visibleMessage(row, session.ownUserId))
+      .map(row => {
+        const message = visibleMessage(row, session.ownUserId);
+        const attachments = offline.get(row.messageId);
+        if (message && attachments) message.offlineAttachments = attachments;
+        return message;
+      })
       .filter((message) => message !== null),
     hasMore,
     // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.

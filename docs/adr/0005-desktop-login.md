@@ -89,4 +89,4 @@ S-95 修正：交互登录不再使用 `.incognito(true)`，而是在**全新的
 - `pnpm test:login --native`：再运行真实 Tauri/WKWebView 探针，调用生产窗口工厂，写入合成 Cookie，检查不同 store 之间隔离、同一 store 跨窗口保留（续期依赖）、删除后为空（退出依赖）。使用独立应用标识，不读取正式 App 的 Cookie；唯一的上游请求是 `weibo.com/robots.txt`，因为重新打开的 store 要在网络会话启动后才加载已持久化的 Cookie。
 - 浏览器 AUTH-01/02 只验证提示与入口，不能替代原生认证验证。
 - 发布还需记录正式 bundle 的人工「完成微博认证→联系人请求恢复」「会话过期→静默续期→联系人不中断、历史不分裂」以及「`ALC` 失效→提示重新登录」验证。扫码/短信需要账号所有者参与；未执行时明确标记为待验收，不能用自动化通过替代。
-- `desktop.log` 追加 `event=weibo_login`，包含时间、尝试编号、模式（interactive/silent）和阶段（waiting/checking/rejected/unavailable/verified_and_saved/cancelled/timeout/login_required/失败代码/logged_out），不含 Cookie、请求/响应体或账号标识。日志沿用现有每次启动重新创建的策略。
+- `desktop.log` 追加 `event=weibo_login`，包含时间、尝试编号、模式（interactive/silent）和阶段（waiting/checking/rejected/unavailable/verified_and_saved/cancelled/timeout/login_required/失败代码/logged_out），不含 Cookie、请求/响应体或账号标识。当前运行时轮换保留本次和上一次启动日志。

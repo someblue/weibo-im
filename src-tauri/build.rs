@@ -13,6 +13,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "check_desktop_update",
+            "reveal_desktop_log",
+            "copy_original_image",
             "install_desktop_update",
             "start_weibo_login",
             "renew_weibo_session",

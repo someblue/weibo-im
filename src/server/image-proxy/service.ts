@@ -1,7 +1,9 @@
 import { validateImageUrl, ValidatedImageTarget } from "./validator";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { MAX_IMAGE_BYTES } from "@/domain/im/upload";
+import { rasterContentType } from "@/domain/im/image-format";
 import {
+  SessionExpiredError,
   SessionMissingError,
   UpstreamNetworkError,
   UpstreamProtocolError,
@@ -118,7 +120,7 @@ function releaseDownloadSlot(): void {
   activeImageDownloads -= 1;
 }
 
-async function withDownloadSlot<Result>(work: () => Promise<Result>): Promise<Result> {
+export async function withDownloadSlot<Result>(work: () => Promise<Result>): Promise<Result> {
   await acquireDownloadSlot();
   try {
     return await work();
@@ -163,12 +165,12 @@ async function fetchImage(
 }
 
 /** Reads no more than the accepted image size, cancelling upstream as soon as it crosses it. */
-async function readBoundedImageBody(response: Response): Promise<Uint8Array> {
+export async function readBoundedImageBody(response: Response, maxBytes = MAX_IMAGE_BYTES): Promise<Uint8Array> {
   if (!response.body) {
     // Some tests and non-standard fetch implementations omit `body`. The post-read guard keeps
     // those implementations safe; standards-compliant responses always take the streaming path.
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_IMAGE_BYTES) {
+    if (bytes.byteLength > maxBytes) {
       throw new UpstreamProtocolError("Image is too large");
     }
     return bytes;
@@ -184,7 +186,7 @@ async function readBoundedImageBody(response: Response): Promise<Uint8Array> {
         break;
       }
       byteLength += value.byteLength;
-      if (byteLength > MAX_IMAGE_BYTES) {
+      if (byteLength > maxBytes) {
         await reader.cancel("Image exceeds proxy byte limit");
         throw new UpstreamProtocolError("Image is too large");
       }
@@ -250,6 +252,9 @@ async function downloadImage(
 
   if (!remoteResponse.ok) {
     await remoteResponse.body?.cancel();
+    if (currentTarget.category === "authenticated-media" && remoteResponse.status === 401) {
+      throw new SessionExpiredError();
+    }
     throw new UpstreamNetworkError(
       `Remote image fetch returned HTTP status ${remoteResponse.status}`
     );
@@ -258,7 +263,8 @@ async function downloadImage(
   const rawContentType = remoteResponse.headers.get("content-type") || "";
   const normalizedContentType = rawContentType.toLowerCase().split(";")[0].trim();
 
-  if (!normalizedContentType.startsWith("image/")) {
+  const binary = normalizedContentType === "application/octet-stream";
+  if (!normalizedContentType.startsWith("image/") && !binary) {
     await remoteResponse.body?.cancel();
     throw new UpstreamProtocolError(
       `Remote content-type ${normalizedContentType || "unknown"} is not an image`
@@ -273,10 +279,10 @@ async function downloadImage(
     throw new UpstreamProtocolError("Unsupported image format or size");
   }
 
-  return {
-    bytes: await readBoundedImageBody(remoteResponse),
-    contentType: normalizedContentType,
-  };
+  const bytes = await readBoundedImageBody(remoteResponse);
+  const detected = rasterContentType(bytes);
+  if (binary && !detected) throw new UpstreamProtocolError("Unrecognized binary image");
+  return { bytes, contentType: detected ?? normalizedContentType };
 }
 
 function responseFor(image: LoadedImage, cache: "HIT" | "MISS" | "BYPASS"): Response {

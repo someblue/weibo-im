@@ -9,6 +9,8 @@
 
 在[最新版下载页](https://github.com/someblue/weibo-im/releases/latest)的「下载安装包」表格中，点击与你的电脑芯片对应的链接。
 
+[Windows 启动失败？](docs/windows-startup-feedback.md)
+
 | 你的电脑 | 下载文件 | 如何安装 |
 | --- | --- | --- |
 | Mac · Apple 芯片（M 系列） | `Weibo-IM-macOS-arm64.dmg` | 打开 DMG，把 Weibo IM 拖入「应用程序」 |

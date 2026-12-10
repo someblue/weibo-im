@@ -38,6 +38,7 @@ export function useImController(options: ControllerOptions) {
     retryContacts: controller.refreshContacts,
     sessionChanged: controller.sessionChanged,
     saveDesktopReminder: controller.saveDesktopReminder,
+    bannerFilterSaved: controller.bannerFilterSaved,
     toggleMute: controller.toggleMute,
   };
 }

@@ -11,6 +11,7 @@ import { openOriginalImage, saveOriginalImage } from "@/server/file-download/sav
 import { getServerSession } from "@/server/weibo/session";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
+import { messageImageSession, parseImageSource, resolveServerImage } from "@/server/image-proxy/message-image";
 
 export const dynamic = "force-dynamic";
 
@@ -86,15 +87,26 @@ export async function POST(request: NextRequest) {
   if (!body || typeof body !== "object") {
     return toErrorResponse(new InvalidParamsError("File action body must be an object"));
   }
-  const { action = "download", messageId, url: targetUrl } = body as {
+  const { action = "download", messageId, url: targetUrl, source, accountId } = body as {
     action?: unknown;
     messageId?: unknown;
     url?: unknown;
+    source?: unknown;
+    accountId?: unknown;
   };
-  if (typeof targetUrl !== "string" || targetUrl.length === 0) {
-    return toErrorResponse(new InvalidParamsError("Missing url field"));
-  }
   try {
+    if ((action === "openImage" || action === "saveImage") && source !== undefined) {
+      const { url, session } = await resolveServerImage(parseImageSource(source), accountId);
+      // Saving happens only after image acquisition and another account check.
+      const guard = () => { messageImageSession(accountId); };
+      if (action === "openImage") {
+        await openOriginalImage(url, session.cookie, guard);
+        return jsonResponse({ ok: true });
+      }
+      const filename = await saveOriginalImage(url, session.cookie, guard);
+      return jsonResponse({ ok: true, file: { filename } });
+    }
+    if (typeof targetUrl !== "string" || targetUrl.length === 0) throw new InvalidParamsError("Missing url field");
     if (action === "openImage") {
       await openOriginalImage(targetUrl, getServerSession()?.cookie);
       return jsonResponse({ ok: true });

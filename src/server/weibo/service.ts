@@ -187,6 +187,16 @@ export async function fetchRawMessages(
   return extractMessages(payload, params.isGroup, params.id);
 }
 
+/** Only a group history response includes the upstream read boundary. */
+export async function fetchBannerHistory(cookie: string, groupId: string, maxMid: string) {
+  const payload = await fetchUpstreamJson(buildGroupMessagesUrl(groupId, 50, maxMid), cookie, 8000);
+  const messages = extractMessages(payload, true, groupId);
+  const cursor = (payload as Record<string, unknown>).last_read_mid;
+  const readMid = (typeof cursor === "string" || Number.isSafeInteger(cursor)) && /^\d+$/.test(String(cursor))
+    ? BigInt(String(cursor)) : null;
+  return { messages, readMid };
+}
+
 export async function markConversationRead(
   cookie: string,
   params: {

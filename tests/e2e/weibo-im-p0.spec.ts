@@ -801,8 +801,10 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(image).toHaveCount(1);
     await expect(image).toBeVisible();
     const imageSource = await image.getAttribute("src");
-    expect(imageSource).toContain("/api/avatar?url=");
-    expect(decodeURIComponent(imageSource || "")).toContain("mixed-body-sample.jpg");
+    const requested = new URL(imageSource!, page.url());
+    expect(requested.pathname).toBe("/api/message-image");
+    expect(requested.searchParams.get("accountId")).toBe(SYNTHETIC_ACCOUNT_ID);
+    expect(requested.searchParams.get("url")).toContain("mixed-body-sample.jpg");
 
     // The `src` attribute proves only that we asked for the right URL. `naturalWidth` is the
     // browser telling us it decoded real bytes: a 404, a wrong content-type or a dead proxy all
@@ -951,6 +953,10 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
           version: "1.2.0-preview.3",
           buildId: "test-build-id",
           revision: "99fbe9d9ce940e6fa42956aab21d46a9e2b753be",
+          system: "Windows NT 10.0.26100",
+          architecture: "arm64",
+          cookie: "private-cookie-fixture",
+          message: "private-message-fixture",
           builtAt: "2026-09-08T00:12:00.000Z",
           commitAt: "2026-09-07T23:59:00.000Z",
         }),
@@ -967,6 +973,30 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(stamp).toContainText("构建");
     // The full revision stays in the DOM so a screenshot is not the only way to report it.
     await expect(stamp).toHaveAttribute("data-revision", "99fbe9d9ce940e6fa42956aab21d46a9e2b753be");
+
+    const feedback = page.getByRole("link", { name: "反馈问题" });
+    const prefill = new URL((await feedback.getAttribute("href"))!).searchParams.get("diagnostics")!;
+    expect(prefill).toContain("系统: Windows NT 10.0.26100\nCPU: arm64");
+    expect(prefill).not.toContain("private-");
+    const diagnostics = page.getByRole("button", { name: "诊断信息", exact: true });
+    await diagnostics.click();
+    const preview = page.getByRole("textbox", { name: "诊断摘要" });
+    await expect(preview).toHaveValue(prefill);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copy = page.getByRole("button", { name: "复制诊断信息" });
+    await copy.click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(prefill);
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); };
+    });
+    await copy.click();
+    await expect(preview).toBeFocused();
+    expect(await preview.evaluate(field => {
+      const text = field as HTMLTextAreaElement;
+      return text.value.slice(text.selectionStart, text.selectionEnd);
+    })).toBe(prefill);
+    await page.keyboard.press("Escape");
+    await expect(diagnostics).toBeFocused();
 
     const screenshotPath = testInfo.outputPath("build-01-stamp.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });

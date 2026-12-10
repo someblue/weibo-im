@@ -1,6 +1,9 @@
 name: 问题反馈
 description: 反馈 Weibo IM 的使用问题
 body:
+  - type: markdown
+    attributes:
+      value: "[Windows 启动失败？](https://github.com/someblue/weibo-im/blob/main/docs/windows-startup-feedback.md) 没有本次日志也可以反馈。"
   - type: dropdown
     id: area
     attributes:

@@ -214,6 +214,7 @@ function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage
   const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
   if (isBroadcastNotice(raw)) return null;
   let message = normalizeMessage(raw, ownUserId);
+  if (row.summaryOnly) message.summaryOnly = true;
   const sourceId = referenceId(row.quoteSourceId);
   if (sourceId && message.kind === "chat") {
     message.quote = { sender: "", text: "原消息", ...message.quote, id: sourceId };
@@ -603,7 +604,7 @@ export async function readMessages(
   );
   let window = storedWindow();
   if (!fetchPage && beforeOrd !== null && params.isGroup &&
-      window.some(row => nowSeconds() - row.lastSeenAt >= HISTORY_METADATA_TTL_SECONDS)) {
+      window.some(row => row.summaryOnly || nowSeconds() - row.lastSeenAt >= HISTORY_METADATA_TTL_SECONDS)) {
     attemptedUpstream = true;
     try {
       await refreshCachedGroupPage(session, params.id, conversationKey, String(beforeOrd), window);

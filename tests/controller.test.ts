@@ -728,3 +728,49 @@ it.each(["特别提醒", "红包通知", "空降通知", "@我"])("uses a confir
   expect(toasts).toHaveBeenCalledTimes(1);
   expect(toasts.mock.calls[0][0]).toMatchObject(type === "@我" ? { isMention: true } : { body: expect.stringContaining("[" + type + "]") });
 });
+
+it("counts and reminds only for visible arrivals in a filtered group, including a repeated poll", async () => {
+  const { knownBanner } = await import("@/domain/im/banner-filter");
+  const filter = { enabled: true, keys: ["known:luck"] };
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account", upstream: upstreamOk,
+    contacts: [{ ...contacts[0], bannerFilter: filter }, contacts[1]] });
+  await controller.refreshContacts();
+  const hidden: WeiboMessage = { ...message("1014", 11), type: 321, sub_type: 101, kind: "system-notice",
+    group_chat_xinfo: { at: 1 }, banner: knownBanner("luck") };
+  vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account",
+    conversationKey: "group:101", newMessages: [hidden], upstream: upstreamOk });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+  expect(toasts).not.toHaveBeenCalled();
+  vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account",
+    conversationKey: "group:101", newMessages: [hidden, message("1015", 12)], upstream: upstreamOk });
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(controller.getSnapshot().contacts[0].unread_count).toBe(4);
+  expect(toasts.mock.calls.map(([toast]) => toast.body)).toEqual([expect.stringContaining("message-1015")]);
+  expect(controller.getSnapshot().conversations["group:101"].messages.some(m => m.id === "1014")).toBe(true);
+});
+
+it("waits for a history-backed background message when its ID arrives first in contacts", async () => {
+  const { knownBanner } = await import("@/domain/im/banner-filter");
+  const pending = { ...message("2024", 11), summaryOnly: true };
+  const filtered = { ...contacts[1], bannerFilter: { enabled: true, keys: ["known:luck"] }, message: pending };
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], filtered], upstream: upstreamOk });
+  const history = (items: WeiboMessage[]) => ({ ...page("202", items), hasMore: false, nextCursor: null });
+  vi.mocked(transport.fetchMessages).mockResolvedValue(history([contacts[1].message, pending]));
+  await controller.refreshContacts();
+  expect(toasts).not.toHaveBeenCalled();
+  const hidden = { ...message("2024", 11), banner: knownBanner("luck") };
+  vi.mocked(transport.fetchMessages).mockResolvedValue(history([contacts[1].message, hidden]));
+  await controller.refreshContacts();
+  expect(toasts).not.toHaveBeenCalled();
+  const next = { ...message("2025", 12), summaryOnly: true };
+  vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+    contacts: [contacts[0], { ...filtered, message: next }], upstream: upstreamOk });
+  vi.mocked(transport.fetchMessages).mockResolvedValue(history([hidden]));
+  await controller.refreshContacts();
+  vi.mocked(transport.fetchMessages).mockResolvedValue(history([hidden, message("2025", 12)]));
+  await controller.refreshContacts();
+  await controller.refreshContacts();
+  expect(toasts.mock.calls.map(([toast]) => toast.body)).toEqual([expect.stringContaining("message-2025")]);
+});

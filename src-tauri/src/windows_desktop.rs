@@ -4,6 +4,64 @@ use tauri::{
     AppHandle, Manager,
 };
 
+pub fn native_architecture() -> &'static str {
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::{
+            LibraryLoader::{GetModuleHandleA, GetProcAddress},
+            SystemInformation::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64},
+            Threading::GetCurrentProcess,
+        },
+    };
+    let mut process = 0;
+    let mut native = 0;
+    // The x64 installer can run on ARM64 under emulation. Ask for the host machine.
+    // Resolve the optional API at runtime so a diagnostic field cannot prevent startup.
+    unsafe {
+        let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
+        let Some(function) = GetProcAddress(kernel, c"IsWow64Process2".as_ptr().cast()) else {
+            return "unknown";
+        };
+        type GetMachines = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> i32;
+        let get_machines: GetMachines = std::mem::transmute(function);
+        if get_machines(GetCurrentProcess(), &mut process, &mut native) == 0 {
+            return "unknown";
+        }
+    }
+    match native {
+        IMAGE_FILE_MACHINE_ARM64 => "arm64",
+        IMAGE_FILE_MACHINE_AMD64 => "x86_64",
+        _ => "unknown",
+    }
+}
+
+pub fn reveal_log(path: &std::path::Path) -> Result<(), &'static str> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::{CoInitialize, CoUninitialize},
+        UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // The opener plugin drops some Explorer HRESULTs. Use the single-item form
+    // so the caller can distinguish a failed shell request and offer a retry.
+    unsafe {
+        if CoInitialize(ptr::null()).is_negative() {
+            return Err("unavailable");
+        }
+        let item = ILCreateFromPathW(wide.as_ptr());
+        let opened = !item.is_null() && SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) == 0;
+        if !item.is_null() {
+            ILFree(item);
+        }
+        CoUninitialize();
+        if opened {
+            Ok(())
+        } else {
+            Err("unavailable")
+        }
+    }
+}
+
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();

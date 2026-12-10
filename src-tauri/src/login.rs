@@ -147,7 +147,7 @@ impl Drop for Attempt {
 
 fn diagnostic(app: &AppHandle, attempt: u64, mode: Option<Mode>, event: &str) {
     // All call sites use fixed codes. No URLs, cookies, response bodies or account IDs.
-    if let Ok(directory) = app.path().app_data_dir() {
+    if let Ok(directory) = crate::desktop_log::current_directory(app) {
         if fs::create_dir_all(&directory).is_ok() {
             if let Ok(mut file) = fs::OpenOptions::new()
                 .create(true)

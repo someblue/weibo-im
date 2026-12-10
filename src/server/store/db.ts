@@ -119,6 +119,16 @@ const MIGRATIONS: Migration[] = [
       and m.message_id=c.last_message_id and m.quote_source_id is null and json_valid(c.raw_json)
       and cast(json_extract(c.raw_json, '$.message.group_chat_xinfo.source_mid') as integer) > 0;
   `,
+  `create table if not exists group_banner_filters (
+    account_id text not null, group_id text not null, settings text not null,
+    checkpoint text, primary key(account_id, group_id)
+  );`,
+  `alter table messages add column summary_only integer not null default 0;
+   update messages set summary_only=1 where conversation_key like 'group:%'
+     and json_valid(raw_json) and json_type(raw_json,'$.group_chat_message_type') is not null;`,
+  // Only active selections survive removal of the former per-group master switch.
+  `update group_banner_filters set settings='{"enabled":false,"keys":[]}', checkpoint=null
+    where json_extract(settings,'$.enabled')=0 or json_array_length(settings,'$.keys')=0;`,
 ];
 
 export function resolveDatabasePath(): string {

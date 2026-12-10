@@ -86,6 +86,8 @@ export interface HealthResponse {
   version: string;
   buildId: string;
   revision: string;
+  system?: string;
+  architecture?: string;
   /** ISO packaging time; null when the server is not running from a packaged build. */
   builtAt?: string | null;
   /** ISO author/commit time of `revision`; null outside a packaged build. */

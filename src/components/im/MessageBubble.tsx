@@ -84,7 +84,7 @@ export const MessageNotice = React.memo(function MessageNotice({
       data-testid={presentation.testId}
       data-message-kind={presentation.kind}
       id={presentation.domId}
-      className="my-2 flex justify-center select-none"
+      className="my-2 flex justify-center select-text"
     >
       {/* A block wrapper, not a `<span>`: a body segment renders as a `<p>`, which is flow content. */}
       <div

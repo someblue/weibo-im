@@ -77,7 +77,7 @@ pnpm test:desktop
 
 ## 开发与检查
 
-开发前阅读 [AGENTS.md](../AGENTS.md) 和 [协作与交付流程](development-workflow.md)：统一在 `main` 开发，由主 agent 协调依赖与冲突；执行 agent 交接后，经主 agent computer use 验收通过，才以独立 commit 提交。
+在现有 Orca dev 工作区从已同步的目标基线创建需求分支。独立验收后，通过关联 Issue 的 PR 审查、合入并同步基线。分工及交付要求见 [AGENTS.md](../AGENTS.md) 和[协作与交付流程](development-workflow.md)。
 
 ```bash
 pnpm dev

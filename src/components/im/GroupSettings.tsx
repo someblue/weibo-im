@@ -11,13 +11,19 @@ import { emptyBannerFilter, type BannerExample, type BannerFilter } from "@/doma
 
 export interface GroupSettingsActions { toggleBanner: (choice: BannerExample) => void }
 type Props = Omit<ComponentProps<typeof GroupNotificationSettings>, "close"> & {
-  ref: Ref<GroupSettingsActions>; filter?: BannerFilter;
+  ref?: Ref<GroupSettingsActions>; filter?: BannerFilter;
+  fromRow?: { button: HTMLButtonElement; close: () => void };
   onFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
 };
 
-export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, ...notifications }: Props) {
+export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, fromRow, ...notifications }: Props) {
   const { accountId, id, name: groupName } = notifications;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!fromRow);
+  function changeOpen(value: boolean) {
+    setOpen(value);
+    setError("");
+    if (!value) fromRow?.close();
+  }
   const [choices, setChoices] = useState<BannerExample[]>([]);
   const [confirm, setConfirm] = useState<BannerExample | null>(null);
   const [undo, setUndo] = useState<{ before: BannerFilter; after: BannerFilter } | null>(null);
@@ -81,9 +87,9 @@ export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, 
       {error && <p role="alert">{error}</p>}
     </DialogContent></Dialog>;
   return <>
-    <Dialog open={open} onOpenChange={value => { setOpen(value); setError(""); }}>
-      <DialogTrigger render={<Button size="sm" variant="outline" />}><Settings />群设置</DialogTrigger>
-      {open && <DialogContent className="max-h-[90dvh] overflow-hidden">
+    <Dialog open={open} onOpenChange={changeOpen}>
+      {!fromRow && <DialogTrigger render={<Button size="sm" variant="outline" />}><Settings />群设置</DialogTrigger>}
+      {open && <DialogContent className="max-h-[90dvh] overflow-hidden" finalFocus={fromRow && (() => fromRow.button)}>
         <div className="pr-6"><DialogTitle>群设置</DialogTitle><DialogDescription className="truncate text-sm">{groupName}</DialogDescription></div>
         <Tabs.Root defaultValue="notifications" className="flex min-h-0 flex-col gap-4">
           <Tabs.List aria-label="群设置分区" className="flex shrink-0 gap-1 rounded-lg bg-muted p-1">
@@ -91,7 +97,7 @@ export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, 
             <Tabs.Tab value="banners" className={tabClass}>横幅过滤{filter.keys.length ? ` · ${filter.keys.length}` : ""}</Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="notifications" keepMounted className="overflow-y-auto overscroll-contain">
-            <GroupNotificationSettings {...notifications} close={() => setOpen(false)} />
+            <GroupNotificationSettings {...notifications} close={() => changeOpen(false)} />
           </Tabs.Panel>
           <Tabs.Panel value="banners" className="space-y-2 overflow-y-auto overscroll-contain">
             <h3 className="font-medium">横幅消息过滤</h3>

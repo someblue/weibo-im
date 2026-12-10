@@ -4,11 +4,12 @@ import { linkSync, renameSync } from "node:fs";
 import { resolveDatabasePath } from "@/server/store/db";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ZodError } from "zod";
 import { backupDownloadDirectory } from "@/server/file-download/service";
 import { getServerSession } from "@/server/weibo/session";
 import { exportArchive, openStaging, validateArchive, type Operation } from "./archive";
 import { mergeArchive, type MergeSummary } from "./merge";
-import { limits, type Manifest } from "./protocol";
+import { limits, messageBody, type Manifest } from "./protocol";
 
 type Phase = "upload" | "validating" | "preview" | "exporting" | "committing" | "done" | "error";
 interface Job {
@@ -173,13 +174,32 @@ async function run(job: Job, fn: (op: Operation) => Promise<void>) {
   try {
     await fn(operation(job));
   } catch (e) {
+    const phase = job.phase;
     job.phase = "error";
-    job.label =
-      e instanceof Error &&
-      e.name !== "ZodError" &&
-      !/SQLITE|ENOENT|constraint|file:|at position/i.test(e.message)
-        ? e.message.slice(0, 240)
-        : "备份数据无效或文件操作失败";
+    const code = (e as NodeJS.ErrnoException | null)?.code;
+    const field =
+      e instanceof ZodError
+        ? e.issues[0]?.path.find((key) => typeof key === "string" && Object.hasOwn(messageBody.shape, key))
+        : undefined;
+    const systemError = typeof code === "string" && /^(?:E[A-Z]+|ERR_[A-Z_]+)$/.test(code);
+    if (e instanceof ZodError) {
+      job.label =
+        (phase === "exporting" ? "本地聊天记录的字段格式无法转换" : "备份内容不符合协议") +
+        (field ? "（" + String(field) + "）" : "");
+    } else if (code === "ENOSPC") job.label = "磁盘空间不足，请释放空间后重试";
+    else if (code === "EACCES" || code === "EPERM") job.label = "无法访问所需文件，请检查文件夹权限后重试";
+    else if (systemError || e instanceof SyntaxError) job.label = "无法读取备份数据或写入文件";
+    else job.label = e instanceof Error ? e.message.slice(0, 240) : "备份操作失败";
+    // Only stable classifications reach desktop.log. Never log data, credentials, paths or exception text.
+    if (!job.abort.signal.aborted)
+      console.warn(
+        JSON.stringify({
+          event: "backup_failed",
+          phase,
+          code: e instanceof ZodError ? "INVALID_FIELD" : systemError ? code : "FAILED",
+          ...(field ? { field } : {}),
+        }),
+      );
   } finally {
     job.busy = false;
     if (job.abort.signal.aborted || job.phase !== "preview") await clean(job);

@@ -14,6 +14,7 @@ export function BackupControl({ account }: { account: string }) {
   const [file, setFile] = useState<File>();
   const [job, setJob] = useState<BackupStatus>();
   const [note, setNote] = useState("");
+  const [requestError, setRequestError] = useState("");
   const [pending, setPending] = useState(false);
   const active = useRef<{ abort: AbortController; id?: string } | null>(null);
   function stop() {
@@ -36,6 +37,7 @@ export function BackupControl({ account }: { account: string }) {
     setMode(null);
     setJob(undefined);
     setNote("");
+    setRequestError("");
     setPassword("");
     setFill(false);
     setFile(undefined);
@@ -92,7 +94,7 @@ export function BackupControl({ account }: { account: string }) {
       setJob(s);
     } catch (e) {
       if (!op.abort.signal.aborted) {
-        setNote(e instanceof Error ? e.message : "操作失败");
+        setRequestError(e instanceof Error ? e.message : "操作失败");
         stop();
       }
     } finally {
@@ -106,13 +108,14 @@ export function BackupControl({ account }: { account: string }) {
     try {
       setJob(await backupRequest<BackupStatus>(account, { action: "commit", id: job.id }));
     } catch (e) {
-      setNote(e instanceof Error ? e.message : "导入失败");
+      setRequestError(e instanceof Error ? e.message : "导入失败");
       setJob(undefined);
     } finally {
       setPending(false);
     }
   }
   const backup = job?.backup;
+  const failure = requestError || (job?.phase === "error" ? job.label : "");
   return (
     <section className="space-y-2 rounded-xl border bg-background p-3.5">
       <h3 className="text-sm font-semibold">聊天记录</h3>
@@ -143,7 +146,7 @@ export function BackupControl({ account }: { account: string }) {
                 {mode === "export" ? "ZIP 文件将保存到下载文件夹。" : "选择同账号的 ZIP 文件，预览后合并。"}
               </DialogDescription>
             </DialogHeader>
-            {!pending && job?.phase !== "done" && job?.phase !== "preview" && (
+            {!pending && !failure && job?.phase !== "done" && job?.phase !== "preview" && (
               <>
                 {mode === "import" && (
                   <Input
@@ -179,9 +182,36 @@ export function BackupControl({ account }: { account: string }) {
                 </Button>
               </>
             )}
+            {failure && (
+              <div role="alert" className="space-y-2 rounded border border-destructive/40 p-3 text-sm">
+                <p className="font-semibold">
+                  {requestError
+                    ? mode === "export"
+                      ? "无法确认导出结果，请检查下载文件夹"
+                      : "无法确认导入结果"
+                    : mode === "export"
+                      ? "导出失败，未生成备份文件"
+                      : "导入失败"}
+                </p>
+                <p>{failure}</p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    stop();
+                    setRequestError("");
+                    setJob(undefined);
+                    setNote("");
+                    setFile(undefined);
+                  }}
+                >
+                  返回重试
+                </Button>
+              </div>
+            )}
             <div role="status" className="space-y-1 text-sm">
-              {job?.label && <p>{job.label}</p>}
-              {note && <p>{note}</p>}
+              {!failure && (job?.label || pending) && <p>{job?.label || "正在准备备份任务…"}</p>}
+              {!failure && note && <p>{note}</p>}
               {job?.filename && <p className="break-all">{job.filename}</p>}
               {backup && (
                 <>

@@ -13,6 +13,11 @@ function portableBody(json: string) {
   const raw = JSON.parse(json, (_key, value) => (value === null ? undefined : value));
   for (const body of [raw, raw.source_msg]) {
     if (!body || typeof body !== "object") continue;
+    // Legacy message envelopes use an empty string for absent group metadata.
+    // Keep actual metadata and reject malformed nonempty values on the protocol boundary.
+    if (typeof body.group_chat_xinfo === "string" && !body.group_chat_xinfo.trim()) {
+      delete body.group_chat_xinfo;
+    }
     if (body.pic_infos) body.pic_infos = parsePictureInfos(body.pic_infos);
     if (body.attitude_info)
       body.attitude_info = {

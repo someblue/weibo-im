@@ -62,6 +62,28 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it("exports legacy empty group metadata while retaining the original, nested reply and 64-bit reference", async () => {
+    save(a, "earlier");
+    save(b, "reply", {
+      group_chat_xinfo: "",
+      source_msg: { mid: a, content: "earlier", group_chat_xinfo: "" },
+    });
+    getDatabase()
+      .prepare("update messages set original_json=raw_json, is_recalled=1, raw_json=? where message_id=?")
+      .run(JSON.stringify({ id: b, text: "recalled", group_chat_xinfo: "" }), b);
+    const zip = path.join(root, "legacy.zip");
+    await exportArchive(zip, session, "", false, op);
+    machine("restored");
+    const staged = openStaging(":memory:");
+    try {
+      const manifest = await validateArchive(zip, staged, session.accountId, "", op);
+      expect(mergeArchive(staged, manifest, true, op).added).toBe(2);
+      const page = historyPage(session.accountId, { thread: key, target: b, before: null, query: "" });
+      expect(page.items[0]).toMatchObject({ id: b, recalled: true, quote: a, text: "reply" });
+    } finally {
+      staged.close();
+    }
+  });
   it.each(["", "虚构 密码"])(
     "merges account snapshots, media and recall across independent data directories (%s)",
     async (password) => {

@@ -59,19 +59,20 @@ test("a protocol reference loads the exact source past identical messages and sc
 });
 
 test("an excerpt without a protocol reference cannot resolve to any matching message", async ({ page }) => {
+  const unlinked = { ...reply, quote: { text: "original", sender: "Alex" } };
   await setupDeterministicMocks(page, { messagesMap: { "101": {
-    ...envelope, messages: [msg(80, "original", "Alex"), msg(92, "original", "Bob"),
-      { ...reply, quote: { text: "original", sender: "" } }],
+    ...envelope, messages: [msg(80, "original", "Bob"), msg(92, "original", "Alex"), unlinked],
     hasMore: false, nextCursor: null,
   } } });
   const probes: string[] = [];
   await page.route("**/api/weibo/quote-record?*", route => {
     const params = new URL(route.request().url()).searchParams;
     probes.push(params.get("messageId") + ":" + params.get("upstream"));
-    return route.fulfill({ json: { ok: true, ...envelope, messages: [] } });
+    return route.fulfill({ json: { ok: true, ...envelope, messages: [msg(92, "original", "Alex"), unlinked] } });
   });
   await page.goto("/");
-  await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
+  await expect(page.getByTestId("message-92")).toBeInViewport();
+  await page.getByTestId("message-501").getByRole("button", { name: /original/ }).click();
   await expect(page.getByText("无法定位原消息")).toBeVisible();
   expect(probes).toEqual(["501:false", "501:true"]);
   await expect(page.getByRole("dialog")).toHaveCount(0);

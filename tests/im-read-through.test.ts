@@ -794,6 +794,22 @@ describe("contacts read-through", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("keeps a nested web excerpt unlinked when exact history returns both messages without a source ID", async () => {
+    const divider = "\n- - - - - - - - - - - - - - -\n";
+    const [first, next] = makeHistory(2);
+    const annotations = { send_from: "webchat", webchat: 1, clientid: "shared-test-client" };
+    const original = { ...first, annotations, content: "「@Sam:earlier note」" + divider + "blue folder" };
+    const reply = { ...next, annotations, content: "「@Alex:" + original.content + "」" + divider + "on the shelf" };
+    const upstream = installUpstream([original, reply]);
+
+    const page = await readQuoteRecord(SESSION, KEY, reply.id, true);
+    expect(page.find(row => row.id === original.id)?.content).toBe("blue folder");
+    expect(page.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    const cached = await readQuoteRecord(SESSION, KEY, reply.id, false);
+    expect(cached.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    expect(upstream.messageCalls()).toHaveLength(1);
+  });
+
   it("retains the relation from an incomplete media summary across replacement and a database reopen", async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "quote-store-"));
     vi.stubEnv("WEIBO_IM_DB", path.join(temp, "messages.sqlite"));

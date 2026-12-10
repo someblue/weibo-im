@@ -27,3 +27,28 @@ test("an export error stays visible until retry, then success shows the saved ZI
   await expect(page.getByText("fixture.zip", { exact: true })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("reconnects to the same export when a status response is lost", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  const actions: string[] = [];
+  const jobId = "fixture-export";
+  await page.route("**/api/backup", async (route) => {
+    const { action, id } = route.request().postDataJSON();
+    actions.push(action);
+    if (action === "export") {
+      return route.fulfill({ json: { id: jobId, phase: "exporting", label: "正在读取" } });
+    }
+    expect(id).toBe(jobId);
+    if (actions.length === 2) return route.abort("connectionreset");
+    return route.fulfill({
+      json: { id: jobId, phase: "done", label: "已保存到下载文件夹", filename: "reconnected.zip" },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+  await page.getByRole("button", { name: "导出备份" }).click();
+  await page.getByRole("button", { name: "开始导出" }).click();
+  await expect(page.getByText("正在重新连接本地服务，确认任务结果…")).toBeVisible();
+  await expect(page.getByText("reconnected.zip", { exact: true })).toBeVisible();
+  expect(actions).toEqual(["export", "status", "status"]);
+});

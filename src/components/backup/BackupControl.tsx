@@ -86,10 +86,25 @@ export function BackupControl({ account }: { account: string }) {
       }
       setPassword("");
       setNote("");
+      let pollDelay = 500;
       while (s.phase === "validating" || s.phase === "exporting") {
         setJob(s);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        s = await request({ action: "status", id: s.id });
+        await new Promise((resolve) => setTimeout(resolve, pollDelay));
+        if (op.abort.signal.aborted) return;
+        try {
+          s = await request({ action: "status", id: s.id });
+        } catch (error) {
+          if (op.abort.signal.aborted) return;
+          if (!(error instanceof TypeError)) throw error;
+          // The service owns the running job. Losing a status response must not
+          // cancel it or start another export. Reconnect using the same job ID.
+          setNote("正在重新连接本地服务，确认任务结果…");
+          pollDelay = Math.min(pollDelay * 2, 4000);
+          continue;
+        }
+        if (op.abort.signal.aborted) return;
+        setNote("");
+        pollDelay = 500;
       }
       setJob(s);
     } catch (e) {

@@ -685,6 +685,7 @@ function toContactSnapshotRow(
   raw: RawWeiboContact,
   position: number
 ): ContactSnapshotRow | null {
+  if (!isArchivableContactType(raw.user?.type)) return null;
   const userId = raw.user?.id;
   if (userId === undefined || userId === null || !/^[1-9]\d*$/.test(String(userId))) {
     return null;
@@ -740,7 +741,7 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
             const row = toContactSnapshotRow(raw, position);
             if (!row) continue;
             rows.push(row);
-            if (isArchivableContactType(raw.user?.type) && raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
+            if (raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
               const message = raw.user?.type === 2 ? groupContactMessage(raw.message) : raw.message;
               archiveMessageSnapshot(session.accountId, row.conversationKey, message, now);
             }

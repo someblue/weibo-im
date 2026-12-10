@@ -895,6 +895,35 @@ describe("contacts read-through", () => {
     expect(result.contacts[0].message.sender_screen_name).toBe("Example Member");
   });
 
+  it("keeps private and group chats in order when a virtual folder shares a private chat ID", async () => {
+    const legacy = contactRecord("404", 1, 0);
+    installUpstream([], { contacts: [
+      contactRecord("303", 1, 4),
+      contactRecord("303", 13, 99),
+      contactRecord("101", 2, 2),
+      { ...legacy, user: { id: legacy.user.id } },
+    ] });
+
+    const { contacts } = await readContacts(SESSION);
+    expect(contacts.map(({ user, unread_count }) => [user.id, user.type, unread_count])).toEqual([
+      ["303", 1, 4], ["101", 2, 2], ["404", 1, 0],
+    ]);
+  });
+
+  it("skips unsupported contacts in a cached snapshot when upstream is unavailable", async () => {
+    const cached = [contactRecord("303", 13, 99), contactRecord("101", 2, 2)];
+    replaceContactsSnapshot(SESSION.accountId, cached.map((contact, position) => ({
+      conversationKey: position === 0 ? "dm:303" : "group:101",
+      rawJson: JSON.stringify(contact), unreadCount: contact.unread_count,
+      position, lastMessageId: null, lastMessageOrd: null,
+    })), 100);
+    installUpstream([], { status: 503 });
+
+    const result = await readContacts(SESSION);
+    expect(result.upstream.status).toBe("unreachable");
+    expect(result.contacts.map(contact => contact.user.id)).toEqual(["101"]);
+  });
+
   it("mirrors the latest snapshot and drops conversations it no longer contains", async () => {
     useFrozenClock();
     try {

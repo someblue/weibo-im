@@ -1,6 +1,7 @@
 import { getDatabase, runInTransaction } from "./db";
 import { asBigInt, asNumber } from "./ord";
 import { searchFileDatabase, type SearchQuery } from "./search-worker";
+import { projectedQuoteColumn } from "./outgoing-quotes";
 
 export interface StoredMessageRow {
   summaryOnly: boolean;
@@ -37,7 +38,7 @@ export interface MessageUpsert {
 }
 
 const SELECT_COLUMNS =
-  "message_id, message_ord, time, raw_json, original_json, quote_source_id, preserved_text, preserved_image, is_recalled, summary_only";
+  `message_id, message_ord, time, raw_json, original_json, ${projectedQuoteColumn}, preserved_text, preserved_image, is_recalled, summary_only`;
 
 interface RawMessageRecord {
   summary_only: bigint | number;

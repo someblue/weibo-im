@@ -23,6 +23,7 @@ import {
 import { buildConversationKey } from "@/server/weibo/validation";
 import { storedMessage } from "@/server/store/messages";
 import { rememberQuoteSource } from "@/server/store/migrations/quote-sources";
+import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
 import { getDatabase } from "@/server/store/db";
 import { recordUpstreamOutcome } from "@/server/observability/upstream-log";
 import type { ServerSession } from "@/server/weibo/session";
@@ -88,6 +89,17 @@ export async function invalidateContactSettings(accountId: string): Promise<void
   const scope = contactsScope(accountId);
   await Promise.allSettled([inflight.get(scope)]);
   lastFetchMs.delete(scope);
+}
+
+/** A confirmed upstream delivery must not turn into a retryable send when the local write fails. */
+export function saveOutgoingQuote(session: ServerSession, key: ConversationKey, replyId: string, sourceId: string) {
+  try {
+    return runInTransaction(() =>
+      rememberOutgoingQuote(getDatabase(), session.accountId, key, replyId, sourceId, session.ownUserId));
+  } catch {
+    console.warn("Could not save the acknowledged outgoing quote relationship");
+    return false;
+  }
 }
 
 export async function invalidateAfterSend(accountId: string, conversationKey: ConversationKey): Promise<void> {

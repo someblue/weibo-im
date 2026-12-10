@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { storeGlobals } from "./globals";
 import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
 import { migrateQuoteSources } from "./migrations/quote-sources";
+import { migrateOutgoingQuotes } from "./outgoing-quotes";
 
 const MEMORY_DATABASE = ":memory:";
 
@@ -159,6 +160,7 @@ const MIGRATIONS: Migration[] = [
     primary key(account_id, conversation_key, message_id, slot)
   );`,
   migrateQuoteSources,
+  migrateOutgoingQuotes,
 ];
 
 export function resolveDatabasePath(): string {

@@ -118,6 +118,12 @@ export function referenceId(value: unknown): string | undefined {
   return /^[1-9]\d{0,18}$/.test(id) && (id.length < 19 || id <= "9223372036854775807") ? id : undefined;
 }
 
+/** Sparse receipts and summaries can omit the author. Conflicting hints never confirm ownership. */
+export function matchesQuoteSender(raw: RawWeiboMsg, uid: string | undefined): boolean | undefined {
+  const hints = [raw.from_uid, raw.sender_id, raw.from_user?.id, raw.sender?.id].filter(value => value !== undefined);
+  return hints.length ? hints.every(value => referenceId(value) === uid && uid !== undefined) : undefined;
+}
+
 export function quoteSourceId(raw: Pick<RawWeiboMsg, "group_chat_xinfo" | "source_msg_id" | "annotations"> & {
   source_msg?: { id?: string | number; mid?: string | number };
 }) {

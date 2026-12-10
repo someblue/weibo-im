@@ -3,6 +3,7 @@ import { asBigInt, asNumber } from "./ord";
 import { searchFileDatabase, type SearchQuery } from "./search-worker";
 
 export interface StoredMessageRow {
+  summaryOnly: boolean;
   messageId: string;
   ord: bigint;
   time: number;
@@ -36,9 +37,10 @@ export interface MessageUpsert {
 }
 
 const SELECT_COLUMNS =
-  "message_id, message_ord, time, raw_json, original_json, quote_source_id, preserved_text, preserved_image, is_recalled";
+  "message_id, message_ord, time, raw_json, original_json, quote_source_id, preserved_text, preserved_image, is_recalled, summary_only";
 
 interface RawMessageRecord {
+  summary_only: bigint | number;
   message_id: string;
   message_ord: bigint | number;
   time: bigint | number;
@@ -56,6 +58,7 @@ export interface RawSearchRecord extends RawMessageRecord {
 
 function toStoredRow(record: RawMessageRecord): StoredMessageRow {
   return {
+    summaryOnly: Boolean(record.summary_only),
     messageId: record.message_id,
     ord: asBigInt(record.message_ord),
     time: asNumber(record.time),
@@ -71,10 +74,12 @@ function toStoredRow(record: RawMessageRecord): StoredMessageRow {
 const UPSERT_SQL = `
 insert into messages (
   account_id, conversation_key, message_id, message_ord, time, raw_json,
-  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, quote_source_id
-) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, quote_source_id, summary_only
+) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 on conflict (account_id, conversation_key, message_id) do update set
   message_ord = excluded.message_ord,
+  summary_only = case when messages.is_recalled = 1 and excluded.is_recalled = 0
+    then messages.summary_only else excluded.summary_only end,
   quote_source_id = coalesce(messages.quote_source_id, excluded.quote_source_id),
   time = excluded.time,
   raw_json = case when messages.is_recalled = 1 and excluded.is_recalled = 0
@@ -83,9 +88,13 @@ on conflict (account_id, conversation_key, message_id) do update set
     when excluded.is_recalled = 1 and messages.is_recalled = 0 then messages.raw_json
     when messages.is_recalled = 1 and excluded.is_recalled = 0 then excluded.raw_json end),
   preserved_text = case
+    when messages.summary_only=1 and messages.is_recalled=0 and excluded.summary_only=0 and excluded.is_recalled=0
+      then excluded.preserved_text
     when messages.preserved_text is null and excluded.is_recalled = 0 then excluded.preserved_text
     else messages.preserved_text end,
   preserved_image = case
+    when messages.summary_only=1 and messages.is_recalled=0 and excluded.summary_only=0 and excluded.is_recalled=0
+      then excluded.preserved_image
     when messages.preserved_image is null and excluded.is_recalled = 0 then excluded.preserved_image
     else messages.preserved_image end,
   is_recalled = case when messages.is_recalled = 1 then 1 else excluded.is_recalled end,
@@ -96,7 +105,8 @@ export function upsertMessages(
   accountId: string,
   conversationKey: string,
   records: MessageUpsert[],
-  nowSeconds: number
+  nowSeconds: number,
+  summaryOnly = false
 ): void {
   if (records.length === 0) {
     return;
@@ -117,7 +127,8 @@ export function upsertMessages(
         recalledFlag,
         nowSeconds,
         nowSeconds,
-        record.quoteSourceId ?? null
+        record.quoteSourceId ?? null,
+        summaryOnly ? 1 : 0
       );
     }
   });
@@ -134,7 +145,7 @@ export function upsertMessageSnapshot(accountId: string, key: string, record: Me
     ).run(record.quoteSourceId, accountId, key, record.messageId);
     return false;
   }
-  upsertMessages(accountId, key, [record], now);
+  upsertMessages(accountId, key, [record], now, true);
   return !prior;
 }
 
@@ -251,6 +262,11 @@ function buildSearchQuery(
   return {
     sql: `select conversation_key, ${SELECT_COLUMNS} from messages
           where account_id = ? ${scope}
+            and (summary_only=0 or is_recalled=1 or not exists (
+              select 1 from group_banner_filters f where f.account_id=messages.account_id
+                and messages.conversation_key='group:' || f.group_id
+                and json_extract(f.settings,'$.enabled')=1 and json_array_length(f.settings,'$.keys')>0
+            ))
             and preserved_text is not null and preserved_text like ? escape '\\'
           order by time desc, message_ord desc limit ?`,
     bindings: conversationKey ? [accountId, conversationKey, pattern, count] : [accountId, pattern, count],

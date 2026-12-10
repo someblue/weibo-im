@@ -801,8 +801,10 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(image).toHaveCount(1);
     await expect(image).toBeVisible();
     const imageSource = await image.getAttribute("src");
-    expect(imageSource).toContain("/api/avatar?url=");
-    expect(decodeURIComponent(imageSource || "")).toContain("mixed-body-sample.jpg");
+    const requested = new URL(imageSource!, page.url());
+    expect(requested.pathname).toBe("/api/message-image");
+    expect(requested.searchParams.get("accountId")).toBe(SYNTHETIC_ACCOUNT_ID);
+    expect(requested.searchParams.get("url")).toContain("mixed-body-sample.jpg");
 
     // The `src` attribute proves only that we asked for the right URL. `naturalWidth` is the
     // browser telling us it decoded real bytes: a 404, a wrong content-type or a dead proxy all

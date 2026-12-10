@@ -8,6 +8,7 @@ import {
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
+import { hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
@@ -406,7 +407,13 @@ export class ImController {
         if (!previous) return custom ? { ...contact, isMuted: true } : contact;
         const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
         const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === getMessageId(contact.message);
-        const protectRead = changedDuringRequest || sameAcknowledgedMessage || key === this.snapshot.selectedKey;
+        const selected = key === this.snapshot.selectedKey;
+        const previousId = getMessageId(previous.message);
+        const summaryId = getMessageId(contact.message);
+        const behindPoll = selected && contact.bannerFilter?.enabled && /^\d+$/.test(previousId) &&
+          /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
+        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || (selected && !contact.bannerFilter);
+        if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
           ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
           ...(protectRead ? { message: getMessageId(previous.message) === getMessageId(contact.message) && contact.message.groupNotice
@@ -448,8 +455,8 @@ export class ImController {
           const latest = getMessageId(contact.message);
           const changed = latest !== getMessageId(previous.message);
           const local = contact.desktopReminder;
-          const readHistory = local ? !local.enabled || local.members.length > 0 || local.keywords.length > 0 ||
-            local.mentions || local.redPackets || local.airborne : contactGroupRules(contact)?.mode === "custom";
+          const readHistory = contact.bannerFilter?.enabled || (local ? !local.enabled || local.members.length > 0 || local.keywords.length > 0 ||
+            local.mentions || local.redPackets || local.airborne : contactGroupRules(contact)?.mode === "custom");
           if (readHistory && changed && /^\d+$/.test(getMessageId(previous.message)) && !this.pendingGroupHistory.has(key)) {
             this.pendingGroupHistory.set(key, getMessageId(previous.message));
           }
@@ -715,10 +722,14 @@ export class ImController {
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
-      const knownIds = new Set(before.map(getMessageId));
+      const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       const incoming = mergeMessages([], result.newMessages);
       incoming.forEach(message => this.forgetWithdrawn(key, message));
-      const fresh = incoming.filter(message => !knownIds.has(getMessageId(message)));
+      const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
+      const fresh = incoming.filter(message => {
+        const prior = previousRows.get(getMessageId(message));
+        return !prior || (priorContact?.bannerFilter?.enabled && prior.summaryOnly && !message.summaryOnly);
+      });
       const messages = mergeMessages(before, incoming);
       const activeView = this.snapshot.conversations[key];
       const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
@@ -731,12 +742,16 @@ export class ImController {
           },
         });
       }
-      const received = fresh.filter(message => !message.isSelf);
+      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message));
+      const summaryId = priorContact && getMessageId(priorContact.message);
+      const uncounted = priorContact?.bannerFilter?.enabled && summaryId && /^\d+$/.test(summaryId)
+        ? received.filter(message => BigInt(getMessageId(message)) > BigInt(summaryId) ||
+            (getMessageId(message) === summaryId && priorContact.message.summaryOnly)) : received;
       if (fresh.length) {
         const mentioned = received.some(message => isMessageMention(message));
         if (mentioned) this.mentionVersions.set(key, (this.mentionVersions.get(key) || 0) + 1);
         this.updateContact(key, contact => ({ ...contact,
-          message: messages[messages.length - 1], unread_count: contact.unread_count + received.length,
+          message: messages[messages.length - 1], unread_count: contact.unread_count + uncounted.length,
           hasMention: contact.hasMention || mentioned }));
         const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
         received.forEach(message => this.notify(contact, message));
@@ -819,16 +834,24 @@ export class ImController {
       }
       const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       if (!current || this.pendingGroupHistory.get(key) !== baseline) return;
-      mergeMessages([contact.message], fresh).forEach(message => this.notify(current, message));
+      if (current.bannerFilter?.enabled && current.bannerFilter.keys.length &&
+          (fresh.some(message => message.summaryOnly) || !fresh.some(message => getMessageId(message) === latest))) return;
+      mergeMessages(current.bannerFilter?.enabled ? [] : [contact.message], fresh).forEach(message => this.notify(current, message));
       this.pendingGroupHistory.delete(key);
     } catch { /* Keep the baseline for the next successful contacts refresh. */ }
     finally {
       if (!signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === baseline) {
         const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-        if (current?.desktopReminder) this.notify(current, contact.message, "partial-summary");
+        if (current?.desktopReminder && !current.bannerFilter?.enabled) this.notify(current, contact.message, "partial-summary");
       }
     }
   }
+
+  bannerFilterSaved = (accountId: string, id: string, filter: BannerFilter) => {
+    if (accountId !== this.snapshot.accountId) return;
+    this.updateContact("group:" + id, contact => ({ ...contact, bannerFilter: filter }));
+    void this.refreshContacts();
+  };
 
   saveDesktopReminder = (accountId: string, id: string, rule: DesktopGroupReminder) => {
     if (accountId !== this.snapshot.accountId || this.snapshot.selectedKey !== "group:" + id) throw new Error("会话已切换，请重新打开群通知");
@@ -857,6 +880,7 @@ export class ImController {
   }
 
   private notify(contact: WeiboContact, message: WeiboMessage, source?: "partial-summary") {
+    if (hidesBanner(contact.bannerFilter, message)) return;
     const identity = getContactConversationKey(contact) + ":" + getMessageId(message);
     if (this.notified.has(identity) || message.isSelf || message.kind === "recalled" || message.isRecalled) return;
     const mention = isMessageMention(message);

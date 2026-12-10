@@ -1,5 +1,7 @@
 "use client";
 
+import { hidesBanner } from "@/domain/im/banner-filter";
+
 import React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
@@ -170,10 +172,11 @@ const ConversationRow = React.memo(function ConversationRow({
   const isGroup = contact.user.type === 2;
   const hasUnread = contact.unread_count > 0;
   const rules = contactGroupRules(contact);
-  const reason = !contact.message.isSelf && (!contact.message.kind || contact.message.kind === "chat") &&
+  const hidden = hidesBanner(contact.bannerFilter, contact.message);
+  const reason = !hidden && !contact.message.isSelf && (!contact.message.kind || contact.message.kind === "chat") &&
     (matchesDesktopReminder(contact.desktopReminder, contact.message) ? "特别提醒" :
       (contact.desktopReminder ? undefined : contact.message.groupNotice) ?? (rules && groupException(rules, contact.message)));
-  const previewSender = isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
+  const previewSender = !hidden && isGroup && contact.message && resolveMessageKind(contact.message) === "chat"
     ? getMessageSenderName(contact.message)
     : "";
 
@@ -229,7 +232,7 @@ const ConversationRow = React.memo(function ConversationRow({
             <span className="truncate">
               {reason && `[${reason}] `}
               {previewSender && `${previewSender}：`}
-              {getConversationPreview(contact.message) || "发来了一条消息"}
+              {hidden ? (contact.message.summaryOnly ? "正在同步群消息…" : "已隐藏横幅") : getConversationPreview(contact.message) || "发来了一条消息"}
             </span>
           </span>
 

@@ -25,18 +25,21 @@ async function originalImage(url: string, cookie?: string) {
   return { filename, contentType, bytes };
 }
 
-export async function saveOriginalImage(url: string, cookie?: string): Promise<string> {
-  const saved = await saveDownloadedFile(await originalImage(url, cookie));
+export async function saveOriginalImage(url: string, cookie?: string, checkAccount?: () => void): Promise<string> {
+  const image = await originalImage(url, cookie);
+  checkAccount?.();
+  const saved = await saveDownloadedFile(image);
   return saved.filename;
 }
 
 let previewDirectory: Promise<string> | undefined;
 
-export async function openOriginalImage(url: string, cookie?: string): Promise<void> {
+export async function openOriginalImage(url: string, cookie?: string, checkAccount?: () => void): Promise<void> {
   if (process.platform !== "darwin" && process.platform !== "win32") {
     throw new WeiboApiError("当前系统不支持使用「预览」打开原图", 501, "IMAGE_OPEN_UNSUPPORTED");
   }
   const image = await originalImage(url, cookie);
+  checkAccount?.();
   const extension = IMAGE_EXTENSIONS[image.contentType];
   if (!extension) throw new UpstreamProtocolError("「预览」不支持此图片格式");
 

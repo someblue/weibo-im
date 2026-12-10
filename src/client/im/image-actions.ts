@@ -1,14 +1,18 @@
-async function clipboardImage(imageUrl: string): Promise<Blob> {
-  const response = await fetch(`/api/avatar?url=${encodeURIComponent(imageUrl)}`);
-  if (!response.ok) throw new Error("图片加载失败");
-  const original = await response.blob();
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { rasterContentType } from "@/domain/im/image-format";
+import { originalMessageImageUrl, weiboFileUrl } from "@/domain/im/message";
+import type { MessageImageSource } from "@/domain/im/message-image";
+import { MAX_IMAGE_BYTES } from "@/domain/im/upload";
+import { messageImageUrl } from "./message-image";
+
+async function clipboardPng(original: Blob): Promise<Blob> {
   if (original.type === "image/png") return original;
 
-  const source = URL.createObjectURL(original);
+  const objectUrl = URL.createObjectURL(original);
   const canvas = document.createElement("canvas");
   try {
     const image = new Image();
-    image.src = source;
+    image.src = objectUrl;
     await image.decode();
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
@@ -20,23 +24,88 @@ async function clipboardImage(imageUrl: string): Promise<Blob> {
     });
   } finally {
     canvas.width = canvas.height = 0;
-    URL.revokeObjectURL(source);
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
-export async function copyMessageImage(imageUrl: string): Promise<void> {
+export async function prepareClipboardImage(url: string, signal: AbortSignal): Promise<Blob> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error("图片加载失败");
+  const bytes = await response.arrayBuffer();
+  const mime = rasterContentType(new Uint8Array(bytes));
+  return new Blob([bytes], { type: mime || response.headers.get("content-type") || "" });
+}
+
+export async function copyMessageImage(original: Blob): Promise<void> {
+  const mime = original.type;
+  if (/^image\/(?:gif|webp|apng|png|jpeg)$/.test(mime) && isTauri() && /Mac/i.test(navigator.platform)) {
+    await invoke("copy_original_image", await original.arrayBuffer());
+    return;
+  }
   if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
     throw new Error("当前窗口无法复制图片");
   }
-  // WebKit requires write() inside the gesture, even when the image still needs decoding.
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardImage(imageUrl) })]);
+  if (mime === "image/gif" || mime === "image/webp" || mime === "image/apng") {
+    // Rich-text destinations can consume an embedded original without a session or a network URL.
+    // Browsers that expose the original pasteboard format can additionally offer it directly.
+    const html = new Promise<Blob>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Blob([`<img src="${reader.result}">`], { type: "text/html" }));
+      reader.onerror = () => reject(new Error("无法读取原图"));
+      reader.readAsDataURL(original);
+    });
+    const representations: Record<string, Blob | Promise<Blob>> = { "text/html": html };
+    if (ClipboardItem.supports?.(mime)) representations[mime] = original;
+    await navigator.clipboard.write([new ClipboardItem(representations)]);
+    return;
+  }
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardPng(original) })]);
 }
 
-async function requestImageAction(imageUrl: string, action: "saveImage" | "openImage") {
+/** Read a single inert image. Only the file ID, never the supplied URL, can leave this parser. */
+export function pastedOriginalImage(html: string): File | { fid: string } | undefined {
+  if (!html || html.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 8192) return;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const images = template.content.querySelectorAll("img");
+  if (images.length !== 1) return;
+  const src = images[0].getAttribute("src") ?? "";
+  if (src.startsWith("https://") && src.length <= 4096 && URL.canParse(src)) {
+    const url = new URL(src);
+    if (url.origin !== "https://upload.api.weibo.com" && url.origin !== "https://api.weibo.com") return;
+    if (url.username || url.password || url.pathname !== "/2/mss/msget") return;
+    const ids = url.searchParams.getAll("fid");
+    if (ids.length === 1 && /^[a-zA-Z0-9_.-]{1,256}$/.test(ids[0])) return { fid: ids[0] };
+    return;
+  }
+  const prefix = /^data:image\/(?:gif|webp|apng|png);base64,/i.exec(src);
+  if (!prefix || src.length - prefix[0].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) return;
+  let binary: string;
+  try { binary = atob(src.slice(prefix[0].length)); } catch { return; }
+  if (binary.length > MAX_IMAGE_BYTES) return;
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+  const type = rasterContentType(bytes);
+  if (type !== "image/gif" && type !== "image/webp" && type !== "image/apng") return;
+  return new File([bytes], "image." + type.slice(6), { type });
+}
+
+export async function fetchPastedImage(fid: string, accountId: string, signal: AbortSignal): Promise<File> {
+  const url = originalMessageImageUrl(weiboFileUrl(fid));
+  const response = await fetch(messageImageUrl({ kind: "url", url }, accountId), { signal });
+  if (response.status === 401) throw new Error("微博登录已失效，请重新登录后再粘贴。");
+  if (response.status === 409) throw new Error("账号已切换，请在当前账号重新复制图片。");
+  if (!response.ok) throw new Error("无法读取微博原图，请从网页保存原图后添加。");
+  const bytes = await response.arrayBuffer();
+  const type = rasterContentType(new Uint8Array(bytes));
+  if (!type || !bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("微博原图的格式或大小不支持。");
+  return new File([bytes], "image." + type.slice(6), { type });
+}
+
+async function requestImageAction(source: MessageImageSource, accountId: string, action: "saveImage" | "openImage") {
   const response = await fetch("/api/file", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, url: imageUrl }),
+    body: JSON.stringify({ action, source, accountId }),
   });
   const result = await response.json();
   if (!response.ok || result.ok !== true) {
@@ -45,12 +114,12 @@ async function requestImageAction(imageUrl: string, action: "saveImage" | "openI
   return result;
 }
 
-export async function openOriginalMessageImage(imageUrl: string): Promise<void> {
-  await requestImageAction(imageUrl, "openImage");
+export async function openOriginalMessageImage(source: MessageImageSource, accountId: string): Promise<void> {
+  await requestImageAction(source, accountId, "openImage");
 }
 
-export async function saveMessageImage(imageUrl: string): Promise<string> {
-  const result = await requestImageAction(imageUrl, "saveImage");
+export async function saveMessageImage(source: MessageImageSource, accountId: string): Promise<string> {
+  const result = await requestImageAction(source, accountId, "saveImage");
   if (typeof result.file?.filename !== "string") throw new Error("图片保存失败");
   return result.file.filename;
 }

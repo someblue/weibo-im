@@ -12,11 +12,12 @@
  */
 
 import type { WeiboMessage, WeiboUrlObject } from "@/types/im";
-import { type MessageImageSource, resolveImageUrl, VIDEO_MEDIA_TYPE, weiboFileUrl } from "./message";
+import { type MessageImageFields, resolveImageUrl, resolveMessageImage, VIDEO_MEDIA_TYPE, weiboFileUrl } from "./message";
+import { collectionPictureId, type MessageImageSource } from "./message-image";
 
 export type MessageContentSegment =
   | { kind: "text"; text: string; expandedLinks?: ReadonlyMap<string, string> }
-  | { kind: "image"; url: string }
+  | { kind: "image"; source: MessageImageSource; sourceText?: string }
   | { kind: "video"; fid: string; posterUrl?: string; sourceText?: string }
   /** A non-image attachment. `url` is the upstream `msget` address; we do not fetch it. */
   | { kind: "file"; url: string; label: string }
@@ -37,7 +38,7 @@ export type MessageContentSegment =
  * The body fields this module reads. Structural for the same reason as `ClassifiableMessage`:
  * both the raw wire record and the normalized message satisfy it.
  */
-export interface MessageBodySource extends MessageImageSource {
+export interface MessageBodySource extends MessageImageFields {
   text?: string;
   content?: string;
   annotations?: WeiboMessage["annotations"];
@@ -73,6 +74,7 @@ const ATTACHMENT_MEDIA_TYPE = {
  */
 export function isImageAttachment(message: MessageBodySource): boolean {
   if (message.media_type === VIDEO_MEDIA_TYPE) return false;
+  if (resolveMessageImage(message)) return true;
   if (message.imageUrl) {
     return true;
   }
@@ -89,7 +91,7 @@ function videoFid(value?: string | number): string | undefined {
  * image segment, not content: dropped when an image source exists, kept as literal text when
  * there is nothing to replace them with.
  */
-const IMAGE_PLACEHOLDER_BODIES = new Set<string>(["分享图片", "「图片」", "[图片]", "图片"]);
+const IMAGE_PLACEHOLDER_BODIES = new Set<string>(["分享图片", "「图片」", "[图片]", "图片", "[动画表情]"]);
 
 function bodyOf(message: MessageBodySource): string {
   // Only the outer edges are trimmed. Interior newlines and blank lines are content: collapsing
@@ -160,6 +162,7 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
   const segments: MessageContentSegment[] = [];
   const body = bodyOf(message);
   const attachmentUrl = resolveImageUrl(message);
+  const image = resolveMessageImage(message);
   const isImage = isImageAttachment(message);
   const video = message.media_type === VIDEO_MEDIA_TYPE ? videoFid(message.fids?.[0]) : undefined;
   const videoPlaceholder = video && body === "分享视频";
@@ -168,7 +171,13 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
   const bodyIsPlaceholder = IMAGE_PLACEHOLDER_BODIES.has(body);
   const cards: LinkCard[] = [];
   let expandedLinks: Map<string, string> | undefined;
+  let collectionBody = false;
   for (const urlObject of message.url_objects ?? []) {
+    if (image?.kind === "pid" && collectionPictureId(urlObject) === image.pid) {
+      collectionBody ||= [urlObject.url_ori, urlObject.info?.url_short, urlObject.info?.url_long,
+        urlObject.object?.object?.target_url].includes(body);
+      continue;
+    }
     const expanded = urlObject.info?.url_long;
     const aliases = [urlObject.url_ori, urlObject.info?.url_short, expanded];
     if (!message.media_type && !urlObject.object && !urlObject.status &&
@@ -186,7 +195,7 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
     }
   }
 
-  if (body.length > 0 && !videoPlaceholder && !(bodyIsPlaceholder && attachmentUrl && isImage) && !cards.some(card => card.sourceText)) {
+  if (body.length > 0 && !videoPlaceholder && !(bodyIsPlaceholder && image) && !collectionBody && !cards.some(card => card.sourceText)) {
     segments.push({ kind: "text", text: body, expandedLinks });
   }
   if (video) {
@@ -196,12 +205,10 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
       ...(posterFid ? { posterUrl: weiboFileUrl(posterFid) } : {}),
       ...(videoPlaceholder ? { sourceText: body } : {}),
     });
-  } else if (attachmentUrl) {
-    segments.push(
-      isImage
-        ? { kind: "image", url: attachmentUrl }
-        : { kind: "file", url: attachmentUrl, label: body.length > 0 ? body : "文件" }
-    );
+  } else if (image) {
+    segments.push({ kind: "image", source: image, ...(collectionBody && body ? { sourceText: body } : {}) });
+  } else if (attachmentUrl && !isImage) {
+    segments.push({ kind: "file", url: attachmentUrl, label: body.length > 0 ? body : "文件" });
   }
   segments.push(...cards);
   return segments;
@@ -211,7 +218,7 @@ export function parseMessageContent(message: MessageBodySource): MessageContentS
 export function messageBodyPlainText(segments: readonly MessageContentSegment[]): string {
   return segments.flatMap(segment => {
     if (segment.kind === "text") return [segment.text];
-    if ((segment.kind === "link-card" || segment.kind === "video") && segment.sourceText) return [segment.sourceText];
+    if ((segment.kind === "link-card" || segment.kind === "video" || segment.kind === "image") && segment.sourceText) return [segment.sourceText];
     return [];
   }).join("\n");
 }

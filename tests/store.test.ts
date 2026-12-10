@@ -29,6 +29,7 @@ import {
   storeGlobals,
   updateAgentSession,
   upsertMessages,
+  upsertMessageSnapshot,
 } from "@/server/store";
 import type { MessageUpsert } from "@/server/store";
 
@@ -57,6 +58,21 @@ beforeEach(() => {
 });
 
 describe("store schema", () => {
+  it("distinguishes an archived contact summary from confirmed history with the same MID", () => {
+    const snapshot = record("101", { rawJson: '{"id":"101","text":"摘要"}', bodyText: "摘要" });
+    upsertMessageSnapshot(ACCOUNT, KEY, snapshot, 1);
+    expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(true);
+    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(1);
+    getDatabase().prepare("insert into group_banner_filters(account_id,group_id,settings) values(?,?,?)")
+      .run(ACCOUNT, "101", JSON.stringify({ enabled: true, keys: ["known:join"] }));
+    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
+    upsertMessages(ACCOUNT, KEY, [record("101")], 2);
+    expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(false);
+    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
+    expect(searchPreservedText(ACCOUNT, "message-101", KEY, 10)).toHaveLength(1);
+    upsertMessageSnapshot(ACCOUNT, KEY, snapshot, 3);
+    expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(false);
+  });
   it("applies every migration once and records the version", () => {
     expect(currentSchemaVersion()).toBe(latestSchemaVersion());
 
@@ -67,6 +83,7 @@ describe("store schema", () => {
     expect(names).toContain("contacts");
     expect(names).toContain("messages");
     expect(names).toContain("message_ranges");
+    expect(names).toContain("group_banner_filters");
     expect(names).toContain("agent_sessions");
     expect(names).toContain("downloaded_files");
     expect(names).toContain("schema_version");
@@ -78,8 +95,22 @@ describe("store schema", () => {
     expect(versions).toHaveLength(1);
   });
 
+  it("only carries active group banner choices forward from schema 10", () => {
+    const db = getDatabase();
+    const insert = db.prepare("insert into group_banner_filters(account_id,group_id,settings) values(?,?,?)");
+    for (const [group, enabled, keys] of [
+      ["1", false, ["known:luck"]], ["2", true, ["known:receipt"]], ["3", true, []],
+    ] as const) insert.run(ACCOUNT, group, JSON.stringify({ enabled, keys }));
+    db.exec("update schema_version set version=10");
+    storeGlobals().migrationVersion = 10;
+    const migrated = getDatabase().prepare("select settings from group_banner_filters order by group_id").all();
+    expect(migrated.map(r => JSON.parse(String(r.settings)))).toEqual([
+      { enabled: false, keys: [] }, { enabled: true, keys: ["known:receipt"] }, { enabled: false, keys: [] },
+    ]);
+  });
+
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(8);
+    expect(latestSchemaVersion()).toBe(11);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -385,6 +416,7 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
+    getDatabase().exec("alter table messages drop column summary_only");
     getDatabase().exec("alter table messages drop column quote_source_id");
     getDatabase().exec("alter table messages drop column original_json");
     getDatabase()

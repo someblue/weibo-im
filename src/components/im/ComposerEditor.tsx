@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
 import { parseMessageTextRuns } from "@/domain/im/emoticon";
+import { pastedOriginalImage } from "@/client/im/image-actions";
 
 /** WebKit inserts block wrappers for Return and a trailing placeholder BR on empty lines. */
 function editorText(parent: Node, ignoreFinalBreak = true): string {
@@ -77,14 +78,15 @@ export interface ComposerEditorHandle {
   insertEmotion(token: string): void;
 }
 
-export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onChange, onFiles }: {
+export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onChange, onFiles, onWeiboImage }: {
   ref: Ref<ComposerEditorHandle>;
   value: string;
   readOnly: boolean;
   shortcut: string;
   enterMode: "send" | "newline";
   onChange: (text: string) => void;
-  onFiles: (files: FileList) => void;
+  onFiles: (files: FileList | File[]) => void;
+  onWeiboImage: (fid: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const bookmark = useRef<Range | null>(null);
@@ -179,7 +181,12 @@ export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onCh
         onPaste={event => {
           event.preventDefault();
           if (readOnly) return;
-          if (event.clipboardData.files.length) onFiles(event.clipboardData.files);
+          const original = event.clipboardData.files.length <= 1
+            ? pastedOriginalImage(event.clipboardData.getData("text/html")) : undefined;
+          if (original instanceof File) onFiles([original]);
+          else if (original && (!event.clipboardData.files.length || event.clipboardData.files[0].type === "image/png"))
+            onWeiboImage(original.fid);
+          else if (event.clipboardData.files.length) onFiles(event.clipboardData.files);
           else insertDraftText(event.clipboardData.getData("text/plain"));
         }}
         onCopy={event => {

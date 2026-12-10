@@ -19,8 +19,8 @@ async function mockGroup(page: Page, initial: string, availableTypes = ["5", "6"
   });
   await page.goto("/");
   const open = async () => {
-    if (!await page.getByRole("dialog", { name: "这台设备上的群通知" }).isVisible()) {
-      await page.getByRole("button", { name: "群通知", exact: true }).click();
+    if (!await page.getByRole("dialog", { name: "群设置" }).isVisible()) {
+      await page.getByRole("button", { name: "群设置", exact: true }).click();
     }
     await page.getByRole("button", { name: "微博账号通知设置" }).click();
   };
@@ -92,7 +92,7 @@ test("desktop-only reminders search the full roster and persist multiple members
     id: "101", accountId: SYNTHETIC_ACCOUNT_ID, members, truncated: false,
   } }));
   await page.goto("/");
-  const open = () => page.getByRole("button", { name: "群通知", exact: true }).click();
+  const open = () => page.getByRole("button", { name: "群设置", exact: true }).click();
   await open();
   await page.getByRole("radio", { name: "静音普通消息" }).check();
   await expect(page.getByLabel("搜索群成员")).toHaveCount(0);

@@ -308,6 +308,16 @@ function inFlightKey(target: ValidatedImageTarget, sessionCookie?: string | null
     : `private\0${target.url.toString()}\0${sessionCookie ?? ""}`;
 }
 
+/** Return only previously fetched public bytes. Private images have no shared cache. */
+export function localPublicImage(rawUrl: string) {
+  try {
+    const target = validateImageUrl(canonicalizePublicAvatarUrl(rawUrl));
+    return target.category === "public-avatar" ? cachedAvatar(target.url.toString()) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function proxyImage(
   rawUrlString: string,
   sessionCookie?: string | null

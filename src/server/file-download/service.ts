@@ -255,6 +255,10 @@ export function downloadDirectory(): string {
   return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() || path.join(homedir(), "Downloads");
 }
 
+export function backupDownloadDirectory(): string {
+  return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() || process.env.WEIBO_DESKTOP_DOWNLOAD_DIR?.trim() || downloadDirectory();
+}
+
 function collisionFilename(filename: string, attempt: number): string {
   if (attempt === 0) return filename;
   const extension = path.extname(filename);

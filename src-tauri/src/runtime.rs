@@ -125,6 +125,9 @@ impl DesktopRuntime {
             "WEIBO_NATIVE_ARCH",
             crate::windows_desktop::native_architecture(),
         );
+        if let Ok(downloads) = app.path().download_dir() {
+            command.env("WEIBO_DESKTOP_DOWNLOAD_DIR", downloads);
+        }
         let output = || {
             log.as_ref()
                 .and_then(|file| file.try_clone().ok())

@@ -1,0 +1,495 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter } from "@zip.js/zip.js";
+import { exportArchive, openStaging, validateArchive, type Operation } from "@/server/backup/archive";
+import { mergeArchive } from "@/server/backup/merge";
+import { cancel, findJob, startImport } from "@/server/backup/jobs";
+import { historyPage, offlineResource } from "@/server/backup/history";
+import { getDatabase, resetStoreForTests } from "@/server/store/db";
+import { upsertMessages } from "@/server/store/messages";
+import { listRanges, mergeRange } from "@/server/store/ranges";
+import { upsertDownloadedFile } from "@/server/store/downloads";
+import type { ServerSession } from "@/server/weibo/session";
+
+const session: ServerSession = { accountId: "uid:101", ownUserId: "101", cookie: "fictional-excluded" };
+const key = "dm:202",
+  a = "9007199254740993",
+  b = "9007199254740995";
+const op: Operation = { signal: new AbortController().signal, check() {}, progress() {} };
+let root: string;
+function machine(name: string) {
+  vi.stubEnv("WEIBO_IM_DB", path.join(root, name + ".sqlite"));
+  resetStoreForTests();
+}
+function save(id: string, text: string, extra: object = {}, other = session.accountId) {
+  upsertMessages(
+    other,
+    key,
+    [
+      {
+        messageId: id,
+        ord: BigInt(id),
+        time: 100,
+        isRecalled: false,
+        bodyText: text,
+        imageUrl: null,
+        rawJson: JSON.stringify({
+          id,
+          text,
+          from_uid: "202",
+          cookie: "fictional-excluded",
+          time: 100,
+          ...extra,
+        }),
+      },
+    ],
+    100,
+  );
+}
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), "weibo-backup-test-"));
+  vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", root);
+  machine("a");
+});
+afterEach(() => {
+  vi.stubEnv("WEIBO_IM_DB", ":memory:");
+  resetStoreForTests();
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("portable backup", () => {
+  it.each(["", "虚构 密码"])(
+    "merges account snapshots, media and recall across independent data directories (%s)",
+    async (password) => {
+      save(a, "first", {
+        from_user: {
+          id: "202",
+          profile_image_url: "https://wx1.sinaimg.cn/large/example.jpg?access_token=fictional-excluded",
+        },
+      });
+      save(b, "document", { media_type: 5, fids: ["889"], group_chat_xinfo: { source_mid: a } });
+      getDatabase().prepare("update messages set quote_source_id=? where message_id=?").run(a, b);
+      save("91", "another-account", {}, "uid:303");
+      writeFileSync(path.join(root, "fixture.txt"), "offline contents");
+      const url = (await import("@/domain/im/message")).weiboFileUrl("889");
+      // Older stores put every fid into preserved_image, including typed documents.
+      getDatabase().prepare("update messages set preserved_image=? where message_id=?").run(url, b);
+      upsertDownloadedFile(
+        {
+          messageId: b,
+          attachmentUrl: url,
+          filename: "fixture.txt",
+          localPath: path.join(root, "fixture.txt"),
+          byteLength: 16,
+          contentType: "text/plain",
+          savedAt: 10,
+        },
+        session.accountId,
+      );
+      for (const id of [a, b])
+        mergeRange(session.accountId, key, {
+          minOrd: BigInt(id),
+          maxOrd: BigInt(id),
+          reachedStart: id === a,
+        });
+      const archive = path.join(root, "backup.zip");
+      const m = await exportArchive(archive, session, password, false, op);
+      expect(m.coverage).toEqual({ original: 1, thumbnail: 0, missing: 0 });
+      expect(m.count).toBe(2);
+      const reader = new ZipReader(new BlobReader(new Blob([readFileSync(archive)])));
+      for (const entry of await reader.getEntries()) {
+        expect(entry.encrypted).toBe(Boolean(password));
+        expect(entry.filename).not.toMatch(/fixture|101|202/);
+        if (!entry.directory && entry.filename.endsWith(".json")) {
+          const contents = await entry.getData(new TextWriter(), { password, useWebWorkers: false });
+          expect(contents).not.toMatch(/fictional-excluded|another-account|local_path/);
+        }
+      }
+      await reader.close();
+      machine("b");
+      save("9007199254740999", "target-only");
+      const stage = openStaging(path.join(root, "stage.sqlite"));
+      try {
+        const manifest = await validateArchive(archive, stage, session.accountId, password, op);
+        expect(mergeArchive(stage, manifest, false, op).added).toBe(2);
+        expect(getDatabase().prepare("select count(*) n from messages").get()?.n).toBe(1);
+        expect(mergeArchive(stage, manifest, true, op).added).toBe(2);
+        expect(mergeArchive(stage, manifest, true, op).unchanged).toBe(2);
+        const history = historyPage(session.accountId, { thread: key, target: b, before: null, query: "" });
+        expect(history.items.map((row) => row.id)).toEqual([b, a]);
+        expect(history.items[0].quote).toBe(a);
+        expect(await offlineResource(session.accountId, history.items[0].attachments[0].digest).text()).toBe(
+          "offline contents",
+        );
+        const partial = offlineResource(
+          session.accountId,
+          history.items[0].attachments[0].digest,
+          "bytes=0-6",
+        );
+        expect(partial.status).toBe(206);
+        expect(await partial.text()).toBe("offline");
+        expect(listRanges(session.accountId, key)).toHaveLength(2);
+        getDatabase().prepare("update messages set quote_source_id='12' where message_id=?").run(b);
+        expect(mergeArchive(stage, manifest, false, op).conflicts).toBe(1);
+        getDatabase().prepare("delete from messages where message_id=?").run(a);
+        expect(() => mergeArchive(stage, manifest, true, op)).toThrow(/冲突/);
+        expect(getDatabase().prepare("select 1 from messages where message_id=?").get(a)).toBeUndefined();
+        expect(
+          getDatabase().prepare("select 1 from messages where preserved_text='target-only'").get(),
+        ).toBeTruthy();
+      } finally {
+        stage.close();
+      }
+    },
+  );
+  it("rejects wrong account, wrong password, truncated and unsupported archives", async () => {
+    save("1", "fixture");
+    const zip = path.join(root, "bad.zip");
+    await exportArchive(zip, session, "secret", false, op);
+    const stage = openStaging(":memory:");
+    try {
+      await expect(validateArchive(zip, stage, session.accountId, "wrong", op)).rejects.toThrow();
+      await expect(validateArchive(zip, stage, "uid:404", "secret", op)).rejects.toThrow(/账号/);
+      writeFileSync(zip, readFileSync(zip).subarray(0, 50));
+      await expect(validateArchive(zip, stage, session.accountId, "secret", op)).rejects.toThrow();
+      const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
+      await writer.add(
+        "manifest.json",
+        new TextReader(JSON.stringify({ format: "weibo-im-history", version: 999 })),
+      );
+      writeFileSync(zip, Buffer.from(await (await writer.close()).arrayBuffer()));
+      await expect(validateArchive(zip, stage, session.accountId, "", op)).rejects.toThrow(/升级/);
+    } finally {
+      stage.close();
+    }
+  });
+});
+
+describe("backup boundaries", () => {
+  it("upgrades the same picture from a thumbnail to an original across two independently exported packages", async () => {
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
+    vi.stubEnv("WEIBO_COOKIE", "fictional-offline");
+    const pic = { pid: "fixture-upgrade", thumbnail_pic: "https://wx1.sinaimg.cn/thumbnail/upgrade.png" };
+    const remote = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async (input) =>
+          new Response(
+            Buffer.from(
+              String(input).includes("large") ? "89504e470d0a1a0a0001" : "89504e470d0a1a0a0002",
+              "hex",
+            ),
+            { headers: { "Content-Type": "image/png" } },
+          ),
+      );
+    try {
+      for (const full of [false, true]) {
+        machine("export-" + full);
+        save(a, "photo", {
+          media_type: 1,
+          pic_infos: [full ? { ...pic, original_pic: "https://wx1.sinaimg.cn/large/upgrade.png" } : pic],
+        });
+        const m = await exportArchive(path.join(root, full + ".zip"), session, "", true, op);
+        expect(m.coverage[full ? "original" : "thumbnail"]).toBe(1);
+      }
+      machine("target");
+      for (const full of [false, true]) {
+        const stage = openStaging(":memory:");
+        try {
+          const m = await validateArchive(path.join(root, full + ".zip"), stage, session.accountId, "", op);
+          expect(mergeArchive(stage, m, false, op).conflicts).toBe(0);
+          mergeArchive(stage, m, true, op);
+        } finally {
+          stage.close();
+        }
+      }
+      const copied = await exportArchive(path.join(root, "completed.zip"), session, "", false, op);
+      expect(copied.coverage).toEqual({ original: 1, thumbnail: 0, missing: 0 });
+    } finally {
+      remote.mockRestore();
+    }
+  });
+  it("retries stale part cleanup independently of the next import and removes decrypted staging", async () => {
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
+    vi.stubEnv("WEIBO_COOKIE", "fictional-offline");
+    const stale = "67cc3fbc-c5af-43f7-b8bc-32c7252de063";
+    const marker = path.join(root, ".backup-staging", process.pid + "-" + stale + "-aaaaaa");
+    const part = path.join(root, ".weibo-im-" + stale + ".part");
+    mkdirSync(marker, { recursive: true });
+    writeFileSync(path.join(marker, "stage.sqlite"), "fictional stale stage");
+    mkdirSync(part); // A non-removable entry exercises the same cleanup failure branch as a sharing lock.
+    const first = await startImport(session.accountId);
+    expect(first.phase).toBe("upload");
+    expect(existsSync(path.join(marker, "stage.sqlite"))).toBe(false);
+    expect(existsSync(marker)).toBe(true);
+    await cancel(findJob(session.accountId, first.id));
+    rmSync(part, { recursive: true });
+    const second = await startImport(session.accountId);
+    expect(existsSync(marker)).toBe(false);
+    await cancel(findJob(session.accountId, second.id));
+  });
+  it("keeps sender, canonical DM reference and archived bytes when a newer observation lacks those fields", async () => {
+    const stage = openStaging(":memory:");
+    const account = "uid:700012";
+    try {
+      const manifest = await validateArchive(
+        path.resolve("docs/backup/example-v1.zip"),
+        stage,
+        account,
+        "",
+        op,
+      );
+      const item = JSON.parse(String(stage.prepare("select doc from records where id=?").get(a)!.doc));
+      item.message.source_msg = { mid: "9007199254741001" };
+      stage.prepare("update records set doc=? where id=?").run(JSON.stringify(item), a);
+      mergeArchive(stage, manifest, true, op);
+      item.message = { id: a, content: item.message.content };
+      item.attachments = [];
+      item.lastSeen++;
+      stage.prepare("update records set doc=? where id=?").run(JSON.stringify(item), a);
+      expect(mergeArchive(stage, manifest, true, op)).toMatchObject({ updated: 1, conflicts: 0 });
+      const page = historyPage(account, { thread: "group:720012", target: a, query: "", before: null });
+      expect(page.items[0]).toMatchObject({ sender: "Sample User", quote: "9007199254741001" });
+      expect(page.items[0].attachments).toHaveLength(1);
+      const next = await exportArchive(
+        path.join(root, "sparse.zip"),
+        { ...session, accountId: account },
+        "",
+        false,
+        op,
+      );
+      expect(next.coverage.original).toBe(1);
+      expect(mergeArchive(stage, manifest, false, op).unchanged).toBe(3);
+    } finally {
+      stage.close();
+    }
+  });
+  it("reports legacy thumbnail-only media, including archived originals of recalled messages", async () => {
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
+    vi.stubEnv("WEIBO_COOKIE", "fictional-offline");
+    const body = {
+      pic_infos: [
+        { thumbnail_pic: "//wx1.sinaimg.cn/thumbnail/example1.png" },
+        { thumbnail_pic: "http://wx1.sinaimg.cn/thumbnail/example2.png" },
+      ],
+      media_type: 1,
+      attitude_info: { attitudes: [{ name: "like", count: 2, selected: true }] },
+    };
+    save(a, "photo", body);
+    getDatabase()
+      .prepare("update messages set original_json=raw_json,is_recalled=1,raw_json=? where message_id=?")
+      .run(JSON.stringify({ id: a, type: 344 }), a);
+    const remote = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(Buffer.from("89504e470d0a1a0a00010203", "hex"), {
+          headers: { "Content-Type": "image/png" },
+        }),
+    );
+    try {
+      const m = await exportArchive(path.join(root, "preview.zip"), session, "", true, op);
+      expect(m.coverage).toEqual({ original: 0, thumbnail: 2, missing: 0 });
+    } finally {
+      remote.mockRestore();
+    }
+  });
+  it.each(["undeclared", "incorrect count", "mixed encryption", "changed media"])(
+    "rejects inconsistent %s contents during preview without writing any target data",
+    async (variant) => {
+      const source = readFileSync(path.resolve("docs/backup/example-v1.zip"));
+      const reader = new ZipReader(new BlobReader(new Blob([source])));
+      const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
+      for (const entry of await reader.getEntries()) {
+        if (entry.directory) continue;
+        let contents = await entry.getData(new BlobWriter());
+        if (entry.filename === "manifest.json" && variant === "incorrect count") {
+          const manifest = JSON.parse(await contents.text());
+          manifest.count++;
+          contents = new Blob([JSON.stringify(manifest)]);
+        }
+        if (entry.filename === "resources/0" && variant === "changed media") {
+          const bytes = new Uint8Array(await contents.arrayBuffer());
+          bytes[0] = 0;
+          contents = new Blob([bytes]);
+        }
+        const password =
+          variant === "mixed encryption" && entry.filename === "resources/0" ? "fixture" : undefined;
+        await writer.add(entry.filename, new BlobReader(contents), { password, encryptionStrength: 3 });
+      }
+      if (variant === "undeclared") await writer.add("resources/9", new TextReader("fixture"));
+      const archive = path.join(root, "inconsistent.zip");
+      writeFileSync(archive, Buffer.from(await (await writer.close()).arrayBuffer()));
+      await reader.close();
+      const stage = openStaging(":memory:");
+      try {
+        await expect(validateArchive(archive, stage, "uid:700012", "", op)).rejects.toThrow();
+        expect(getDatabase().prepare("select count(*) as n from messages").get()?.n).toBe(0);
+        expect(stage.prepare("select count(*) as n from records").get()?.n).toBe(0);
+      } finally {
+        stage.close();
+      }
+    },
+  );
+  it.skipIf(spawnSync("7zz", ["i"], { stdio: "ignore" }).status !== 0)(
+    "reads standard AES ZIPs written by 7-Zip and exports archives it authenticates",
+    async () => {
+      const sample = path.resolve("docs/backup/example-v1.zip");
+      const data = path.join(root, "external");
+      execFileSync("7zz", ["x", sample, "-o" + data], { stdio: "ignore" });
+      const archive = path.join(root, "external.zip");
+      execFileSync(
+        "7zz",
+        [
+          "a",
+          "-tzip",
+          "-mem=AES256",
+          "-pfixture-only",
+          archive,
+          "manifest.json",
+          "conversations",
+          "resources",
+        ],
+        { cwd: data, stdio: "ignore" },
+      );
+      const stage = openStaging(":memory:");
+      try {
+        const m = await validateArchive(archive, stage, "uid:700012", "fixture-only", op);
+        expect(m.count).toBe(3);
+        mergeArchive(stage, m, true, op);
+        const output = path.join(root, "roundtrip.zip");
+        await exportArchive(output, { ...session, accountId: m.account }, "fixture-only", false, op);
+        expect(execFileSync("7zz", ["t", "-pfixture-only", output], { encoding: "utf8" })).toContain(
+          "Everything is Ok",
+        );
+      } finally {
+        stage.close();
+      }
+    },
+  );
+  it("keeps a single WAL snapshot while the active store receives another message", async () => {
+    save(a, "before");
+    let inserted = false;
+    const manifest = await exportArchive(path.join(root, "snapshot.zip"), session, "", false, {
+      ...op,
+      check() {
+        if (!inserted) {
+          inserted = true;
+          save(b, "after snapshot");
+        }
+      },
+    });
+    expect(manifest.count).toBe(1);
+    expect(getDatabase().prepare("select count(*) as n from messages").get()?.n).toBe(2);
+  });
+  it("does not adopt unowned or another account's saved attachment after importing a message", async () => {
+    save(a, "file", { media_type: 5, fids: ["889"] });
+    const url = (await import("@/domain/im/message")).weiboFileUrl("889");
+    const filename = "other.txt",
+      localPath = path.join(root, filename);
+    writeFileSync(localPath, "fixture");
+    const download = {
+      messageId: a,
+      attachmentUrl: url,
+      filename,
+      localPath,
+      byteLength: 7,
+      contentType: "text/plain",
+      savedAt: 10,
+    };
+    for (const owner of [undefined, "uid:303"]) {
+      upsertDownloadedFile(download, owner);
+      const manifest = await exportArchive(path.join(root, String(owner) + ".zip"), session, "", false, op);
+      expect(manifest.coverage).toEqual({ original: 0, thumbnail: 0, missing: 1 });
+    }
+  });
+  it("reads the independently encoded public sample, preserves sticky recall, and can re-export offline images", async () => {
+    const account = "uid:700012";
+    const sample = path.resolve("docs/backup/example-v1.zip");
+    const stage = openStaging(":memory:");
+    try {
+      const manifest = await validateArchive(sample, stage, account, "", op);
+      expect(mergeArchive(stage, manifest, true, op)).toMatchObject({ added: 3, conflicts: 0 });
+      const page = historyPage(account, {
+        thread: "group:720012",
+        target: null,
+        before: null,
+        query: "Archived before",
+      });
+      expect(page.items[0].recalled).toBe(true);
+      expect(mergeArchive(stage, manifest, true, op)).toMatchObject({ unchanged: 3 });
+      const again = await exportArchive(
+        path.join(root, "again.zip"),
+        { ...session, accountId: account },
+        "",
+        false,
+        op,
+      );
+      expect(again.coverage).toEqual(manifest.coverage);
+    } finally {
+      stage.close();
+    }
+  });
+  it("only fetches remotely when explicitly requested and records the fallback thumbnail", async () => {
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "101");
+    vi.stubEnv("WEIBO_COOKIE", "fictional-offline");
+    save(a, "photo", {
+      media_type: 1,
+      pic_infos: [
+        {
+          original_pic: "https://wx1.sinaimg.cn/large/example.png",
+          thumbnail_pic: "https://wx1.sinaimg.cn/thumbnail/example.png",
+        },
+      ],
+    });
+    const remote = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (!String(input).includes("thumbnail")) return new Response(null, { status: 404 });
+      return new Response(Buffer.from("89504e470d0a1a0a00010203", "hex"), {
+        headers: { "Content-Type": "image/png" },
+      });
+    });
+    try {
+      const local = await exportArchive(path.join(root, "local.zip"), session, "", false, op);
+      expect(remote).not.toHaveBeenCalled();
+      expect(local.coverage.missing).toBe(1);
+      const filled = await exportArchive(path.join(root, "filled.zip"), session, "", true, op);
+      expect(remote).toHaveBeenCalled();
+      expect(filled.coverage).toEqual({ original: 0, thumbnail: 1, missing: 0 });
+    } finally {
+      remote.mockRestore();
+    }
+  });
+  it("rolls back a last-moment account change or interruption together with media and ranges", async () => {
+    const stage = openStaging(":memory:");
+    try {
+      const manifest = await validateArchive(
+        path.resolve("docs/backup/example-v1.zip"),
+        stage,
+        "uid:700012",
+        "",
+        op,
+      );
+      expect(() =>
+        mergeArchive(stage, manifest, true, {
+          ...op,
+          check() {
+            throw new Error("account changed");
+          },
+        }),
+      ).toThrow("account changed");
+      for (const table of [
+        "messages",
+        "backup_blobs",
+        "backup_attachments",
+        "backup_conversations",
+        "message_ranges",
+      ]) {
+        expect(getDatabase().prepare(`select count(*) as n from ${table}`).get()?.n).toBe(0);
+      }
+    } finally {
+      stage.close();
+    }
+  });
+});

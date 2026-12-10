@@ -1,0 +1,262 @@
+import type { DatabaseSync } from "node:sqlite";
+import { getDatabase, runInTransaction } from "@/server/store/db";
+import { mergeRange } from "@/server/store/ranges";
+import { columns, portableAddress, readRecord, recordQuote } from "./snapshot";
+import { isDeepStrictEqual } from "node:util";
+import type { ChatRecord, Manifest } from "./protocol";
+import type { Operation } from "./archive";
+import { mediaSegments } from "./media";
+
+export interface MergeSummary {
+  added: number;
+  updated: number;
+  unchanged: number;
+  conflicts: number;
+  examples: string[];
+}
+
+function sender(r: ChatRecord) {
+  const m = r.original ?? r.message;
+  return m.from_uid || m.sender_id || m.from_user?.id || m.sender?.id;
+}
+
+function evidence(record: ChatRecord) {
+  const body = record.original ?? record.message;
+  const quote = recordQuote(record);
+  const text = record.text || ((!record.recalled || record.original) && (body.text || body.content));
+  return { quote, text };
+}
+
+/** Fill missing evidence in a complete or summary observation of the same message. */
+function fillFields(preferred: Record<string, unknown>, fallback: Record<string, unknown>) {
+  const merged = { ...preferred };
+  for (const [key, value] of Object.entries(fallback)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    const current = merged[key];
+    if (current == null || current === "" || (Array.isArray(current) && !current.length)) merged[key] = value;
+    else if (
+      ["fids", "pic_infos", "url_objects"].includes(key) &&
+      Array.isArray(current) &&
+      Array.isArray(value)
+    ) {
+      // Slot identities have been checked before merging. Preserve later slots and fields
+      // omitted by a sparse observation, even when it includes the first gallery item.
+      merged[key] = Array.from({ length: Math.max(current.length, value.length) }, (_, i) => {
+        const item = current[i],
+          other = value[i];
+        if (item && other && typeof item === "object" && typeof other === "object")
+          return fillFields(item, other);
+        return item ?? other;
+      });
+    } else if (
+      typeof current === "object" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(current) &&
+      !Array.isArray(value)
+    ) {
+      merged[key] = fillFields(current as Record<string, unknown>, value as Record<string, unknown>);
+    }
+  }
+  return merged;
+}
+
+function mergeJson(local: string | null, incoming: ChatRecord["original"], preferIncoming: boolean) {
+  if (!incoming) return local;
+  if (!local) return JSON.stringify(incoming);
+  const previous = JSON.parse(local);
+  const next = preferIncoming ? fillFields(incoming, previous) : fillFields(previous, incoming);
+  return isDeepStrictEqual(previous, next) ? local : JSON.stringify(next);
+}
+
+type Segment = ReturnType<typeof mediaSegments>[number];
+function attachmentIdentity(segment: Segment) {
+  switch (segment.kind) {
+    case "file":
+      return portableAddress(segment.url);
+    case "video":
+      return segment.fid;
+    case "link-card":
+      return portableAddress(segment.url);
+    case "image":
+      return segment.source.kind === "pid" ? segment.source.pid : portableAddress(segment.source.url);
+  }
+}
+
+function sameAttachment(left: Segment, right: Segment) {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "image" && right.kind === "image") {
+    const leftId = left.source.kind === "pid" ? left.source.pid : left.pictureId;
+    const rightId = right.source.kind === "pid" ? right.source.pid : right.pictureId;
+    if (leftId && rightId) return leftId === rightId;
+    if (left.source.kind === "url" && right.source.kind === "url") {
+      const urls = (s: typeof left.source & { kind: "url" }) =>
+        [s.url, s.originalUrl, s.previewUrl].filter((u): u is string => !!u).map(portableAddress);
+      const leftUrls = urls(left.source);
+      return urls(right.source).some((url) => leftUrls.includes(url));
+    }
+  }
+  return attachmentIdentity(left) === attachmentIdentity(right);
+}
+
+function disagreement(a: ChatRecord, b: ChatRecord) {
+  const left = evidence(a),
+    right = evidence(b);
+  if (left.quote && right.quote && left.quote !== right.quote) return "引用目标不同";
+  if (sender(a) && sender(b) && sender(a) !== sender(b) && a.recalled === b.recalled) return "发送者不同";
+  if (!a.summaryOnly && !b.summaryOnly) {
+    if (left.text && right.text && left.text !== right.text) return "保存的原文不同";
+    const before = mediaSegments(a),
+      after = mediaSegments(b);
+    if (before.some((segment, i) => after[i] && !sameAttachment(segment, after[i]))) return "附件标识不同";
+  }
+  return null;
+}
+
+/** Preview and commit use the same decision against the current target; a preview never alters it. */
+export function mergeArchive(
+  stage: DatabaseSync,
+  manifest: Manifest,
+  write: boolean,
+  op: Operation,
+): MergeSummary {
+  const account = manifest.account;
+  const db = getDatabase();
+  const find = db.prepare(
+    `select ${columns} from messages where account_id=? and conversation_key=? and message_id=?`,
+  );
+  const put = db.prepare(`insert into messages(account_id,conversation_key,message_id,message_ord,time,
+    raw_json,original_json,quote_source_id,preserved_text,preserved_image,is_recalled,summary_only,first_seen_at,last_seen_at)
+    values(?,?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(account_id,conversation_key,message_id) do update set
+    time=excluded.time,raw_json=excluded.raw_json,original_json=excluded.original_json,quote_source_id=excluded.quote_source_id,
+    preserved_text=excluded.preserved_text,preserved_image=excluded.preserved_image,is_recalled=excluded.is_recalled,
+    summary_only=excluded.summary_only,first_seen_at=excluded.first_seen_at,last_seen_at=excluded.last_seen_at`);
+  const getAttachment = db.prepare(
+    "select digest,quality from backup_attachments where account_id=? and conversation_key=? and message_id=? and slot=?",
+  );
+  const putAttachment = db.prepare(
+    "insert or replace into backup_attachments(account_id,conversation_key,message_id,slot,quality,digest,mime,name) values(?,?,?,?,?,?,?,?)",
+  );
+  const existsBlob = db.prepare("select 1 from backup_blobs where account_id=? and digest=?");
+  const putBlob = db.prepare("insert into backup_blobs(account_id,digest,bytes) values(?,?,?)");
+  const digests = new Map(manifest.entries.map((entry) => [entry.path, entry.sha256]));
+  return runInTransaction(() => {
+    const result: MergeSummary = { added: 0, updated: 0, unchanged: 0, conflicts: 0, examples: [] };
+    for (const row of stage.prepare("select thread,doc from records").iterate()) {
+      const key = String(row.thread);
+      const incoming: ChatRecord = JSON.parse(String(row.doc));
+      const old = find.get(account, key, incoming.id);
+      const prior = old && readRecord(old);
+      let conflict = prior && disagreement(prior, incoming);
+      let changedMedia = false;
+      for (const media of incoming.attachments) {
+        if (!media.path) continue;
+        const digest = digests.get(media.path)!;
+        const saved = getAttachment.get(account, key, incoming.id, media.slot);
+        if (saved?.quality === media.quality && saved.digest !== digest) conflict = "同一附件内容不同";
+        if (saved?.quality === "original" || (saved?.digest === digest && saved?.quality === media.quality))
+          continue;
+        changedMedia = true;
+        if (!write || conflict) continue;
+        if (!existsBlob.get(account, digest)) {
+          const blob = stage.prepare("select bytes from blobs where path=?").get(media.path)!;
+          putBlob.run(account, digest, blob.bytes);
+        }
+        putAttachment.run(
+          account,
+          key,
+          incoming.id,
+          media.slot,
+          media.quality,
+          digest,
+          media.mime,
+          media.name,
+        );
+      }
+      if (conflict) {
+        result.conflicts++;
+        if (result.examples.length < 5) result.examples.push(`${key} / ${incoming.id}：${conflict}`);
+        if (write) throw new Error("目标数据出现冲突，请重新预览。此次导入已回滚。");
+        continue;
+      }
+      const useIncoming =
+        !prior ||
+        (!prior.recalled && incoming.recalled) ||
+        (prior.recalled === incoming.recalled &&
+          ((prior.summaryOnly && !incoming.summaryOnly) ||
+            (prior.summaryOnly === incoming.summaryOnly && incoming.lastSeen > prior.lastSeen)));
+      const current = useIncoming ? incoming : prior!;
+      // Keep the withdrawal envelope separate from the archived pre-withdrawal body.
+      const localRaw = old ? String(old.raw_json) : null;
+      const raw =
+        prior && prior.recalled !== incoming.recalled
+          ? useIncoming
+            ? JSON.stringify(incoming.message)
+            : localRaw!
+          : mergeJson(localRaw, incoming.message, useIncoming)!;
+      const original = mergeJson(
+        (old?.original_json as string | null) ??
+          (prior && !prior.recalled && incoming.recalled ? localRaw : null),
+        incoming.original ?? (prior?.recalled && !incoming.recalled ? incoming.message : null),
+        false,
+      );
+      const quote = (prior && recordQuote(prior)) ?? recordQuote(incoming);
+      const body =
+        prior?.summaryOnly && !incoming.summaryOnly
+          ? (incoming.text ?? prior.text)
+          : (prior?.text ?? incoming.text);
+      const image = prior?.image ?? incoming.image;
+      const first = Math.min(incoming.firstSeen, prior?.firstSeen ?? Infinity);
+      const last = Math.max(incoming.lastSeen, prior?.lastSeen ?? 0);
+      const changed =
+        !old ||
+        raw !== old.raw_json ||
+        original !== old.original_json ||
+        quote !== old.quote_source_id ||
+        body !== old.preserved_text ||
+        image !== old.preserved_image ||
+        first !== old.first_seen_at ||
+        last !== old.last_seen_at ||
+        current.time !== old.time ||
+        Number(current.recalled) !== old.is_recalled ||
+        Number(current.summaryOnly) !== old.summary_only;
+      if (!old) result.added++;
+      else if (changed || changedMedia) result.updated++;
+      else result.unchanged++;
+      if (write && changed)
+        put.run(
+          account,
+          key,
+          incoming.id,
+          BigInt(incoming.id),
+          current.time,
+          raw,
+          original,
+          quote,
+          body,
+          image,
+          Number(current.recalled),
+          Number(current.summaryOnly),
+          first,
+          last,
+        );
+    }
+    if (write) {
+      for (const thread of manifest.conversations) {
+        db.prepare("insert or ignore into backup_conversations values(?,?,?)").run(
+          account,
+          thread.key,
+          thread.name,
+        );
+        for (const r of thread.ranges)
+          mergeRange(account, thread.key, {
+            minOrd: BigInt(r.first),
+            maxOrd: BigInt(r.last),
+            reachedStart: r.reachedStart,
+          });
+      }
+    }
+    op.check();
+    return result;
+  });
+}

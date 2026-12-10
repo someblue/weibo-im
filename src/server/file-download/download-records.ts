@@ -12,6 +12,7 @@ import { validateFileUrl } from "./validator";
 import { downloadDirectory, downloadFile, saveDownloadedFile } from "./service";
 
 export interface DownloadIdentity {
+  accountId?: string;
   messageId: string;
   attachmentUrl: string;
 }
@@ -117,7 +118,7 @@ async function performDownload(
     savedAt: Date.now(),
   };
   try {
-    upsertDownloadedFile(record);
+    upsertDownloadedFile(record, identity.accountId);
   } catch {
     // Never report a durable download when its recovery record could not be committed. The file
     // was created by this request with exclusive-create, so rolling it back cannot remove a user
@@ -135,7 +136,7 @@ export function downloadRecordedAttachment(
   directory = downloadDirectory()
 ): Promise<DownloadedFileRecord> {
   validateIdentity(identity);
-  const key = JSON.stringify([identity.messageId, identity.attachmentUrl]);
+  const key = JSON.stringify([identity.accountId, identity.messageId, identity.attachmentUrl]);
   const active = activeDownloads.get(key);
   if (active) return active;
 

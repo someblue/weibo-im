@@ -55,7 +55,17 @@ export interface MessageQuote {
   text: string;
 }
 
+export interface OfflineAttachment {
+  slot: number;
+  name: string;
+  mime: string;
+  digest: string;
+  thumbnail: boolean;
+  account: string;
+}
+
 export interface WeiboMessage {
+  offlineAttachments?: OfflineAttachment[];
   /** The contacts snapshot reached us before this message's full history record. */
   summaryOnly?: boolean;
   banner?: BannerClass;

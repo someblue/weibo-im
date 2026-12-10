@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { proxyImage } from "../image-proxy/service";
 import { UpstreamProtocolError, WeiboApiError } from "../weibo/errors";
+import { getDatabase } from "../store/db";
 import { saveDownloadedFile } from "./service";
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
@@ -25,10 +26,15 @@ async function originalImage(url: string, cookie?: string) {
   return { filename, contentType, bytes };
 }
 
-export async function saveOriginalImage(url: string, cookie?: string, checkAccount?: () => void): Promise<string> {
+export async function saveOriginalImage(url: string, cookie?: string, checkAccount?: () => void, owner?: { account: string; source: string }): Promise<string> {
   const image = await originalImage(url, cookie);
   checkAccount?.();
   const saved = await saveDownloadedFile(image);
+  if (owner) {
+    checkAccount?.();
+    getDatabase().prepare(`insert or replace into backup_saved_images(account_id, source, filename, mime, digest)
+      values(?,?,?,?,?)`).run(owner.account, owner.source, saved.filename, image.contentType, createHash("sha256").update(image.bytes).digest("hex"));
+  }
   return saved.filename;
 }
 

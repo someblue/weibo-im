@@ -94,6 +94,7 @@ export function adoptCookieNamespaces(accountId: string): void {
     }
 
     database.prepare(ADOPT_CONTACTS_SQL).run(accountId, accountId);
+    database.prepare(`update backup_download_owners set account_id=? where ${COOKIE_NAMESPACES}`).run(accountId);
 
     for (const table of ["messages", "message_ranges", "contacts"]) {
       database.prepare(`delete from ${table} where ${COOKIE_NAMESPACES}`).run();

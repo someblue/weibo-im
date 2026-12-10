@@ -1,4 +1,4 @@
-import { getDatabase } from "./db";
+import { getDatabase, runInTransaction } from "./db";
 
 export interface DownloadedFileRecord {
   messageId: string;
@@ -44,8 +44,10 @@ export function getDownloadedFile(
   return row ? fromRow(row) : null;
 }
 
-export function upsertDownloadedFile(record: DownloadedFileRecord): void {
-  getDatabase().prepare(`
+export function upsertDownloadedFile(record: DownloadedFileRecord, owner?: string): void {
+  runInTransaction(() => {
+    const db = getDatabase();
+    db.prepare(`
     insert into downloaded_files (
       message_id, attachment_url, local_path, filename, byte_length, content_type, saved_at
     ) values (?, ?, ?, ?, ?, ?, ?)
@@ -56,14 +58,19 @@ export function upsertDownloadedFile(record: DownloadedFileRecord): void {
       content_type = excluded.content_type,
       saved_at = excluded.saved_at
   `).run(
-    record.messageId,
-    record.attachmentUrl,
-    record.localPath,
-    record.filename,
-    record.byteLength,
-    record.contentType,
-    record.savedAt
-  );
+      record.messageId,
+      record.attachmentUrl,
+      record.localPath,
+      record.filename,
+      record.byteLength,
+      record.contentType,
+      record.savedAt
+    );
+    db.prepare("delete from backup_download_owners where message_id=? and attachment_url=?")
+      .run(record.messageId, record.attachmentUrl);
+    if (owner) db.prepare("insert into backup_download_owners values (?,?,?)")
+      .run(record.messageId, record.attachmentUrl, owner);
+  });
 }
 
 export function deleteDownloadedFile(messageId: string, attachmentUrl: string): void {

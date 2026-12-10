@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { DesktopUpdateControl } from "./DesktopUpdateControl";
+import { BackupControl } from "@/components/backup/BackupControl";
 import { BuildStamp } from "./BuildStamp";
 import { Bell, BellOff, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 
@@ -125,6 +126,16 @@ export function SettingsModal({
   );
   const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
   const [testPending, setTestPending] = useState(false);
+  const [backupAccount, setBackupAccount] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isOpen || accountId) return;
+    const abort = new AbortController();
+    // A new machine may already be authenticated locally while its first contacts request is offline.
+    void fetch("/api/backup", { headers: { "X-Backup-Session": "1" }, signal: abort.signal })
+      .then(r => r.json()).then(r => { if (!abort.signal.aborted) setBackupAccount(r.account); }).catch(() => {});
+    return () => { abort.abort(); setBackupAccount(null); };
+  }, [accountId, isOpen]);
+  const currentBackupAccount = accountId || backupAccount;
   const permissionBadge = PERMISSION_BADGES[permission];
   // On the desktop the plugin answers every permission request with "granted"; the switch that
   // decides whether a banner appears is in the operating system, so there is nothing to request.
@@ -288,7 +299,7 @@ export function SettingsModal({
               微博账号
             </p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {accountId
+              {currentBackupAccount
                 ? "登录状态保存在当前用户的应用数据目录。退出后会清除登录凭证，本地历史会保留，重新登录同一账号可继续查看。"
                 : "尚未登录。点击后会打开微博官方登录页，密码、扫码、短信都可以；本应用不经手你的密码。"}
             </p>
@@ -301,9 +312,9 @@ export function SettingsModal({
                 data-testid="settings-login"
               >
                 {loginPending ? <Spinner /> : <LogIn className="size-3" />}
-                {accountId ? "重新登录 / 切换账号" : "登录微博"}
+                {currentBackupAccount ? "重新登录 / 切换账号" : "登录微博"}
               </Button>
-              {accountId && onLogout && (
+              {currentBackupAccount && onLogout && (
                 <Button
                   type="button"
                   size="sm"
@@ -319,6 +330,7 @@ export function SettingsModal({
           </div>
         )}
 
+        {currentBackupAccount && <BackupControl key={currentBackupAccount} account={currentBackupAccount} />}
         <DesktopUpdateControl />
         <DialogFooter className="border-t border-border bg-background p-3.5">
           <BuildStamp contactsErrorCode={contactsErrorCode} />

@@ -117,6 +117,13 @@ export function referenceId(value: unknown): string | undefined {
   return /^[1-9]\d*$/.test(String(value)) ? String(value) : undefined;
 }
 
+export function quoteSourceId(raw: Pick<RawWeiboMsg, "group_chat_xinfo" | "source_msg_id" | "annotations"> & {
+  source_msg?: { id?: string | number; mid?: string | number };
+}) {
+  return [raw.group_chat_xinfo?.source_mid, raw.source_msg_id, raw.source_msg?.id,
+    raw.source_msg?.mid, raw.annotations?.source_msg_id].map(referenceId).find(Boolean);
+}
+
 export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): WeiboMessage {
   const messageId = String(rawMessage.id || rawMessage.mid || "");
   const messageMid = String(rawMessage.mid || rawMessage.id || "");
@@ -124,8 +131,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   const groupReply = !rawMessage.source_msg
     ? splitGroupReply(bodyContent) : undefined;
   const source = rawMessage.source_msg;
-  const sourceId = [rawMessage.group_chat_xinfo?.source_mid, rawMessage.source_msg_id, source?.id,
-    source?.mid, rawMessage.annotations?.source_msg_id].map(referenceId).find(Boolean);
+  const sourceId = quoteSourceId(rawMessage);
   let quote = groupReply?.quote;
   if (source && typeof source === "object") {
     // A reply to a reply displays one level, even when history embeds multiple records.

@@ -13,11 +13,6 @@ function portableBody(json: string) {
   const raw = JSON.parse(json, (_key, value) => (value === null ? undefined : value));
   for (const body of [raw, raw.source_msg]) {
     if (!body || typeof body !== "object") continue;
-    // Legacy message envelopes use an empty string for absent group metadata.
-    // Keep actual metadata and reject malformed nonempty values on the protocol boundary.
-    if (typeof body.group_chat_xinfo === "string" && !body.group_chat_xinfo.trim()) {
-      delete body.group_chat_xinfo;
-    }
     if (body.pic_infos) body.pic_infos = parsePictureInfos(body.pic_infos);
     if (body.attitude_info)
       body.attitude_info = {
@@ -28,6 +23,25 @@ function portableBody(json: string) {
         })),
       };
   }
+  // The live store keeps upstream JSON, while a v1 archive has canonical types. Let
+  // the schema identify mismatches, so IDs and numeric-looking text stay strings.
+  const parsed = messageBody.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) {
+    if (issue.code !== "invalid_type" || !issue.path.length) continue;
+    const key = issue.path[issue.path.length - 1];
+    const parent = issue.path.slice(0, -1).reduce((value, part) => value?.[part], raw);
+    const value = parent?.[key];
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (issue.expected === "number" && /^[+-]?\d+$/.test(trimmed) && Number.isSafeInteger(Number(trimmed))) {
+      parent[key] = Number(trimmed);
+    } else if ((issue.expected === "object" || issue.expected === "array") && !trimmed) {
+      delete parent[key];
+    }
+  }
+  // Re-check every constraint. A malformed nonempty field or a missing required
+  // value must still stop publication, including when another field was repaired.
   return messageBody.parse(raw);
 }
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter } from "@zip.js/zip.js";
 import { exportArchive, openStaging, validateArchive, type Operation } from "@/server/backup/archive";
+import { messageBody } from "@/server/backup/protocol";
 import { mergeArchive } from "@/server/backup/merge";
 import { cancel, findJob, startImport } from "@/server/backup/jobs";
 import { historyPage, offlineResource } from "@/server/backup/history";
@@ -84,6 +85,62 @@ describe("portable backup", () => {
       staged.close();
     }
   });
+  it("preserves legacy numeric strings in link cards, quoted messages and recalled originals across migration", async () => {
+    const link = "https://example.invalid/card";
+    const card = {
+      url_ori: link,
+      info: { title: "01234", description: "sample description" },
+      object: { object: { url: link, image: { url: link + ".png", width: "0640", height: "360" } } },
+    };
+    expect(messageBody.safeParse({ url_objects: [card] }).success).toBe(false);
+    const cards = { url_objects: [card], from_user: { id: a, verified_type: "0" } };
+    save(a, "01234", cards);
+    save(b, "reply", { ...cards, source_msg: { mid: a, ...cards } });
+    getDatabase()
+      .prepare("update messages set original_json=raw_json, is_recalled=1, raw_json=? where message_id=?")
+      .run(JSON.stringify({ id: b, type: 344 }), b);
+    const expected = {
+      ...cards,
+      from_user: { id: a, verified_type: 0 },
+      url_objects: [
+        {
+          ...card,
+          object: { object: { url: link, image: { url: link + ".png", width: 640, height: 360 } } },
+        },
+      ],
+    };
+    for (const name of ["first", "roundtrip"]) {
+      const zip = path.join(root, name + ".zip");
+      await exportArchive(zip, session, "", false, op);
+      const stage = openStaging(":memory:");
+      try {
+        const manifest = await validateArchive(zip, stage, session.accountId, "", op);
+        const record = (id: string) =>
+          JSON.parse(String(stage.prepare("select doc from records where id=?").get(id)?.doc));
+        expect(record(a).message).toMatchObject({ id: a, text: "01234", ...expected });
+        expect(record(b).original).toMatchObject({ ...expected, source_msg: { mid: a, ...expected } });
+        if (name === "first") {
+          machine("restored-cards");
+          expect(mergeArchive(stage, manifest, true, op).added).toBe(2);
+        }
+      } finally {
+        stage.close();
+      }
+    }
+  });
+  it.each(["640px", "9007199254740993", ""])(
+    "rejects unrepresentable image dimensions (%s)",
+    async (width) => {
+      save(a, "card", {
+        url_objects: [
+          { url_ori: "card", object: { object: { image: { url: "image", width, height: "360" } } } },
+        ],
+      });
+      await expect(exportArchive(path.join(root, "invalid.zip"), session, "", false, op)).rejects.toThrow(
+        /width/,
+      );
+    },
+  );
   it.each(["", "虚构 密码"])(
     "merges account snapshots, media and recall across independent data directories (%s)",
     async (password) => {

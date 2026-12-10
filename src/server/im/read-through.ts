@@ -159,16 +159,16 @@ function singleFlight<Result>(key: string, run: () => Promise<Result>): Promise<
 
 /**
  * Decides whether an upstream failure may be masked by local history. `SESSION_MISSING` always
- * surfaces as 401, and so does any failure with nothing stored for this scope (ADR-0003).
+ * surfaces as 401. With no local data, the original error reaches the caller (ADR-0003).
  */
-function classifyFailure(error: unknown, localRowCount: number): WeiboApiError {
+function classifyFailure(error: unknown, hasLocalData: boolean): WeiboApiError {
   if (error instanceof SessionMissingError) {
     throw error;
   }
   if (!(error instanceof WeiboApiError)) {
     throw error;
   }
-  if (localRowCount === 0) {
+  if (!hasLocalData) {
     throw error;
   }
   return error;
@@ -503,7 +503,7 @@ async function refreshCachedGroupPage(
         cursor = String(next);
       }
     } catch (error) {
-      const failure = classifyFailure(error, rows.length);
+      const failure = classifyFailure(error, rows.length > 0);
       globals.historyRefreshFailure = { accountId: session.accountId, retryAt: Date.now() + HISTORY_RETRY_MS, error: failure };
       throw failure;
     }
@@ -585,7 +585,7 @@ export async function readMessages(
       });
       reachedStartHint = outcome.reachedStart;
     } catch (error: unknown) {
-      failure = classifyFailure(error, countMessages(session.accountId, conversationKey));
+      failure = classifyFailure(error, countMessages(session.accountId, conversationKey) > 0);
     }
   } else if (beforeOrd !== null) {
     const range = findRangeContaining(session.accountId, conversationKey, beforeOrd);
@@ -610,7 +610,7 @@ export async function readMessages(
       await refreshCachedGroupPage(session, params.id, conversationKey, String(beforeOrd), window);
       window = storedWindow();
     } catch (error) {
-      failure = classifyFailure(error, window.length);
+      failure = classifyFailure(error, window.length > 0);
     }
   }
   if (attemptedUpstream) recordUpstreamOutcome(scope, "messages", failure);
@@ -735,7 +735,8 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
     try {
       await singleFlight(scope, async () => {
         const rawContacts = await fetchRawContacts(session.cookie);
-        const now = nowSeconds();
+        const fetchedAtMs = Date.now();
+        const fetchedAt = Math.floor(fetchedAtMs / 1000);
         runInTransaction(() => {
           const rows: ContactSnapshotRow[] = [];
           for (const [position, raw] of rawContacts.entries()) {
@@ -744,15 +745,17 @@ export async function readContacts(session: ServerSession): Promise<ReadContacts
             rows.push(row);
             if (raw.message && row.lastMessageOrd !== null && row.lastMessageOrd > BigInt(0)) {
               const message = raw.user?.type === 2 ? groupContactMessage(raw.message) : raw.message;
-              archiveMessageSnapshot(session.accountId, row.conversationKey, message, now);
+              archiveMessageSnapshot(session.accountId, row.conversationKey, message, fetchedAt);
             }
           }
-          replaceContactsSnapshot(session.accountId, rows, now);
+          replaceContactsSnapshot(session.accountId, rows, fetchedAt);
+          writeSyncState(scope, fetchedAt);
         });
-        markFetched(scope);
+        storeGlobals().lastFetchMs.set(scope, fetchedAtMs);
       });
     } catch (error: unknown) {
-      failure = classifyFailure(error, countStoredContacts(session.accountId));
+      const hasSnapshot = readSyncState(scope) !== null || countStoredContacts(session.accountId) > 0;
+      failure = classifyFailure(error, hasSnapshot);
     }
   }
 

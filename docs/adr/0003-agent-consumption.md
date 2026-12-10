@@ -100,9 +100,10 @@ create table agent_sessions (
 约束：
 
 - `message_ord` 只在 SQL 内比较与排序；JS 侧以 `BigInt` 绑定，读取时启用 `readBigInts`；游标一律使用 `message_id` 文本；超过 int64 的 id 以 `INVALID_PARAMS` 拒绝。
-- `sync_state` 是内存 TTL 时钟（`StoreGlobals.lastFetchMs`）的持久孪生，写入点与它完全一致，因此语义相同：**最近一次成功的最新页拉取**，历史页与 backfill 都不刷新它。`upstream.fetchedAt` 先读内存时钟，缺失时回落到本表——重启后仍能回答「上次同步于何时」。缺了这一条，重启后的 App 会一边展示数小时前的消息一边报告 `fetchedAt: null`（S-52）。
-- 所有上游 raw 记录（含系统通知）入库，`isSystemNotice` 过滤在读取时做；`raw_json` 每次 upsert 覆盖为最新记录。
-- `contacts` 镜像最近一次成功快照：快照内不存在的行删除；返回顺序按 `position` 复现上游快照顺序，不按消息时间重排，否则置顶会话会离开原位；`unread_count` 只在 `upstream.status = "ok"` 时可信。
+- `sync_state` 保存各作用域最近一次成功同步最新页的时间。历史页与 backfill 都不刷新它。`upstream.fetchedAt` 先读内存时钟 `StoreGlobals.lastFetchMs`，缺失时读取本表，重启后仍能报告上次同步时间。
+- 消息的上游 raw 记录（含系统通知）入库，`isSystemNotice` 过滤在读取时做；`raw_json` 每次 upsert 覆盖为最新记录。
+- `contacts` 镜像最近一次成功快照中的私聊和群聊。其他联系人类型在生成会话键之前滤除，读取旧快照时也会滤除。快照中消失的行删除，返回顺序按 `position` 保留上游的置顶顺序。`unread_count` 只在 `upstream.status = "ok"` 时可信。
+- 联系人快照和对应的 `sync_state` 成功标记使用同一时间戳，在同一事务提交后刷新内存 TTL。上游列表为空或全部联系人被滤除时，同样保存成功标记。刷新失败时保留上次成功时间，下一次读取会重试。
 - `DatabaseSync` 连接、single-flight 表与 TTL 时间戳都挂在 `globalThis` 单例上；TTL 时间戳只在进程内存中，重启后首读必走上游，`upstream.fetchedAt` 与之同源。
 
 读穿规则：
@@ -131,7 +132,11 @@ messages(key, before?, count)          # before excluded from the window
     other errors, rows locally         -> 200, upstream.status = "unreachable" with the error code
     other errors, nothing locally      -> error response as before
 contacts():
-    refreshed within 3s -> store; else fetch -> mirror snapshot -> serve; failure -> same rules as above
+    refreshed within 3s                -> serve from store
+    else fetch upstream                -> commit snapshot and success marker, then serve
+    SESSION_MISSING                    -> 401 always
+    upstream error, marker or old rows -> 200, upstream.status = "unreachable", with the error code
+    upstream error, neither present    -> original error response
 ```
 
 区间合并：分页拉取按游标锚定，返回页与锚点所在区间相邻即合并；页内 raw 记录数少于请求数视为到达会话起点。同一账号同一会话在 Node 内单飞（single-flight），UI 与 CLI 的并发请求共享一次上游调用。

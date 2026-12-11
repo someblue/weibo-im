@@ -15,6 +15,7 @@ import { originalImageSource, type MessageImageSource } from "@/domain/im/messag
 import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
+import { TextActionMenu } from "./TextActionMenu";
 
 /**
  * The body of a message, drawn segment by segment (ADR-0004 §II).
@@ -426,9 +427,9 @@ function FileSegment({
   if (!caption || caption.text === filename || caption.text === "文件消息") return chip;
   return (
     <>
-      <p data-slot="message-text" className="break-words whitespace-pre-wrap">
+      <TextActionMenu text={caption.text} trigger={<p data-slot="message-text" className="break-words whitespace-pre-wrap">
         <TextSegmentContent segment={caption} query={query} />
-      </p>
+      </p>} />
       {chip}
     </>
   );
@@ -472,6 +473,7 @@ function MessageImage({ source, messageId, onOpen }: {
 }
 
 interface MessageSegmentsProps {
+  textMenu?: string;
   offlineFiles?: import("@/types/im").OfflineAttachment[];
   messageId: string;
   segments: MessageSegment[];
@@ -494,6 +496,7 @@ interface MessageSegmentsProps {
 }
 
 export function MessageSegments({
+  textMenu,
   offlineFiles,
   messageId,
   segments,
@@ -504,6 +507,9 @@ export function MessageSegments({
   const query = highlightQuery?.trim() ?? "";
   const lastIndex = segments.length - 1;
   let mediaSlot = 0;
+  function withTextMenu(element: React.ReactElement) {
+    return textMenu === undefined ? element : <TextActionMenu key={element.key} text={textMenu} trigger={element} />;
+  }
 
   return (
     <>
@@ -513,7 +519,7 @@ export function MessageSegments({
           // filename returned by metadata; keep the source text in the searchable message.
           const next = segments[segmentIndex + 1];
           if (next?.kind === "file" && next.label === segment.text) return null;
-          return (
+          return withTextMenu(
             <p
               key={segmentIndex}
               data-slot="message-text"
@@ -554,7 +560,7 @@ export function MessageSegments({
           );
         }
 
-        return (
+        return withTextMenu(
           <a
             key={segmentIndex}
             href={segment.url}

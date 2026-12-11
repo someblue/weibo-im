@@ -1,5 +1,7 @@
 # 桌面交付验收规范
 
+原生操作前按[桌面验收的输入边界](../development-workflow.md#桌面验收的输入边界)核对本次输入方式及授权范围。
+
 每次发布记录：Git revision/dirty、Next build ID、bundle 哈希、CPU 架构、实际启动路径/进程、端口、日期、执行命令与退出码。不保存会话 Cookie 或真实消息正文。旧 Web 报告不是本规范通过记录。
 
 | ID | Given / When | Then（必须断言） | 验证层 |

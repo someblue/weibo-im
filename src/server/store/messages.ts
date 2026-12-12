@@ -305,6 +305,21 @@ export function searchPreservedText(
   return querySearchRows(buildSearchQuery(accountId, query, conversationKey, count)).map(toSearchHit);
 }
 
+/** Search every earlier local interval, including disconnected history. A capped result
+ * cannot prove uniqueness. Include recalled and partial duplicates as negative evidence. */
+export async function quoteTextMatches(account: string, key: string, before: string, body: string) {
+  const limit = 32;
+  const query = {
+    sql: `select conversation_key, ${SELECT_COLUMNS} from messages
+      where account_id=? and conversation_key=? and message_ord < cast(? as integer)
+        and (preserved_text=? or coalesce(nullif(json_extract(raw_json,'$.content'),''),
+          json_extract(raw_json,'$.text'))=?) limit ?`,
+    bindings: [account, key, before, body, body, limit + 1],
+  };
+  const rows = await (searchFileDatabase(query) ?? querySearchRows(query));
+  return rows.length > limit ? [] : rows.map(toStoredRow);
+}
+
 /** File-backed searches run on a dedicated SQLite worker so a large scan cannot stall API/SSE. */
 export async function searchPreservedTextAsync(
   accountId: string,

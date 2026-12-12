@@ -241,6 +241,29 @@ export async function readQuoteRecord(session: ServerSession, key: ConversationK
   });
 }
 
+/** A page budget limits network cost, never establishes uniqueness. Only a continuous
+ * interval reaching past the lookup horizon (or the upstream start) is usable. */
+export async function quoteHistoryRange(
+  session: ServerSession, key: `group:${string}`, replyId: string, since: number, signal: AbortSignal,
+) {
+  const ord = messageOrdFromId(replyId);
+  const pageBudget = 4;
+  for (let page = 0; ; page++) {
+    signal.throwIfAborted();
+    const range = findRangeContaining(session.accountId, key, ord);
+    if (!range || range.reachedStart) return range;
+    const cursor = String(range.minOrd);
+    const oldest = storedMessage(session.accountId, key, cursor);
+    if (oldest && !oldest.summaryOnly && oldest.time > 0 && oldest.time < since) return range;
+    if (page >= pageBudget) return null;
+    const result = await fetchAndStorePage(session, {
+      id: key.slice(6), isGroup: true, conversationKey: key,
+      maxMid: cursor, count: GROUP_HISTORY_PAGE_LIMIT,
+    });
+    if (!result.reachedStart && (result.minOrd === null || result.minOrd >= range.minOrd)) return null;
+  }
+}
+
 function toUpsert(raw: RawWeiboMsg): MessageUpsert {
   const normalized = normalizeMessage(raw);
   const messageId = messageIdOf(raw);

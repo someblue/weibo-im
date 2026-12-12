@@ -58,7 +58,7 @@ test("a protocol reference loads the exact source past identical messages and sc
   await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
 });
 
-test("an excerpt without a protocol reference cannot resolve to any matching message", async ({ page }) => {
+test("a short excerpt without a protocol reference does not auto-select a match", async ({ page }) => {
   const unlinked = { ...reply, quote: { text: "original", sender: "Alex" } };
   await setupDeterministicMocks(page, { messagesMap: { "101": {
     ...envelope, messages: [msg(80, "original", "Bob"), msg(92, "original", "Alex"), unlinked],
@@ -110,4 +110,34 @@ test("missing relation can be recovered after a retry and a cancelled request ca
   await bubble.getByRole("button", { name: "重试" }).click();
   await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
   await expect(page.getByTestId("message-92").locator('[data-slot="message-bubble"]')).not.toHaveClass(/ring-highlight/);
+});
+
+test("a unique long excerpt jumps once without making the inferred relationship permanent", async ({ page }) => {
+  const text = "The mountain railway reopens next Thursday";
+  const parent = msg(80, text);
+  const old = { ...reply, quote: { sender: "Alex", text } };
+  const messages = Array.from({ length: 240 }, (_, i) => msg(200 + i, "filler"));
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [...messages, old], hasMore: false, nextCursor: null,
+  } } });
+  let lookups = 0;
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("messageId")).toBe("501");
+    expect(params.get("resolveReply")).toBe("true");
+    const unique = params.get("upstream") === "true" && ++lookups === 1;
+    return route.fulfill({ json: { ...envelope, ok: true, messages: [old, parent],
+      ...(unique ? { inferredSourceId: parent.id } : {}) } });
+  });
+  await page.goto("/");
+  const button = page.getByTestId("message-501").getByRole("button", { name: /mountain railway/ });
+  await button.click();
+  const target = page.getByTestId("message-80");
+  await expect(target).toBeInViewport();
+  await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await page.getByRole("button", { name: "回到最新" }).click();
+  await button.click();
+  await expect(page.getByText("无法定位原消息")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(lookups).toBe(2);
 });

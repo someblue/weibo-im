@@ -40,7 +40,7 @@ function assertIdentity(payload: Record<string, unknown>, expectedAccountId?: st
   }
 }
 
-function assertMessageList(messages: unknown) {
+function assertMessageList(messages: unknown): asserts messages is WeiboMessage[] {
   if (!Array.isArray(messages) || messages.some(message => !message ||
       !["string", "number"].includes(typeof message.id) || !String(message.id))) {
     throw new ImTransportError("Invalid message list response", 502, "PROTOCOL_ERROR");
@@ -203,8 +203,8 @@ export async function fetchContacts(options?: {
 }
 
 export async function fetchQuoteRecord(accountId: string, conversationKey: string, messageId: string,
-  upstream: boolean, signal: AbortSignal): Promise<WeiboMessage[]> {
-  const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream) });
+  upstream: boolean, resolveReply: boolean, signal: AbortSignal): Promise<{ messages: WeiboMessage[]; inferredSourceId?: string }> {
+  const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream), resolveReply: String(resolveReply) });
   const response = await fetch("/api/weibo/quote-record?" + query, { signal });
   if (!response.ok) {
     const details = await extractErrorDetails(response);
@@ -213,7 +213,12 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
   const payload = await response.json();
   assertIdentity(payload, accountId, conversationKey);
   assertMessageList(payload.messages);
-  return payload.messages;
+  const inferredSourceId = payload.inferredSourceId;
+  if (inferredSourceId !== undefined && (typeof inferredSourceId !== "string" ||
+    !/^[1-9]\d{0,18}$/.test(inferredSourceId) || BigInt(inferredSourceId) >= BigInt(messageId))) {
+    throw new ImTransportError("Invalid inferred source", 502, "PROTOCOL_ERROR");
+  }
+  return { messages: payload.messages, inferredSourceId };
 }
 
 export async function fetchMessages(params: {

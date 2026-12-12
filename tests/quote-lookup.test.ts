@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lookupQuote } from "@/server/im/quote-lookup";
+import { resetStoreForTests } from "@/server/store/db";
+import { storedMessage, upsertMessages } from "@/server/store/messages";
+import { closeSearchWorker } from "@/server/store/search-worker";
+import type { RawWeiboMsg } from "@/server/weibo/normalize";
+
+const session = { accountId: "uid:987", cookie: "mock", ownUserId: "987" };
+const key = "group:30";
+const text = "The mountain railway reopens next Thursday";
+const quote = (body: string, reply: string, name = "Alex") =>
+  `「@${name}:${body}」\n- - - - - - - - - - - - - - -\n${reply}`;
+const row = (n: number, content: string, name = "Alex") => ({
+  id: String(BigInt("9007199254740992") + BigInt(n)), gid: "30", time: 1700000000 + n,
+  content, from_user: { screen_name: name }, media_type: 0,
+});
+const original = row(80, text);
+const response = row(90, quote(text, "Thanks"), "Kai");
+
+function upstream(history: RawWeiboMsg[], detail: RawWeiboMsg | null = response) {
+  const calls = vi.fn(async (input: string) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/query_message.json")) return Response.json({ message: detail });
+    const cursor = BigInt(url.searchParams.get("max_mid")!);
+    return Response.json({ messages: history.filter(m => BigInt(m.id!) <= cursor)
+      .sort((a,b) => (BigInt(a.id!) > BigInt(b.id!) ? -1 : 1))
+      .slice(0, Number(url.searchParams.get("count"))) });
+  });
+  vi.stubGlobal("fetch", calls);
+  return calls;
+}
+
+function lookup(upstream = true, resolveReply = true) {
+  return lookupQuote(session, key, response.id, upstream, resolveReply, new AbortController().signal);
+}
+
+function seed(account: string, group: string, n: number, summaryOnly = false) {
+  const m = row(n, text);
+  upsertMessages(account, group, [{ messageId: m.id, ord: BigInt(m.id), time: m.time,
+    rawJson: JSON.stringify(m), bodyText: text, imageUrl: null, isRecalled: false }], 1, summaryOnly);
+}
+
+beforeEach(() => resetStoreForTests());
+afterEach(async () => {
+  await closeSearchWorker();
+  resetStoreForTests();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("group excerpt recovery", () => {
+  it("uses the entire expanded quote while measuring only the immediate parent's own words", async () => {
+    const nested = quote(quote("First question", "Second question", "Lee"), text, "Kai");
+    const reply = { ...response, content: quote(nested, "Thanks") };
+    upstream([row(70, text), row(80, nested), reply], reply);
+    const result = await lookup();
+    expect(result).toMatchObject({ inferredSourceId: original.id });
+    expect(result.messages.map(m => m.id)).toEqual([reply.id, original.id]);
+    expect(result.messages[0].quote).toEqual({ sender: "Alex", text });
+    expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBeNull();
+  });
+
+  it("checks earlier disconnected local duplicates, but isolates account, group and later rows", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "excerpt-db-"));
+    try {
+      vi.stubEnv("WEIBO_IM_DB", join(dir, "test.sqlite"));
+      resetStoreForTests();
+      seed("uid:999", key, 14);
+      seed(session.accountId, "group:31", 15);
+      seed(session.accountId, key, 110);
+      upstream([original, response, row(70, text, "Kai")]);
+      expect(await lookup()).toMatchObject({ inferredSourceId: original.id });
+      resetStoreForTests();
+      expect(await lookup(false)).not.toHaveProperty("inferredSourceId");
+      expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBeNull();
+      seed(session.accountId, key, 10);
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    } finally {
+      await closeSearchWorker();
+      resetStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])("loads another page even when a first-page match exists: duplicate=%s", async duplicate => {
+    const history = Array.from({ length: 89 }, (_, i) => row(i + 1, "filler"));
+    history[43] = row(44, text);
+    if (duplicate) history[79] = original;
+    const calls = upstream([...history, response]);
+    const result = await lookup();
+    if (duplicate) expect(result).not.toHaveProperty("inferredSourceId");
+    else expect(result).toMatchObject({ inferredSourceId: row(44, text).id });
+    expect(calls.mock.calls.length).toBeGreaterThan(2);
+  });
+
+  it.each([
+    { total: 160, duplicate: true, found: false },
+    { total: 160, duplicate: false, found: true },
+    { total: 300, duplicate: false, found: false },
+  ])("refuses hidden duplicates and incomplete coverage: %j", async ({ total, duplicate, found }) => {
+    const history = Array.from({ length: total }, (_, i) => row(i + 1, "filler"));
+    if (duplicate) history[11] = row(12, text);
+    const near = row(total - 13, text);
+    history[total - 14] = near;
+    const reply = row(total + 1, quote(text, "Thanks"), "Kai");
+    const calls = upstream([...history, reply], reply);
+    const result = await lookupQuote(session, key, reply.id, true, true, new AbortController().signal);
+    if (found) expect(result).toMatchObject({ inferredSourceId: near.id });
+    else expect(result).not.toHaveProperty("inferredSourceId");
+    expect(calls.mock.calls.length).toBeLessThanOrEqual(6);
+    if (duplicate) expect(storedMessage(session.accountId, key, history[11].id)).toBeDefined();
+  });
+
+  it("can prove a complete day without reading to the beginning of a busy archive", async () => {
+    const history = Array.from({ length: 300 }, (_, i) => row(i + 1, "filler"));
+    const reply = row(301, quote(text, "Thanks"), "Kai");
+    history[298] = row(299, text);
+    for (const item of history.slice(0, 292)) item.time -= 90000;
+    const calls = upstream([...history, reply], reply);
+    expect(await lookupQuote(session, key, reply.id, true, true, new AbortController().signal))
+      .toMatchObject({ inferredSourceId: history[298].id });
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["好的", "[图片]", "AAAAAAAAAAAAAAAAA", "12345678901234567890", text + "…",
+    quote(text, "OK"), "https://example.com/a/very/long/document"])("rejects weak evidence %s", async body => {
+    const reply = row(90, quote(body, "Thanks"));
+    upstream([row(80, body), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it.each([{ from_user: { screen_name: "Sam" } }, { from_user: undefined }, { sender_screen_name: "Lee" }, { time: undefined }, { media_type: 1 },
+    { content: text + "!" }, { time: response.time + 1 }, { time: response.time - 86401 },
+    { type: 344, recall_status: 1 }, { type: 3 }])("rejects an ineligible parent %j", async change => {
+    upstream([{ ...original, ...change }, response]);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("does not promote a summary or guess around a missing exact target", async () => {
+    seed(session.accountId, key, 80, true);
+    upstream([response]);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    const calls = upstream([original, { ...response, source_msg_id: "55" }]);
+    const exact = await lookup();
+    expect(exact.messages.find(m => m.id === response.id)?.quote?.id).toBe("55");
+    expect(exact).not.toHaveProperty("inferredSourceId");
+    expect(calls).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers a detail ID over matching text without replacing the history row", async () => {
+    upstream([original, response], { ...response, from_user: undefined, source_msg_id: "56" });
+    const result = await lookup();
+    expect(result).not.toHaveProperty("inferredSourceId");
+    expect(result.messages.find(m => m.id === response.id)).toMatchObject({
+      sender_screen_name: "Kai", quote: { id: "56" },
+    });
+    expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBe("56");
+  });
+
+  it("never uses another group's detail or resolves a target as another reply", async () => {
+    const calls = upstream([original, response], { ...response, gid: "999", source_msg_id: "56" });
+    expect(await lookup(true, false)).not.toHaveProperty("inferredSourceId");
+    expect(calls).toHaveBeenCalledTimes(1);
+    await expect(lookup()).rejects.toThrow("Unexpected group message identity");
+    expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBeNull();
+  });
+});

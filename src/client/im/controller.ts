@@ -1,3 +1,4 @@
+import { navigateQuote } from "./quote-navigation";
 import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
 import {
@@ -533,26 +534,15 @@ export class ImController {
       const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       return canRevealMessage(contact?.user.type === 2 ? contact.bannerFilter : undefined, message);
     };
-    const lookup = async (id: string, needsRelation: boolean) => {
-      for (const upstream of [false, true]) {
-        if (!current()) break;
+    return navigateQuote(reply, {
+      messages: () => view().messages, current, canReveal,
+      // A direct probe does not advance the continuous timeline cursor.
+      merge: page => this.patchView(key, { messages: mergeMessages(view().messages, page) }),
+      probe: (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
-        const page = await transport.fetchQuoteRecord(accountId, key, id, upstream, signal);
-        if (!current()) break;
-        const record = page.find(message => getMessageId(message) === id);
-        if (record && (needsRelation ? record.quote?.id : canReveal(record))) {
-          // A direct probe does not cover the gap up to the live timeline. Its pagination
-          // cursor must stay at the last continuously loaded page.
-          this.patchView(key, { messages: mergeMessages(view().messages, needsRelation ? [record] : page) });
-          return record;
-        }
-      }
-      return null;
-    };
-    const sourceId = reply.quote?.id ?? (await lookup(replyId, true))?.quote?.id;
-    if (!sourceId || !current()) return null;
-    if (view().messages.some(message => getMessageId(message) === sourceId && canReveal(message))) return sourceId;
-    return await lookup(sourceId, false) ? sourceId : null;
+        return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);
+      },
+    });
   };
 
   setLike = async (messageId: string, selected: boolean) => {

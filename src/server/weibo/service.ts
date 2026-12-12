@@ -2,6 +2,7 @@ import type { ConversationKey } from "@/types/api";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
+  buildGroupMessageUrl,
   buildDirectMessagesUrl,
   buildGroupReadRequest,
   buildDirectMessageReadRequest,
@@ -250,6 +251,19 @@ export async function fetchRawMessages(
 
   const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined, readMessageJson);
   return extractMessages(payload, params.isGroup, params.id);
+}
+
+/** Detail may lack the history sender profile. Never overwrite a full history row with it. */
+export async function fetchGroupMessageDetail(cookie: string, gid: string, mid: string) {
+  const payload = await fetchUpstreamJson(buildGroupMessageUrl(gid, mid), cookie, 8000, undefined, readMessageJson);
+  checkBusinessError(payload);
+  const message = (payload as { message?: RawWeiboMsg }).message;
+  if (!message) return;
+  if (referenceId(message.gid) !== gid || referenceId(message.id ?? message.mid) !== mid ||
+    (message.mid !== undefined && referenceId(message.mid) !== mid)) {
+    throw new UpstreamProtocolError("Unexpected group message identity");
+  }
+  return message;
 }
 
 /** Only a group history response includes the upstream read boundary. */

@@ -9,7 +9,7 @@ export function quoteMessage(message: WeiboMessage): MessageQuote {
   return { id: getMessageId(message), sender: getMessageSenderName(message), text };
 }
 
-export function splitGroupReply(content: string): { quote: MessageQuote; reply: string } | undefined {
+export function splitGroupReply(content: string): { quote: MessageQuote; quotedBody: string; reply: string } | undefined {
   if (!content.startsWith("「")) return;
   const end = content.lastIndexOf(divider);
   if (end <= 1 || end + divider.length >= content.length) return;
@@ -19,6 +19,8 @@ export function splitGroupReply(content: string): { quote: MessageQuote; reply: 
   // WebIM expands a reply chain inside the excerpt. Show just the immediate source's own reply.
   const nestedEnd = quotedBody.startsWith("「") ? quotedBody.lastIndexOf(divider) : -1;
   return {
+    // Keep the full chain for comparison. The card only renders its immediate parent.
+    quotedBody,
     quote: { sender: author?.[1] ?? "", text: nestedEnd > 0 ? quotedBody.slice(nestedEnd + divider.length) : quotedBody },
     reply: content.slice(end + divider.length),
   };

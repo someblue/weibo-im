@@ -9,6 +9,8 @@ import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
+import { GroupSettings } from "@/components/im/GroupSettings";
+import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { HistoryDialog } from "@/components/backup/HistoryDialog";
 import { backupRequest } from "@/components/backup/api";
@@ -33,6 +35,7 @@ export default function Home() {
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [rowSettings, setRowSettings] = useState<{ account: string; id: string; button: HTMLButtonElement } | null>(null);
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
   const [archivedJump, setArchivedJump] = useState<{ account: string; key: string; id: string } | null>(null);
@@ -142,6 +145,11 @@ export default function Home() {
   }, [addToast, sessionChanged]);
 
   const currentUser = useAccountProfile(accountId);
+  const rowGroup = rowSettings && rowSettings.account === accountId
+    ? contacts.find(contact => contact.user.type === 2 && String(contact.user.id) === rowSettings.id) : undefined;
+  const openRowSettings = useCallback((id: string, button: HTMLButtonElement) => {
+    if (accountId) setRowSettings({ account: accountId, id, button });
+  }, [accountId]);
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
   const handleExtendHistory = useCallback(() => {
@@ -185,6 +193,7 @@ export default function Home() {
             contacts={contacts}
             selectedKey={selectedKey}
             onSelectKey={selectConversation}
+            onGroupSettings={openRowSettings}
             filter={filter}
             onFilterChange={setFilter}
             searchQuery={searchQuery}
@@ -240,6 +249,12 @@ export default function Home() {
           <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
         )}
       </WorkspacePanels>
+
+      {rowGroup && rowSettings && <GroupSettings key={rowSettings.account + ":" + rowSettings.id}
+        accountId={rowSettings.account} id={rowSettings.id} name={rowGroup.user.name}
+        fromRow={{ button: rowSettings.button, close: () => setRowSettings(null) }}
+        filter={rowGroup.bannerFilter} onFilterSaved={bannerFilterSaved} onSaved={toggleMute}
+        reminder={desktopReminderDraft(rowGroup)} onSaveDesktop={saveDesktopReminder} />}
 
       <SettingsModal
         isOpen={settingsOpen}

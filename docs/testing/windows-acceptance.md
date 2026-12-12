@@ -1,5 +1,7 @@
 # Windows 桌面功能验收
 
+在共享 Windows 桌面执行下列操作前，先核对[桌面验收的输入边界](../development-workflow.md#桌面验收的输入边界)。
+
 ## 新版本待测 · Windows 主窗口（#17）
 
 本轮采用独立代码审查。待新版本打包后，在 Windows 桌面逐项操作，并记录应用版本、Windows 版本及 CPU 架构。

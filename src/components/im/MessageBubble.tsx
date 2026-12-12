@@ -3,7 +3,10 @@
 import React, { useMemo, useState } from "react";
 import { Reply, ThumbsUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { buildMessageBody } from "@/domain/im/message-body";
+import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { TextActionMenu } from "./TextActionMenu";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { menuItemStyle } from "./MessageActionMenu";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
 import type { MessageKind } from "@/domain/im/message-kind";
 import { highlightRanges } from "@/domain/im/search";
@@ -188,6 +191,42 @@ export const MessageBubble = React.memo(function MessageBubble({
     </span>
   ) : null;
 
+  const bodyText = messageBodyPlainText(segments);
+  const mixedMedia = segments.some(segment => segment.kind !== "text" && segment.kind !== "link-card");
+  const bubble = (
+    <div
+      data-slot="message-bubble"
+      className={cn(
+        "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+        isSelf
+          ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
+          : isMentioned
+            ? "rounded-tl-xs border-bubble-mention-border bg-bubble-mention text-foreground ring-1 ring-bubble-mention-border/40"
+            : "rounded-tl-xs border-border bg-card text-foreground",
+        // The jump flash: a tint that is repainted away by the transition above once the pane
+        // clears the flag, so the row announces itself and then settles back.
+        isFlashed && "border-highlight bg-highlight text-highlight-foreground ring-2 ring-highlight"
+      )}
+    >
+      {isMentioned && (
+        <div className="mb-0.5 flex items-center gap-1 text-2xs font-bold text-accent-foreground">
+          <span>@提到你</span>
+        </div>
+      )}
+
+      <MessageSegments
+        offlineFiles={message.offlineAttachments}
+        messageId={getMessageId(message)}
+        textMenu={mixedMedia ? bodyText : undefined}
+        segments={segments}
+        highlightQuery={highlightQuery}
+        onOpenImage={onOpenImage}
+        trailing={endsInText ? timestamp : undefined}
+      />
+      {!endsInText && timestamp}
+    </div>
+  );
+
   return (
     <div
       data-testid={presentation.testId}
@@ -226,36 +265,9 @@ export const MessageBubble = React.memo(function MessageBubble({
         )}
 
         <div className={recalled ? "flex min-w-0 items-center gap-1.5" : "contents"}>
-          <div
-            data-slot="message-bubble"
-            className={cn(
-              "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
-              isSelf
-                ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
-                : isMentioned
-                  ? "rounded-tl-xs border-bubble-mention-border bg-bubble-mention text-foreground ring-1 ring-bubble-mention-border/40"
-                  : "rounded-tl-xs border-border bg-card text-foreground",
-              // The jump flash: a tint that is repainted away by the transition above once the pane
-              // clears the flag, so the row announces itself and then settles back.
-              isFlashed && "border-highlight bg-highlight text-highlight-foreground ring-2 ring-highlight"
-            )}
-          >
-            {isMentioned && (
-              <div className="mb-0.5 flex items-center gap-1 text-2xs font-bold text-accent-foreground">
-                <span>@提到你</span>
-              </div>
-            )}
-
-            <MessageSegments
-          offlineFiles={message.offlineAttachments}
-              messageId={getMessageId(message)}
-              segments={segments}
-              highlightQuery={highlightQuery}
-              onOpenImage={onOpenImage}
-              trailing={endsInText ? timestamp : undefined}
-            />
-            {!endsInText && timestamp}
-          </div>
+          {mixedMedia ? bubble : <TextActionMenu trigger={bubble} text={bodyText}>
+            {!bodyText && !recalled && <ContextMenu.Item className={menuItemStyle} onClick={() => onReply(message)}>引用回复</ContextMenu.Item>}
+          </TextActionMenu>}
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
         {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}

@@ -22,7 +22,9 @@ import {
   Volume2,
 } from "lucide-react";
 import type { DesktopGroupReminder } from "@/types/im";
-import { NoticeActionMenu } from "./NoticeActionMenu";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { menuItemStyle } from "./MessageActionMenu";
+import { TextActionMenu } from "./TextActionMenu";
 import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
 import { canRevealMessage, filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
@@ -1385,8 +1387,8 @@ export const MessagePane = React.memo(function MessagePane({
             };
             const isNotice = kind === "system-notice" || kind === "join-notice";
 
-            const noticeMenu = isGroup && (isNotice || kind === "recalled" && !messageItem.hasRecallArchive);
-            const banner = noticeMenu ? filterableBanner(messageItem) : undefined;
+            const noticeMenu = isNotice || kind === "recalled" && !messageItem.hasRecallArchive;
+            const banner = isGroup && noticeMenu ? filterableBanner(messageItem) : undefined;
             const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
             const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
               <MessageBubble
@@ -1436,8 +1438,11 @@ export const MessagePane = React.memo(function MessagePane({
                   </div>
                 )}
 
-                {noticeMenu ? <NoticeActionMenu choice={choice} hidden={!!banner && !!filter?.keys.includes(banner.key)}
-                  onToggle={value => settings.current?.toggleBanner(value)}>{row}</NoticeActionMenu> : row}
+                {noticeMenu ? <TextActionMenu label={isGroup ? "横幅操作" : "消息操作"} trigger={<div>{row}</div>}>
+                  {choice && <ContextMenu.Item className={menuItemStyle} onClick={() => settings.current?.toggleBanner(choice)}>
+                    {filter?.keys.includes(choice.key) ? "恢复显示" : "在本群隐藏"}{choice.kind === "known" ? choice.label : "这种横幅…"}
+                  </ContextMenu.Item>}
+                </TextActionMenu> : row}
               </React.Fragment>
             );
           })}

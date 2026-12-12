@@ -856,9 +856,11 @@ export class ImController {
   };
 
   saveDesktopReminder = (accountId: string, id: string, rule: DesktopGroupReminder) => {
-    if (accountId !== this.snapshot.accountId || this.snapshot.selectedKey !== "group:" + id) throw new Error("会话已切换，请重新打开群通知");
-    writeDesktopReminder(accountId, id, rule);
     const key = "group:" + id;
+    if (accountId !== this.snapshot.accountId || !this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) {
+      throw new Error("群聊已不可用，请重新打开群通知");
+    }
+    writeDesktopReminder(accountId, id, rule);
     this.pendingGroupHistory.delete(key);
     for (const pending of this.awaitingGroupNotice.keys()) {
       if (pending.startsWith(key + ":")) this.awaitingGroupNotice.delete(pending);

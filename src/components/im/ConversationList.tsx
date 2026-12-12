@@ -3,6 +3,8 @@
 import { hidesBanner } from "@/domain/im/banner-filter";
 
 import React from "react";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { MessageActionMenu, menuItemStyle } from "./MessageActionMenu";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
   AlertCircle,
@@ -49,6 +51,7 @@ interface ConversationListProps {
   contacts: WeiboContact[];
   selectedKey: string | null;
   onSelectKey: (conversationKey: string) => void;
+  onGroupSettings: (id: string, button: HTMLButtonElement) => void;
   filter: IMFilterType;
   onFilterChange: (nextFilter: IMFilterType) => void;
   searchQuery: string;
@@ -163,11 +166,14 @@ const ConversationRow = React.memo(function ConversationRow({
   contact,
   selected,
   onSelect,
+  onGroupSettings,
 }: {
   contact: WeiboContact;
   selected: boolean;
   onSelect: (conversationKey: string) => void;
+  onGroupSettings: ConversationListProps["onGroupSettings"];
 }) {
+  const button = React.useRef<HTMLButtonElement>(null);
   const conversationKey = getContactConversationKey(contact);
   const isGroup = contact.user.type === 2;
   const hasUnread = contact.unread_count > 0;
@@ -180,8 +186,8 @@ const ConversationRow = React.memo(function ConversationRow({
     ? getMessageSenderName(contact.message)
     : "";
 
-  return (
-    <Button
+  const row = (
+    <Button ref={button}
       type="button"
       variant="ghost"
       data-testid={getConversationTestId(isGroup, contact.user.id)}
@@ -256,12 +262,19 @@ const ConversationRow = React.memo(function ConversationRow({
       </span>
     </Button>
   );
+  return <MessageActionMenu label="会话操作" trigger={row}>
+    <ContextMenu.Item className={menuItemStyle} onClick={() => onSelect(conversationKey)}>打开会话</ContextMenu.Item>
+    {isGroup && <ContextMenu.Item className={menuItemStyle} onClick={() => {
+      if (button.current) onGroupSettings(String(contact.user.id), button.current);
+    }}>群设置</ContextMenu.Item>}
+  </MessageActionMenu>;
 });
 
 export const ConversationList = React.memo(function ConversationList({
   contacts,
   selectedKey,
   onSelectKey,
+  onGroupSettings,
   filter,
   onFilterChange,
   searchQuery,
@@ -463,6 +476,7 @@ export const ConversationList = React.memo(function ConversationList({
                 contact={contact}
                 selected={conversationKey === selectedKey}
                 onSelect={onSelectKey}
+                onGroupSettings={onGroupSettings}
               />
             );
           })

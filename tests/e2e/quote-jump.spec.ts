@@ -78,6 +78,8 @@ test("a protocol reference loads the exact source past identical messages and sc
   await expect(page.getByTestId("message-501")).toHaveCount(0);
   await page.getByRole("button", { name: "回到最新" }).click();
   await expect(page.getByTestId("message-501")).toBeInViewport();
+  await page.getByTestId("message-490").evaluate(row => { row.style.paddingTop = "180px"; });
+  await expect.poll(() => page.getByRole("log").evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(2);
   await expect(page.getByTestId("message-80")).toHaveCount(0);
 });
 
@@ -169,6 +171,7 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   await expect(page.getByTestId("message-105")).toBeVisible();
   await page.getByRole("button", { name: "返回引用处" }).click();
   await expect(button).toBeInViewport();
+  await page.getByTestId("message-439").evaluate(row => { row.style.paddingTop = "110px"; });
   await expect.poll(async () => Math.abs((await page.getByTestId("message-501").boundingBox())!.y - previousTop)).toBeLessThan(3);
   await button.click();
   await expect(page.getByText("无法定位原消息")).toBeVisible();

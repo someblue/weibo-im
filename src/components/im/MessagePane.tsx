@@ -228,6 +228,14 @@ export const MessagePane = React.memo(function MessagePane({
   const unreadDividerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const flashTimerRef = useRef<number | null>(null);
+  // A navigation may remount images and cards whose size settles after paint.
+  // Only that explicit destination owns the viewport, until the next user input.
+  const destinationObserver = useRef<ResizeObserver | null>(null);
+  const releaseDestination = useCallback(() => {
+    destinationObserver.current?.disconnect();
+    destinationObserver.current = null;
+  }, []);
+  useLayoutEffect(() => releaseDestination, [releaseDestination]);
   const pendingScrollTargetRef = useRef<PendingScrollTarget | null>(null);
   const pinnedToBottomRef = useRef(true);
   const positionedConversationRef = useRef<string | null>(null);
@@ -389,11 +397,25 @@ export const MessagePane = React.memo(function MessagePane({
     const container = streamContainerRef.current;
     const element = document.getElementById(target.id);
     if (!container || !element || !container.contains(element)) return false;
-    const bounds = container.getBoundingClientRect();
-    const rect = element.getBoundingClientRect();
-    const offset = target.offset ?? (target.block === "center" ? Math.max(0, (container.clientHeight - rect.height) / 2)
-      : target.block === "end" ? container.clientHeight - rect.height : 0);
-    writeScrollTop(container.scrollTop + rect.top - bounds.top - container.clientTop - offset, target.reason);
+    const position = () => {
+      if (!container.contains(element)) return;
+      const rect = element.getBoundingClientRect();
+      const offset = target.offset ?? (target.block === "center" ? Math.max(0, (container.clientHeight - rect.height) / 2)
+        : target.block === "end" ? container.clientHeight - rect.height : 0);
+      const delta = target.reason === "explicit-bottom" ? container.scrollHeight - container.clientHeight - container.scrollTop
+        : rect.top - container.getBoundingClientRect().top - container.clientTop - offset;
+      if (Math.abs(delta) >= 1) writeScrollTop(container.scrollTop + delta, target.reason);
+    };
+    releaseDestination();
+    position();
+    if ((target.flashId && !loadingHistory && !searchExtending) || target.reason === "explicit-bottom") {
+      const observer = new ResizeObserver(() => {
+        if (destinationObserver.current === observer) position();
+      });
+      destinationObserver.current = observer;
+      observer.observe(container);
+      for (const child of Array.from(container.children)) observer.observe(child, { box: "border-box" });
+    }
     if (target.flashId) {
       setFlashedMessageId(target.flashId);
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
@@ -406,7 +428,7 @@ export const MessagePane = React.memo(function MessagePane({
     // Future page commits preserve that position, never the pre-navigation request location.
     if (loadingHistory || searchExtending) captureReadingAnchor("page");
     return true;
-  }, [captureReadingAnchor, loadingHistory, searchExtending, writeScrollTop]);
+  }, [captureReadingAnchor, loadingHistory, searchExtending, writeScrollTop, releaseDestination]);
 
   const setPinnedToBottom = useCallback((next: boolean, reason: string) => {
     const previous = pinnedToBottomRef.current;
@@ -415,6 +437,7 @@ export const MessagePane = React.memo(function MessagePane({
   }, [recordHistoryScrollDiagnostic]);
 
   const advanceScrollIntent = useCallback((reason: string) => {
+    releaseDestination();
     const pending = pendingScrollTargetRef.current;
     if (reason !== "wheel-up" && reason !== "wheel-down") stopHistoryAdjustment();
     scrollIntentGenerationRef.current += 1;
@@ -425,7 +448,7 @@ export const MessagePane = React.memo(function MessagePane({
       cancelledPending: Boolean(pending),
       cancelledReason: pending?.reason ?? null,
     });
-  }, [recordHistoryScrollDiagnostic, stopHistoryAdjustment]);
+  }, [recordHistoryScrollDiagnostic, stopHistoryAdjustment, releaseDestination]);
 
   const queueScrollTarget = useCallback((target: ScrollTarget) => {
     if (!conversationKey) return;
@@ -668,7 +691,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!element) return;
     pendingScrollTargetRef.current = null;
     applyScrollTarget(target);
-  }, [applyScrollTarget, conversationKey, recordHistoryScrollDiagnostic, renderedWindow.end, renderedWindow.start]);
+  }, [applyScrollTarget, conversationKey, page, recordHistoryScrollDiagnostic, renderedWindow.end, renderedWindow.start]);
 
   useEffect(() => {
     return () => {
@@ -866,6 +889,7 @@ export const MessagePane = React.memo(function MessagePane({
     historyWheelDirectionRef.current = null;
     setPinnedToBottom(true, "explicit-bottom");
     if (page) {
+      queueScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
       setRenderWindowState({ conversationKey, endMessageId: null });
       setReveal(null);
       return;
@@ -898,8 +922,9 @@ export const MessagePane = React.memo(function MessagePane({
   }, []);
 
   const chooseQuote = useCallback((id: string) => {
+    setRenderWindowState({ conversationKey, endMessageId: null });
     setReveal({ scope, id, reason: "quote" });
-  }, [scope]);
+  }, [scope, conversationKey]);
   const quote = useQuoteLookup(async (reply, signal, upstream) => {
     const origin = getMessageId(reply);
     const row = document.getElementById(messageDomId(origin));
@@ -913,7 +938,10 @@ export const MessagePane = React.memo(function MessagePane({
   const handleReturn = () => {
     quote.cancel();
     const position = timeline.back();
-    if (position) setReveal({ scope, ...position, reason: "return" });
+    if (position) {
+      setRenderWindowState({ conversationKey, endMessageId: null });
+      setReveal({ scope, ...position, reason: "return" });
+    }
   };
 
   const jumpToMessage = useCallback((index: number, messageId: string, reason: string, offset?: number) => {
@@ -1361,6 +1389,9 @@ export const MessagePane = React.memo(function MessagePane({
           ref={streamContainerRef}
           onScroll={handleScroll}
           onWheel={handleWheel}
+          onPointerDown={releaseDestination}
+          onKeyDown={releaseDestination}
+          onTouchStart={releaseDestination}
           tabIndex={-1}
           role="log"
           aria-live="polite"

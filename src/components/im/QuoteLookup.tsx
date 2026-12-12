@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { WeiboMessage } from "@/types/im";
 import { Button } from "@/components/ui/button";
 
-export type LocateQuote = (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void) => Promise<string | null>;
+export type LocateQuote = (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]) => Promise<string | null>;
 type Phase = "local" | "upstream" | "missing" | "failed";
 const captions: Record<Phase, string> = {
   local: "正在查找原消息…", upstream: "正在查找更早的聊天记录…",

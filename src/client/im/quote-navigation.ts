@@ -6,7 +6,6 @@ interface QuoteContext {
   messages(): WeiboMessage[];
   current(): boolean;
   canReveal(message: WeiboMessage): boolean;
-  merge(messages: WeiboMessage[]): void;
   probe(id: string, upstream: boolean, resolveReply: boolean): ReturnType<typeof fetchQuoteRecord>;
 }
 
@@ -21,7 +20,6 @@ async function revealExact(id: string, context: QuoteContext) {
     const { messages } = await context.probe(id, upstream, false);
     if (!context.current()) return null;
     if (messages.some(visible)) {
-      context.merge(messages);
       return id;
     }
   }
@@ -44,14 +42,12 @@ export async function navigateQuote(reply: WeiboMessage, context: QuoteContext):
     const record = messages.find(message => getMessageId(message) === id);
     if (!record) continue;
     if (record.quote?.id) {
-      context.merge([record]);
       return revealExact(record.quote.id, context);
     }
     // Inference belongs only to this click. A poll may have replaced the excerpt.
     if (upstream && inferredSourceId && sameExcerpt(reply, record) && sameExcerpt(latest, record)) {
       const target = messages.find(message => getMessageId(message) === inferredSourceId);
       if (!target || !context.canReveal(target)) return null;
-      context.merge([target]);
       return inferredSourceId;
     }
   }

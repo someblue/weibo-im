@@ -99,8 +99,9 @@ describe("group excerpt recovery", () => {
   it.each([
     { total: 160, duplicate: true, found: false },
     { total: 160, duplicate: false, found: true },
-    { total: 300, duplicate: false, found: false },
-  ])("refuses hidden duplicates and incomplete coverage: %j", async ({ total, duplicate, found }) => {
+    { total: 300, duplicate: false, found: true },
+    { total: 300, duplicate: true, found: false },
+  ])("continues beyond four pages and refuses hidden duplicates: %j", async ({ total, duplicate, found }) => {
     const history = Array.from({ length: total }, (_, i) => row(i + 1, "filler"));
     if (duplicate) history[11] = row(12, text);
     const near = row(total - 13, text);
@@ -110,30 +111,37 @@ describe("group excerpt recovery", () => {
     const result = await lookupQuote(session, key, reply.id, true, true, new AbortController().signal);
     if (found) expect(result).toMatchObject({ inferredSourceId: near.id });
     else expect(result).not.toHaveProperty("inferredSourceId");
-    expect(calls.mock.calls.length).toBeLessThanOrEqual(6);
+    if (total === 300) expect(calls.mock.calls.length).toBeGreaterThan(6);
     if (duplicate) expect(storedMessage(session.accountId, key, history[11].id)).toBeDefined();
   });
 
-  it("can prove a complete day without reading to the beginning of a busy archive", async () => {
+  it("can prove 90 days relative to an old reply without reading to the beginning of a busy archive", async () => {
     const history = Array.from({ length: 300 }, (_, i) => row(i + 1, "filler"));
     const reply = row(301, quote(text, "Thanks"), "Kai");
     history[298] = row(299, text);
-    for (const item of history.slice(0, 292)) item.time -= 90000;
+    for (const item of history.slice(0, 292)) item.time -= 91 * 86400;
     const calls = upstream([...history, reply], reply);
     expect(await lookupQuote(session, key, reply.id, true, true, new AbortController().signal))
       .toMatchObject({ inferredSourceId: history[298].id });
     expect(calls).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["好的", "[图片]", "AAAAAAAAAAAAAAAAA", "12345678901234567890", text + "…",
-    quote(text, "OK"), "https://example.com/a/very/long/document"])("rejects weak evidence %s", async body => {
+  it.each(["好的", "哈哈", "123", quote(text, "OK")])("accepts a unique complete text regardless of length: %s", async content => {
+    const reply = row(90, quote(content, "Thanks"));
+    upstream([{ ...row(80, content), time: reply.time - 65 * 86400 }, reply], reply);
+    expect(await lookup()).toMatchObject({ inferredSourceId: original.id });
+    upstream([row(70, content), row(80, content), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it.each(["[图片]", text + "…", "https://example.com/a/very/long/document"])("rejects weak evidence %s", async body => {
     const reply = row(90, quote(body, "Thanks"));
     upstream([row(80, body), reply], reply);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
   it.each([{ from_user: { screen_name: "Sam" } }, { from_user: undefined }, { sender_screen_name: "Lee" }, { time: undefined }, { media_type: 1 },
-    { content: text + "!" }, { time: response.time + 1 }, { time: response.time - 86401 },
+    { content: text + "!" }, { time: response.time + 1 },
     { type: 344, recall_status: 1 }, { type: 3 }])("rejects an ineligible parent %j", async change => {
     upstream([{ ...original, ...change }, response]);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
@@ -209,10 +217,10 @@ describe("long excerpts across days", () => {
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
-  it("does not infer an unattributed short self-quote", async () => {
+  it("checks UID and uniqueness for unattributed short self-quotes", async () => {
     const short = { ...reply, content: reply.content.replace(body, text) };
     upstream([{ ...parent, time: reply.time - 60, content: text }, short], short);
-    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    expect(await lookup()).toMatchObject({ inferredSourceId: parent.id });
   });
 
   it("respects a named author even when the sender's UID would match", async () => {
@@ -221,15 +229,40 @@ describe("long excerpts across days", () => {
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
-  it.each([true, false])("requires loaded history before a distant candidate: covered=%s", async covered => {
-    const context = Array.from({ length: 18 }, (_, i) =>
-      ({ ...row(11 + i, "filler"), time: parent.time + i + 1 }));
-    const first = { ...row(9, "before"), time: parent.time - (covered ? 90000 : 1) };
-    const calls = upstream([first, parent, ...context.slice(1), reply], detail);
-    const found = await lookup();
-    if (covered) expect(found).toMatchObject({ inferredSourceId: parent.id });
-    else expect(found).not.toHaveProperty("inferredSourceId");
+  it("uses complete local coverage beyond 90 days without requesting older pages", async () => {
+    const distant = { ...parent, time: reply.time - 180 * 86400 };
+    const calls = upstream([distant, reply], detail);
+    const { mergeRange } = await import("@/server/store/ranges");
+    mergeRange(session.accountId, key, { minOrd: BigInt(parent.id), maxOrd: BigInt(reply.id), reachedStart: true });
+    expect(await lookup()).toMatchObject({ inferredSourceId: parent.id });
     expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([90, 91])("applies the inclusive reply-relative cutoff to a partial archive: %i days", async days => {
+    const raw = { ...parent, time: reply.time - days * 86400 };
+    const calls = upstream([{ ...earlier, time: reply.time - 92 * 86400 }, raw, reply], detail);
+    const result = await lookup();
+    if (days === 90) expect(result).toMatchObject({ inferredSourceId: parent.id });
+    else expect(result).not.toHaveProperty("inferredSourceId");
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not count a newly fetched short final page as already-complete local history", async () => {
+    const recent = Array.from({ length: 19 }, (_, i) => row(i + 20, "recent"));
+    const distant = { ...parent, time: reply.time - 180 * 86400 };
+    const calls = upstream([distant, ...recent, reply], detail);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    expect(calls).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops on cancellation before requesting another page", async () => {
+    const abort = new AbortController();
+    const calls = upstream(Array.from({ length: 89 }, (_, i) => row(i + 1, "filler")).concat(response));
+    const result = lookupQuote(session, key, response.id, true, true, abort.signal);
+    await vi.waitFor(() => expect(calls.mock.calls.length).toBeGreaterThanOrEqual(3));
+    abort.abort();
+    await expect(result).rejects.toThrow();
+    expect(calls).toHaveBeenCalledTimes(3);
   });
 
   it("does not bridge an unloaded interval to a disconnected older match", async () => {

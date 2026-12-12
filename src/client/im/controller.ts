@@ -520,24 +520,22 @@ export class ImController {
       : "unavailable";
   };
 
-  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void): Promise<string | null> => {
+  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]): Promise<string | null> => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!key || !accountId) return null;
     const generation = this.generation;
     const current = () => !signal.aborted && this.running && generation === this.generation &&
       this.snapshot.accountId === accountId && this.snapshot.selectedKey === key;
-    const view = () => this.snapshot.conversations[key];
+    const messages = () => reading ?? this.snapshot.conversations[key].messages;
     const replyId = getMessageId(reply);
-    if (!current() || !view()?.messages.some(message => getMessageId(message) === replyId)) return null;
+    if (!current() || !messages().some(message => getMessageId(message) === replyId)) return null;
 
     const canReveal = (message: WeiboMessage) => {
       const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       return canRevealMessage(contact?.user.type === 2 ? contact.bannerFilter : undefined, message);
     };
     return navigateQuote(reply, {
-      messages: () => view().messages, current, canReveal,
-      // A direct probe does not advance the continuous timeline cursor.
-      merge: page => this.patchView(key, { messages: mergeMessages(view().messages, page) }),
+      messages, current, canReveal,
       probe: (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
         return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);

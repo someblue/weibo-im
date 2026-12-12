@@ -202,6 +202,32 @@ export async function fetchContacts(options?: {
   };
 }
 
+export interface TimelinePage {
+  messages: WeiboMessage[];
+  older: string | null;
+  newer: string | null;
+}
+
+export async function fetchTimeline(accountId: string, conversationKey: string, messageId: string,
+  direction: "around" | "older" | "newer", signal: AbortSignal): Promise<TimelinePage | null> {
+  const query = new URLSearchParams({ accountId, conversationKey, messageId, direction });
+  const response = await fetch("/api/weibo/timeline?" + query, { signal });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  const page = payload.page;
+  if (page === null) return null;
+  assertMessageList(page.messages);
+  if (![page.older, page.newer].every(cursor => cursor === null ||
+    (typeof cursor === "string" && /^[1-9]\d{0,18}$/.test(cursor)))) {
+    throw new ImTransportError("Invalid timeline cursor", 502, "PROTOCOL_ERROR");
+  }
+  return page;
+}
+
 export async function fetchQuoteRecord(accountId: string, conversationKey: string, messageId: string,
   upstream: boolean, resolveReply: boolean, signal: AbortSignal): Promise<{ messages: WeiboMessage[]; inferredSourceId?: string }> {
   const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream), resolveReply: String(resolveReply) });

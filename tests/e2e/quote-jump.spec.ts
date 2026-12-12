@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE } from "../fixtures/synthetic-data";
 
@@ -7,6 +7,21 @@ const msg = (id: number, text: string, sender = "Alex") => ({
 });
 const reply = { ...msg(501, "reply"), quote: { id: "80", text: "original", sender: "" } };
 const envelope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+
+async function timeline(page: Page, target = msg(80, "original")) {
+  await page.route("**/api/weibo/timeline?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const direction = params.get("direction");
+    const anchor = Number(params.get("messageId"));
+    const start = direction === "newer" ? anchor : anchor - 24;
+    const end = direction === "older" ? anchor : anchor + 24;
+    const messages = Array.from({ length: end - start + 1 }, (_, i) =>
+      start + i === 80 ? target : msg(start + i, "neighbor " + (start + i)));
+    return route.fulfill({ json: { ...envelope, ok: true, page: {
+      messages, older: String(start), newer: String(end),
+    } } });
+  });
+}
 
 for (const recovered of [false, true]) {
   test(`filtered summary target when history ${recovered ? "recovers a full row" : "still has only a summary"}`, async ({ page }) => {
@@ -18,6 +33,7 @@ for (const recovered of [false, true]) {
       contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts },
       messagesMap: { "101": { ...envelope, messages: [summary, reply], hasMore: false, nextCursor: null } },
     });
+    await timeline(page);
     const probes: string[] = [];
     await page.route("**/api/weibo/quote-record?*", route => {
       const params = new URL(route.request().url()).searchParams;
@@ -46,6 +62,7 @@ test("a protocol reference loads the exact source past identical messages and sc
     messagesMap: { "101": { ...envelope, messages: [...messages, msg(490, "original"), reply], hasMore: true, nextCursor: "200" } },
     historyMessagesMap: { "101": { ...envelope, messages: [msg(80, "original")], hasMore: false, nextCursor: "80" } },
   });
+  await timeline(page);
   await page.route("**/api/weibo/quote-record?*", route => {
     const params = new URL(route.request().url()).searchParams;
     const found = params.get("messageId") === "80" && params.get("upstream") === "true";
@@ -56,9 +73,15 @@ test("a protocol reference loads the exact source past identical messages and sc
   const target = page.getByTestId("message-80");
   await expect(target).toBeInViewport();
   await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await expect(page.getByTestId("message-79")).toBeInViewport();
+  await expect(page.getByTestId("message-81")).toBeInViewport();
+  await expect(page.getByTestId("message-501")).toHaveCount(0);
+  await page.getByRole("button", { name: "回到最新" }).click();
+  await expect(page.getByTestId("message-501")).toBeInViewport();
+  await expect(page.getByTestId("message-80")).toHaveCount(0);
 });
 
-test("a short excerpt without a protocol reference does not auto-select a match", async ({ page }) => {
+test("an unresolved excerpt does not auto-select a local match", async ({ page }) => {
   const unlinked = { ...reply, quote: { text: "original", sender: "Alex" } };
   await setupDeterministicMocks(page, { messagesMap: { "101": {
     ...envelope, messages: [msg(80, "original", "Bob"), msg(92, "original", "Alex"), unlinked],
@@ -120,6 +143,7 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   await setupDeterministicMocks(page, { messagesMap: { "101": {
     ...envelope, messages: [...messages, old], hasMore: false, nextCursor: null,
   } } });
+  await timeline(page, parent);
   let lookups = 0;
   await page.route("**/api/weibo/quote-record?*", route => {
     const params = new URL(route.request().url()).searchParams;
@@ -131,11 +155,21 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   });
   await page.goto("/");
   const button = page.getByTestId("message-501").getByRole("button", { name: /mountain railway/ });
+  const previousTop = (await page.getByTestId("message-501").boundingBox())!.y;
   await button.click();
   const target = page.getByTestId("message-80");
   await expect(target).toBeInViewport();
   await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
-  await page.getByRole("button", { name: "回到最新" }).click();
+  await expect(page.getByTestId("message-79")).toBeVisible();
+  await expect(page.getByTestId("message-81")).toBeVisible();
+  await expect(page.getByTestId("message-200")).toHaveCount(0);
+  await page.getByRole("button", { name: "加载更早消息", exact: true }).click();
+  await expect(page.getByTestId("message-55")).toBeVisible();
+  await page.getByTestId("load-newer").click();
+  await expect(page.getByTestId("message-105")).toBeVisible();
+  await page.getByRole("button", { name: "返回引用处" }).click();
+  await expect(button).toBeInViewport();
+  await expect.poll(async () => Math.abs((await page.getByTestId("message-501").boundingBox())!.y - previousTop)).toBeLessThan(3);
   await button.click();
   await expect(page.getByText("无法定位原消息")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -166,4 +200,24 @@ test("an unattributed quote jumps to a distant loaded parent while conversation 
   await expect(target).toBeInViewport();
   await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
   await expect(search).toHaveValue("wooden bridge");
+});
+
+test("a quote inside a visited interval returns through each reading position", async ({ page }) => {
+  const middle = { ...msg(80, "original"), quote: { id: "78", sender: "Alex", text: "neighbor 78" } };
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [msg(490, "latest"), reply], hasMore: true, nextCursor: "490",
+  } } });
+  await page.route("**/api/weibo/quote-record?*", route =>
+    route.fulfill({ json: { ...envelope, ok: true, messages: [middle] } }));
+  await timeline(page, middle);
+  await page.goto("/");
+  await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
+  await page.getByTestId("message-80").getByRole("button", { name: /neighbor 78/ }).click();
+  await expect(page.getByTestId("message-78").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  const back = page.getByRole("button", { name: "返回引用处" });
+  await back.click();
+  await expect(page.getByTestId("message-80")).toBeInViewport();
+  await back.click();
+  await expect(page.getByTestId("message-501")).toBeInViewport();
+  await expect(back).toHaveCount(0);
 });

@@ -206,13 +206,13 @@ export async function readGroupReactions(session: ServerSession, gid: string, mi
 }
 
 /** Read one exact identity without advancing the timeline cursor or marking anything read. */
-export async function readQuoteRecord(session: ServerSession, key: ConversationKey, id: string, upstream: boolean) {
+export async function readQuoteRecord(session: ServerSession, key: ConversationKey, id: string, upstream: boolean, signal?: AbortSignal) {
   adoptCookieNamespaces(session.accountId);
   const ord = messageOrdFromId(id);
   if (upstream) {
     const rows = await fetchRawMessages(session.cookie, {
       id: key.slice(key.indexOf(":") + 1), isGroup: key.startsWith("group:"),
-      maxMid: String(ord + BigInt(1)), count: 20,
+      maxMid: String(ord + BigInt(1)), count: 20, signal,
     });
     const match = rows.find(row => messageIdOf(row) === id);
     if (match) {
@@ -241,26 +241,26 @@ export async function readQuoteRecord(session: ServerSession, key: ConversationK
   });
 }
 
-/** A page budget limits network cost, never establishes uniqueness. Only a continuous
- * interval reaching past the lookup horizon (or the upstream start) is usable. */
+/** Search only backwards from this reply. The final upstream page may straddle
+ * the cutoff. Never treat a short local window or a stalled cursor as proof. */
 export async function quoteHistoryRange(
   session: ServerSession, key: `group:${string}`, replyId: string, since: number, signal: AbortSignal,
 ) {
   const ord = messageOrdFromId(replyId);
-  const pageBudget = 4;
-  for (let page = 0; ; page++) {
+  for (;;) {
     signal.throwIfAborted();
     const range = findRangeContaining(session.accountId, key, ord);
     if (!range || range.reachedStart) return range;
     const cursor = String(range.minOrd);
     const oldest = storedMessage(session.accountId, key, cursor);
     if (oldest && !oldest.summaryOnly && oldest.time > 0 && oldest.time < since) return range;
-    if (page >= pageBudget) return null;
+    if (!oldest || oldest.summaryOnly || oldest.time <= 0) return null;
     const result = await fetchAndStorePage(session, {
       id: key.slice(6), isGroup: true, conversationKey: key,
-      maxMid: cursor, count: GROUP_HISTORY_PAGE_LIMIT,
+      maxMid: cursor, count: GROUP_HISTORY_PAGE_LIMIT, signal,
     });
     if (!result.reachedStart && (result.minOrd === null || result.minOrd >= range.minOrd)) return null;
+    if (!result.reachedStart) await delay(BACKFILL_PAGE_DELAY_MS);
   }
 }
 
@@ -286,7 +286,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
  * Read-time projection: raw record through the shared normalizer, then the store's own facts —
  * a recall never un-sets itself, and a body captured before the recall wins over the tombstone.
  */
-function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
+export function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
   const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
   if (isBroadcastNotice(raw)) return null;
   let message = normalizeMessage(raw, ownUserId);
@@ -336,7 +336,7 @@ interface PageOutcome {
   overlapped: boolean;
 }
 
-async function fetchAndStorePage(
+export async function fetchAndStorePage(
   session: ServerSession,
   params: {
     id: string;
@@ -344,6 +344,8 @@ async function fetchAndStorePage(
     conversationKey: string;
     maxMid: string;
     count: number;
+    probe?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<PageOutcome> {
   const count = params.isGroup ? Math.min(params.count, GROUP_HISTORY_PAGE_LIMIT) : params.count;
@@ -351,8 +353,9 @@ async function fetchAndStorePage(
     id: params.id,
     isGroup: params.isGroup,
     maxMid: params.maxMid,
-    count,
+    count, signal: params.signal,
   });
+  params.signal?.throwIfAborted();
 
   const anchorOrd = params.maxMid === "0" ? null : messageOrdFromId(params.maxMid);
   // Some responses repeat the cursor record; `before` is excluded from the served window.
@@ -362,7 +365,7 @@ async function fetchAndStorePage(
       : rawMessages.filter((raw) => messageIdOf(raw) !== params.maxMid);
 
   const upserts = pageRecords.map(toUpsert);
-  const reachedStart = rawMessages.length < count;
+  const reachedStart = !params.probe && rawMessages.length < count;
 
   let pageMinOrd: bigint | null = null;
   let pageMaxOrd: bigint | null = null;
@@ -375,7 +378,7 @@ async function fetchAndStorePage(
   // mergeable with — the interval the cursor came from (ADR-0003 §range-merge). It is only sound
   // for a cursor the store can vouch for: an arbitrary caller id would fabricate an upper bound
   // and mark the gap below it as covered, which is exactly what D4 forbids.
-  const anchorIsKnown =
+  const anchorIsKnown = !params.probe &&
     anchorOrd !== null &&
     (findRangeContaining(session.accountId, params.conversationKey, anchorOrd) !== null ||
       hasMessage(session.accountId, params.conversationKey, params.maxMid));

@@ -163,6 +163,19 @@ export function upsertMessageSnapshot(accountId: string, key: string, record: Me
  * The `count` newest rows strictly below `beforeOrd` (or the newest rows overall), returned in
  * ADR-0001 read order: `(time, message_ord)` ascending.
  */
+/** A seek in either direction, bounded by a single proven interval. */
+export function selectNeighbors(accountId: string, key: string, anchor: bigint,
+  bound: bigint, direction: "older" | "newer", count: number): StoredMessageRow[] {
+  const older = direction === "older";
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_ord ${older ? "<" : ">"} ?
+      and message_ord ${older ? ">=" : "<="} ?
+    order by message_ord ${older ? "desc" : "asc"} limit ?`);
+  query.setReadBigInts(true);
+  const rows = query.all(accountId, key, anchor, bound, count) as unknown as RawMessageRecord[];
+  return (older ? rows.reverse() : rows).map(toStoredRow);
+}
+
 export function selectMessageWindow(
   accountId: string,
   conversationKey: string,

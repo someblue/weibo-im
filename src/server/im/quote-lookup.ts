@@ -1,6 +1,8 @@
 import { splitGroupReply } from "@/domain/im/message-quote";
 import { classifyMessage } from "@/domain/im/message-kind";
 import type { ConversationKey } from "@/types/api";
+import { findRangeContaining } from "@/server/store/ranges";
+import { messageOrdFromId } from "@/server/store/ord";
 import { getDatabase } from "@/server/store/db";
 import { quoteTextMatches, storedMessage, type StoredMessageRow } from "@/server/store/messages";
 import { rememberQuoteSource } from "@/server/store/migrations/quote-sources";
@@ -13,24 +15,21 @@ function body(raw: RawWeiboMsg) {
   return raw.content || raw.text || "";
 }
 
-const DAY = 24 * 60 * 60;
+const HISTORY_SECONDS = 90 * 24 * 60 * 60;
 
-// Measure the immediate parent's words, never the nested quote, punctuation or a link.
-function textEvidence(text: string) {
-  if (/(?:…|\.{3})\s*$/u.test(text)) return;
-  const letters = text.replace(/(?:https?:\/\/|@)\S+/gu, "").match(/\p{L}/gu) ?? [];
-  const distinct = new Set(letters).size;
-  if (letters.length >= 64 && distinct >= 12) return "long";
-  if (letters.length >= 12 && distinct >= 6) return "standard";
+// Exclude non-text placeholders and incomplete excerpts, regardless of length.
+function comparable(text: string) {
+  return text.trim() && !/^(?:\[(?:图片|视频|文件|语音|消息|表情|动画表情)\]|https?:\/\/\S+)$/iu.test(text.trim()) &&
+    !/(?:…|\.{3})\s*$/u.test(text);
 }
 
 type Author = { name: string } | { uid: string };
 
-function quoteAuthor(sender: string, detail: RawWeiboMsg, long: boolean): Author | undefined {
+function quoteAuthor(sender: string, detail: RawWeiboMsg): Author | undefined {
   if (sender.trim()) return { name: sender };
   // A bare excerpt doesn't identify its author. Only consider the same-UID case,
   // requiring uniqueness across ALL authors, including rows with missing profiles.
-  if (!long || sender) return;
+  if (sender) return;
   const uid = referenceId(detail.from_uid ?? detail.sender_id);
   if (uid && matchesQuoteSender(detail, uid)) return { uid };
 }
@@ -60,13 +59,15 @@ export async function lookupQuote(
   resolveReply: boolean, signal: AbortSignal,
 ) {
   const read = () => readQuoteRecord(session, key, id, false);
-  const messages = await readQuoteRecord(session, key, id, upstream);
+  const completeBeforeLookup = upstream && resolveReply &&
+    findRangeContaining(session.accountId, key, messageOrdFromId(id))?.reachedStart;
+  const messages = await readQuoteRecord(session, key, id, upstream, signal);
   const reply = messages.find(message => message.id === id);
   if (!resolveReply || !upstream || !key.startsWith("group:") || !reply || reply.quote?.id) return { messages };
 
   signal.throwIfAborted();
   const gid = key.slice(6);
-  const detail = await fetchGroupMessageDetail(session.cookie, gid, id);
+  const detail = await fetchGroupMessageDetail(session.cookie, gid, id, signal);
   if (!detail) return { messages };
   const exact = quoteSourceId(detail);
   if (exact) {
@@ -79,14 +80,13 @@ export async function lookupQuote(
     detail.source_msg || classifyMessage(detail) !== "chat" ||
     reply.quote?.sender !== parsed.quote.sender || reply.quote.text !== parsed.quote.text) return { messages };
 
-  const evidence = textEvidence(parsed.quote.text);
-  if (!evidence) return { messages };
-  const author = quoteAuthor(parsed.quote.sender, detail, evidence === "long");
+  if (!comparable(parsed.quote.text)) return { messages };
+  const author = quoteAuthor(parsed.quote.sender, detail);
   if (!author) return { messages };
 
   const replyTime = Number(detail.time);
   if (!Number.isSafeInteger(replyTime) || replyTime <= 0 || replyTime !== reply.time) return { messages };
-  const since = replyTime - DAY;
+  const since = replyTime - HISTORY_SECONDS;
   const range = await quoteHistoryRange(session, `group:${gid}`, id, since, signal);
   if (!range) return { messages };
   signal.throwIfAborted();
@@ -101,16 +101,9 @@ export async function lookupQuote(
   const match = uniqueParent(matches, author, parsed.quotedBody);
   if (!match || match.ord < range.minOrd || match.time <= 0 || match.time > replyTime) return { messages };
 
-  // A day is the minimum history checked, not an expiry date for an already loaded
-  // long message. Require continuous coverage back through the candidate and a day
-  // before it (or the start). Never fetch unbounded history or bridge a gap.
-  if (match.time < since) {
-    if (evidence !== "long") return { messages };
-    if (!range.reachedStart) {
-      const first = storedMessage(session.accountId, key, String(range.minOrd));
-      if (!first || first.summaryOnly || first.time <= 0 || first.time >= match.time - DAY) return { messages };
-    }
-  }
+  // WebIM pages can straddle the cutoff. An incidental older hit cannot
+  // extend a partial search. Fully covered local history has no expiry.
+  if (!completeBeforeLookup && match.time < since) return { messages };
   // A poll can refresh a candidate while the SQLite worker scans.
   if (storedMessage(session.accountId, key, match.messageId)?.rawJson !== match.rawJson) return { messages };
   const target = (await readQuoteRecord(session, key, match.messageId, false))

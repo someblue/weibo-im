@@ -56,7 +56,8 @@ export async function fetchUpstreamJson(
   cookie: string,
   timeoutMilliseconds: number,
   form?: URLSearchParams | FormData,
-  readJson: (response: Response) => Promise<unknown> = response => response.json()
+  readJson: (response: Response) => Promise<unknown> = response => response.json(),
+  signal?: AbortSignal
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -71,9 +72,10 @@ export async function fetchUpstreamJson(
         ...(form && { Origin: "https://api.weibo.com" }),
         "User-Agent": DEFAULT_USER_AGENT,
       },
-      signal: AbortSignal.timeout(timeoutMilliseconds),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMilliseconds)]) : AbortSignal.timeout(timeoutMilliseconds),
     });
   } catch (fetchError: unknown) {
+    signal?.throwIfAborted();
     if (fetchError instanceof DOMException && fetchError.name === "TimeoutError") {
       throw new UpstreamTimeoutError();
     }
@@ -242,6 +244,7 @@ export async function fetchRawMessages(
     isGroup: boolean;
     maxMid: string;
     count: number;
+    signal?: AbortSignal;
   },
   timeoutMilliseconds = 8000
 ): Promise<RawWeiboMsg[]> {
@@ -249,13 +252,13 @@ export async function fetchRawMessages(
     ? buildGroupMessagesUrl(params.id, params.count, params.maxMid)
     : buildDirectMessagesUrl(params.id, params.count, params.maxMid);
 
-  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined, readMessageJson);
+  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined, readMessageJson, params.signal);
   return extractMessages(payload, params.isGroup, params.id);
 }
 
 /** Detail may lack the history sender profile. Never overwrite a full history row with it. */
-export async function fetchGroupMessageDetail(cookie: string, gid: string, mid: string) {
-  const payload = await fetchUpstreamJson(buildGroupMessageUrl(gid, mid), cookie, 8000, undefined, readMessageJson);
+export async function fetchGroupMessageDetail(cookie: string, gid: string, mid: string, signal?: AbortSignal) {
+  const payload = await fetchUpstreamJson(buildGroupMessageUrl(gid, mid), cookie, 8000, undefined, readMessageJson, signal);
   checkBusinessError(payload);
   const message = (payload as { message?: RawWeiboMsg }).message;
   if (!message) return;

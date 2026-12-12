@@ -168,3 +168,74 @@ describe("group excerpt recovery", () => {
     expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBeNull();
   });
 });
+
+describe("long excerpts across days", () => {
+  const body = "By early spring the southern footpath will reopen and cyclists can cross the river at the wooden bridge.";
+  const uid = "9007199254740995";
+  const parent = { ...row(10, body), from_uid: uid, time: response.time - 15 * 86400 };
+  const earlier = { ...row(9, "First announcement"), time: parent.time - 2 * 86400 };
+  const reply = { ...row(90, quote(body, "Any news?").replace("「@Alex:", "「")), from_uid: uid };
+  const detail = { ...reply, from_user: undefined };
+
+  it("uses the same verified sender ID across history and detail without persisting the inference", async () => {
+    const another = { ...reply, id: row(44, "").id, from_uid: "99", time: reply.time - 40 };
+    upstream([earlier, parent, another, reply], detail);
+    const result = await lookup();
+    expect(result).toMatchObject({ inferredSourceId: parent.id });
+    expect(result.messages[0].quote).toEqual({ sender: "", text: body });
+    expect(storedMessage(session.accountId, key, reply.id)?.quoteSourceId).toBeNull();
+    upstream([earlier, parent, another], another);
+    const other = await lookupQuote(session, key, another.id, true, true, new AbortController().signal);
+    expect(other).not.toHaveProperty("inferredSourceId");
+  });
+
+  it.each([
+    { from_uid: "99" }, { from_uid: undefined }, { sender_id: "99" },
+    { from_user: { id: "99", screen_name: "Alex" } }, { media_type: 1 },
+  ])("rejects absent, conflicting or unusable source evidence %j", async change => {
+    upstream([earlier, { ...parent, ...change }, reply], detail);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("requires the reply history and detail to agree on the author", async () => {
+    upstream([earlier, parent, { ...reply, from_uid: "99" }], detail);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    upstream([earlier, parent, reply], { ...detail, sender_id: "99" });
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("rejects a duplicate from another author when the excerpt does not name anyone", async () => {
+    upstream([earlier, parent, { ...row(20, body, "Sky"), from_uid: "22" }, reply], detail);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("does not infer an unattributed short self-quote", async () => {
+    const short = { ...reply, content: reply.content.replace(body, text) };
+    upstream([{ ...parent, time: reply.time - 60, content: text }, short], short);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("respects a named author even when the sender's UID would match", async () => {
+    const named = { ...reply, content: quote(body, "Any news?", "Sky") };
+    upstream([earlier, parent, named], named);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it.each([true, false])("requires loaded history before a distant candidate: covered=%s", async covered => {
+    const context = Array.from({ length: 18 }, (_, i) =>
+      ({ ...row(11 + i, "filler"), time: parent.time + i + 1 }));
+    const first = { ...row(9, "before"), time: parent.time - (covered ? 90000 : 1) };
+    const calls = upstream([first, parent, ...context.slice(1), reply], detail);
+    const found = await lookup();
+    if (covered) expect(found).toMatchObject({ inferredSourceId: parent.id });
+    else expect(found).not.toHaveProperty("inferredSourceId");
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not bridge an unloaded interval to a disconnected older match", async () => {
+    upsertMessages(session.accountId, key, [{ messageId: parent.id, ord: BigInt(parent.id),
+      bodyText: body, rawJson: JSON.stringify(parent), time: parent.time, isRecalled: false, imageUrl: null }], 1);
+    upstream([reply], detail);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+});

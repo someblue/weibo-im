@@ -141,3 +141,29 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(lookups).toBe(2);
 });
+
+test("an unattributed quote jumps to a distant loaded parent while conversation search stays open", async ({ page }) => {
+  const text = "The wooden bridge reopened after the winter floods and the path now reaches the abandoned railway station.";
+  const parent = { ...msg(80, text), time: reply.time - 15 * 86400, from_uid: 45 };
+  const old = { ...reply, from_uid: 45, quote: { sender: "", text } };
+  const messages = Array.from({ length: 1020 }, (_, i) => msg(100 + i, "filler"));
+  const recent = { ...old, id: "1201", time: old.time + 1020 };
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [parent, ...messages, recent], hasMore: false, nextCursor: null,
+  } } });
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const remote = new URL(route.request().url()).searchParams.get("upstream") === "true";
+    return route.fulfill({ json: { ...envelope, ok: true, messages: [recent, parent],
+      ...(remote ? { inferredSourceId: parent.id } : {}) } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "搜索本会话消息", exact: true }).click();
+  const search = page.getByRole("textbox", { name: "搜索本会话消息", exact: true });
+  await search.fill("wooden bridge");
+  await expect(page.getByTestId("message-search-count")).toContainText("1 条匹配");
+  await page.getByTestId("message-1201").getByRole("button", { name: /wooden bridge/ }).click();
+  const target = page.getByTestId("message-80");
+  await expect(target).toBeInViewport();
+  await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await expect(search).toHaveValue("wooden bridge");
+});

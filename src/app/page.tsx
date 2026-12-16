@@ -74,9 +74,13 @@ export default function Home() {
     contactsErrorCode,
     selectedKey,
     selectedContact,
+    isCloneSelected,
     activeState,
     upstream,
+    clones,
     selectConversation,
+    enableClone,
+    disableClone,
     locateMessage,
     locateQuote,
     loadHistory,
@@ -195,8 +199,11 @@ export default function Home() {
         conversations={
           <ConversationList
             contacts={contacts}
+            clones={clones}
             selectedKey={selectedKey}
             onSelectKey={selectConversation}
+            onEnableClone={enableClone}
+            onDisableClone={disableClone}
             onGroupSettings={openRowSettings}
             filter={filter}
             onFilterChange={setFilter}
@@ -219,11 +226,13 @@ export default function Home() {
         <MessagePane
           key={paneKey}
           onReply={replyToMessage}
-          onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
+          onLike={selectedKey?.startsWith("group:") && !isCloneSelected ? setLike : undefined}
           locateQuote={locateQuote}
           accountId={accountId}
           contact={selectedContact}
           conversationKey={selectedKey}
+          isClone={isCloneSelected}
+          onLocateMessage={locateMessage}
           messages={activeState.messages}
           loading={activeState.loading}
           loadingHistory={activeState.loadingHistory}
@@ -250,7 +259,7 @@ export default function Home() {
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
-        {accountId && selectedKey && selectedContact && (
+        {accountId && selectedKey && selectedContact && !isCloneSelected && (
           <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
         )}
       </WorkspacePanels>

@@ -5,6 +5,9 @@ import {
   getContactConversationKey,
   parseConversationKey,
   reconcileContacts,
+  cloneConversationKey,
+  isCloneConversationKey,
+  sourceConversationKey,
 } from "@/domain/im/conversation";
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled } from "@/domain/im/message";
 import { parseMessageContent } from "@/domain/im/message-content";
@@ -14,6 +17,7 @@ import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/ba
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
+import { clearShadowPosition, readShadowGroups, writeShadowGroups } from "./group-shadow";
 
 export interface ConversationViewState {
   messages: WeiboMessage[];
@@ -48,6 +52,8 @@ export interface ImSnapshot {
    */
   contactsErrorCode: string | null;
   selectedKey: string | null;
+  /** Group ids (strings) that currently have a "影分身" card, in the order they were enabled. */
+  clones: string[];
   conversations: Record<string, ConversationViewState>;
   /**
    * Reachability of the two upstream channels, kept apart on purpose.
@@ -180,7 +186,7 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", toastSession: null, readVerification: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
-    selectedKey: null, conversations: {},
+    selectedKey: null, clones: [], conversations: {},
     contactsUpstream: null, messagesUpstream: null, upstream: EMPTY_UPSTREAM_SUMMARY,
   };
   private listeners = new Set<() => void>();
@@ -204,6 +210,8 @@ export class ImController {
   private lastRenewalAt = -Infinity;
   /** A contact refresh can discover an account change before the desktop signals it. */
   private sessionEpoch = 0;
+  /** Which account's shadow-group registry the snapshot's `clones` reflects. */
+  private clonesAccount: string | null = null;
 
   constructor(private options: ControllerOptions) {}
 
@@ -246,6 +254,10 @@ export class ImController {
   private resumeActiveConversation() {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
+    if (isCloneConversationKey(key ?? "")) {
+      if (view && view.error !== null) void this.loadConversation();
+      return;
+    }
     if (view && view.error !== null) {
       void this.loadConversation();
       return;
@@ -357,6 +369,23 @@ export class ImController {
     }
   };
 
+  /** The real contact behind a key, whether it is a normal or a clone conversation key. */
+  private contactForKey(key: string): WeiboContact | undefined {
+    const source = sourceConversationKey(key);
+    return this.snapshot.contacts.find(contact => getContactConversationKey(contact) === source);
+  }
+
+  /** Loads the shadow-group registry when the account identity first becomes known. */
+  private syncClones(accountId: string) {
+    if (!accountId || this.clonesAccount === accountId) return;
+    this.clonesAccount = accountId;
+    const clones = readShadowGroups(accountId);
+    if (clones.length !== this.snapshot.clones.length ||
+        clones.some((id, index) => id !== this.snapshot.clones[index])) {
+      this.publish({ clones });
+    }
+  }
+
   private resetAccount(message: string, code: string | null = null) {
     this.sessionEpoch += 1;
     this.renewal = null;
@@ -369,7 +398,9 @@ export class ImController {
     this.pendingGroupHistory.clear();
     this.conversationAccess.clear();
     this.accessSequence = 0;
+    this.clonesAccount = null;
     this.publish({ accountId: "", readVerification: null, contacts: [], selectedKey: null, conversations: {},
+      clones: [],
       contactsLoading: false, contactsError: message, contactsErrorCode: code,
       contactsUpstream: null, messagesUpstream: null });
   }
@@ -488,6 +519,7 @@ export class ImController {
         this.publish({ accountId: result.accountId, readVerification, contacts, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
+      this.syncClones(result.accountId);
       for (const contact of contacts) {
         const key = getContactConversationKey(contact);
         for (const [mid, groupNotice] of Object.entries(contact.groupNotices ?? {})) {
@@ -546,15 +578,39 @@ export class ImController {
   }
 
   selectConversation = (key: string) => {
-    if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
+    if (!this.contactForKey(key)) return;
     this.cancelSelection();
     this.conversationAccess.set(key, ++this.accessSequence);
     this.publish({ selectedKey: key });
     return this.loadConversation();
   };
 
+  enableClone = (groupId: string) => {
+    const { accountId } = this.snapshot;
+    if (!accountId || !this.contactForKey("group:" + groupId)) return;
+    this.syncClones(accountId);
+    if (this.snapshot.clones.includes(groupId)) return;
+    const clones = [...this.snapshot.clones, groupId];
+    writeShadowGroups(accountId, clones);
+    this.publish({ clones });
+  };
+
+  disableClone = (groupId: string) => {
+    const { accountId, selectedKey } = this.snapshot;
+    if (!accountId) return;
+    this.syncClones(accountId);
+    const clones = this.snapshot.clones.filter(id => id !== groupId);
+    writeShadowGroups(accountId, clones);
+    clearShadowPosition(accountId, groupId);
+    const cloneKey = cloneConversationKey(groupId);
+    const conversations = { ...this.snapshot.conversations };
+    delete conversations[cloneKey];
+    this.publish({ clones, conversations });
+    if (selectedKey === cloneKey) this.selectConversation(sourceConversationKey(cloneKey));
+  };
+
   locateMessage = async (key: string, messageId: string) => {
-    if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) {
+    if (!this.contactForKey(key)) {
       return "unavailable";
     }
     const initialLoad = this.snapshot.selectedKey === key ? undefined : this.selectConversation(key);
@@ -600,6 +656,7 @@ export class ImController {
   setLike = async (messageId: string, selected: boolean) => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!accountId || !key?.startsWith("group:")) return;
+    if (isCloneConversationKey(key)) return;
     const epoch = this.sessionEpoch;
     const reactions = await transport.postLike(accountId, key, messageId, selected);
     const view = this.snapshot.conversations[key];
@@ -629,8 +686,10 @@ export class ImController {
     if (!key || !this.snapshot.accountId) return;
     this.cancelSelection();
     const { request, current } = this.begin("load");
-    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
-    const openingUnread = contact.unread_count;
+    const contact = this.contactForKey(key);
+    if (!contact) return;
+    const clone = isCloneConversationKey(key);
+    const openingUnread = clone ? 0 : contact.unread_count;
     const cached = this.snapshot.conversations[key];
     this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
       hasMoreHistory: cached?.hasMoreHistory ?? false, loading: true, initialUnreadCount: openingUnread });
@@ -645,7 +704,7 @@ export class ImController {
       const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
         /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
       this.publish({ messagesUpstream: result.upstream });
-      const target = openingUnread || contact.hasMention ? getMessageId(contact.message) : null;
+      const target = !clone && (openingUnread || contact.hasMention) ? getMessageId(contact.message) : null;
       this.patchView(key, { messages, loading: false, awaitingBodyId: pendingBody(target, result.messages, result.upstream),
         hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
         nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
@@ -750,7 +809,7 @@ export class ImController {
 
   private schedulePoll() {
     if (this.pollTimer) clearTimeout(this.pollTimer);
-    if (this.running) {
+    if (this.running && !isCloneConversationKey(this.snapshot.selectedKey ?? "")) {
       this.pollTimer = setTimeout(
         () => { void this.poll(); },
         this.isDocumentHidden() ? HIDDEN_POLL_MS : FOREGROUND_POLL_MS
@@ -760,7 +819,8 @@ export class ImController {
 
   private async poll() {
     const key = this.snapshot.selectedKey;
-    if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
+    if (!key || isCloneConversationKey(key) || !this.snapshot.conversations[key] ||
+        this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
     const { toastSession } = this.snapshot;
     try {
@@ -824,7 +884,8 @@ export class ImController {
 
   acknowledge = async (manual = false) => {
     const { accountId, selectedKey: key } = this.snapshot;
-    if (!this.running || !accountId || this.snapshot.readVerification || this.snapshot.upstream.sessionExpired) return;
+    if (!this.running || !accountId || this.snapshot.readVerification || this.snapshot.upstream.sessionExpired ||
+        isCloneConversationKey(key ?? "")) return;
     const view = key ? this.snapshot.conversations[key] : null;
     const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
     if (!key || !view?.messages.length || waitingForReadBody(view) || !contact || view.loading || view.error || view.readState === "pending" ||

@@ -8,14 +8,34 @@ export function makeConversationKey(isGroup: boolean, id: string | number): Conv
   return isGroup ? `group:${id}` : `dm:${id}`;
 }
 
+/** Suffix marking a synthetic "影分身" card that reuses a group's history. */
+export const CLONE_SUFFIX = ":clone";
+
+export function isCloneConversationKey(conversationKey: string): boolean {
+  return conversationKey.startsWith("group:") && conversationKey.endsWith(CLONE_SUFFIX);
+}
+
+export function cloneConversationKey(groupId: string | number): ConversationKey {
+  return `group:${groupId}${CLONE_SUFFIX}`;
+}
+
+/** The real group conversation key a clone is a view of (idempotent for normal keys). */
+export function sourceConversationKey(conversationKey: string): ConversationKey {
+  return (isCloneConversationKey(conversationKey)
+    ? conversationKey.slice(0, -CLONE_SUFFIX.length)
+    : conversationKey) as ConversationKey;
+}
+
 export function parseConversationKey(conversationKey: string): { isGroup: boolean; id: string } {
   const parts = conversationKey.split(":");
   const isGroup = parts[0] === "group";
-  const id = parts.slice(1).join(":");
+  const clone = isGroup && parts[parts.length - 1] === "clone";
+  const id = clone ? parts.slice(1, -1).join(":") : parts.slice(1).join(":");
   return { isGroup, id };
 }
 
 export function getContactConversationKey(contact: WeiboContact): ConversationKey {
+  if (contact.isClone) return cloneConversationKey(contact.user.id);
   const isGroup = contact.user.type === 2;
   return makeConversationKey(isGroup, contact.user.id);
 }

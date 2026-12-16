@@ -63,6 +63,8 @@ import {
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
 import { useTimeline } from "@/client/im/useTimeline";
+import { parseConversationKey } from "@/domain/im/conversation";
+import { readShadowPosition, writeShadowPosition } from "@/client/im/group-shadow";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -183,6 +185,10 @@ interface MessagePaneProps {
   searchExtendError?: string | null;
   /** Widens the searched window by ~500 messages. Absent until the host wires the controller. */
   onExtendHistory?: () => void;
+  /** A "影分身" card: read-only history view that never follows live arrivals. */
+  isClone?: boolean;
+  /** Pages older history until `messageId` is loaded; used to restore a clone's saved position. */
+  onLocateMessage?: (key: string, messageId: string) => Promise<"found" | "unavailable" | "loading" | "superseded">;
 }
 
 export const MessagePane = React.memo(function MessagePane({
@@ -213,6 +219,8 @@ export const MessagePane = React.memo(function MessagePane({
   searchExtending = false,
   searchExtendError = null,
   onExtendHistory,
+  isClone = false,
+  onLocateMessage,
 }: MessagePaneProps) {
   const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder);
   const { page, extend, visit } = timeline;
@@ -251,6 +259,7 @@ export const MessagePane = React.memo(function MessagePane({
     conversationKey: string | null;
     endMessageId: string | null;
   }>({ conversationKey: null, endMessageId: null });
+  const [cloneRestore, setCloneRestore] = useState<{ topId: string; offset: number } | null>(null);
 
   const paneRef = useRef<HTMLElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -285,6 +294,9 @@ export const MessagePane = React.memo(function MessagePane({
   const historyWheelDirectionRef = useRef<"up" | "down" | null>(null);
   const scrollIntentGenerationRef = useRef(0);
   const scrollIntentConversationRef = useRef<string | null>(null);
+  const cloneRestoreRequestedRef = useRef(false);
+  const clonePersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captureClonePositionRef = useRef<() => void>(() => {});
   const [logLevel, setLogLevel] = useState<HistoryLogLevel>(HISTORY_LOG_LEVEL.info);
   const logLevelRef = useRef<HistoryLogLevel>(HISTORY_LOG_LEVEL.info);
   const historyDiagnosticEntriesRef = useRef<HistoryScrollDiagnosticEntry[]>([]);
@@ -357,6 +369,36 @@ export const MessagePane = React.memo(function MessagePane({
     () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
+  const captureClonePosition = useCallback(() => {
+    if (!isClone || !accountId || !conversationKey) return;
+    const container = streamContainerRef.current;
+    if (!container) return;
+    const bounds = container.getBoundingClientRect();
+    const anchor = Array.from(container.querySelectorAll<HTMLElement>("[data-message-kind]"))
+      .find(row => row.getBoundingClientRect().bottom > bounds.top);
+    if (!anchor) return;
+    const message = renderedWindow.messages.find(item => messageDomId(getMessageId(item)) === anchor.id);
+    if (!message) return;
+    writeShadowPosition(accountId, parseConversationKey(conversationKey).id, {
+      topId: getMessageId(message),
+      offset: anchor.getBoundingClientRect().top - bounds.top,
+    });
+  }, [isClone, accountId, conversationKey, renderedWindow.messages]);
+  captureClonePositionRef.current = captureClonePosition;
+
+  useLayoutEffect(() => {
+    cloneRestoreRequestedRef.current = false;
+    setCloneRestore(null);
+    if (isClone && accountId && conversationKey) {
+      setCloneRestore(readShadowPosition(accountId, parseConversationKey(conversationKey).id));
+    }
+  }, [isClone, accountId, conversationKey]);
+
+  useEffect(() => () => {
+    captureClonePositionRef.current();
+    if (clonePersistTimerRef.current) clearTimeout(clonePersistTimerRef.current);
+  }, []);
+
   const hasUnread = currentUnreadCount > 0 || !!contact?.hasMention;
   const readHintId = React.useId();
   const readHint = readBlockedReason || (loading ? "正在加载会话，暂时无法标为已读。" :
@@ -695,6 +737,35 @@ export const MessagePane = React.memo(function MessagePane({
     unreadBoundaryIndex,
   ]);
 
+  // A clone restores the reader's last parked message instead of snapping to the newest edge.
+  // When the saved message is not yet loaded, page older history until it appears, then position.
+  useLayoutEffect(() => {
+    if (!isClone || !cloneRestore || loading || messages.length === 0 || !conversationKey) return;
+    const target = cloneRestore;
+    const index = messages.findIndex(item => getMessageId(item) === target.topId);
+    if (index >= 0) {
+      focusMessageIndex(index, {
+        id: messageDomId(getMessageId(messages[index])),
+        offset: target.offset ?? 0,
+        block: "start",
+        reason: "clone-restore",
+      });
+      setCloneRestore(null);
+      cloneRestoreRequestedRef.current = false;
+      return;
+    }
+    if (hasMoreHistory && onLocateMessage && !cloneRestoreRequestedRef.current) {
+      cloneRestoreRequestedRef.current = true;
+      void onLocateMessage(conversationKey, target.topId).then(outcome => {
+        cloneRestoreRequestedRef.current = false;
+        if (outcome !== "found") setCloneRestore(null);
+      });
+    } else if (!hasMoreHistory) {
+      setCloneRestore(null);
+    }
+  }, [isClone, cloneRestore, loading, messages, hasMoreHistory, conversationKey, onLocateMessage,
+    focusMessageIndex]);
+
   // A poll append follows the reader only while the reader is already at the newest edge. Search
   // jumps and chunk navigation deliberately clear this flag once the corpus needs windowing, so a
   // new arrival cannot yank the pane. Below the cap there is no off-screen chunk to preserve: keep
@@ -984,6 +1055,10 @@ export const MessagePane = React.memo(function MessagePane({
     }
     if (scrollingUp) tryLoadHistory("scroll-up");
     else if (scrollTop > (previousScrollTop ?? scrollTop)) olderDemand.current.active = false;
+    if (isClone) {
+      if (clonePersistTimerRef.current) clearTimeout(clonePersistTimerRef.current);
+      clonePersistTimerRef.current = setTimeout(() => captureClonePositionRef.current(), 250);
+    }
   };
 
   const handleJumpToUnread = () => {

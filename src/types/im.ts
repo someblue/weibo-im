@@ -155,6 +155,8 @@ export interface WeiboContact {
   is_top?: boolean;
   isMuted?: boolean;
   hasMention?: boolean;
+  /** A synthetic "影分身" card for a group; shares the group's history but is read-only. */
+  isClone?: boolean;
 }
 
 export type IMFilterType = "all" | "unread" | "group" | "dm";

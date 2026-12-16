@@ -1,5 +1,5 @@
 import { useCallback, useState, useEffect, useSyncExternalStore } from "react";
-import { getContactConversationKey } from "@/domain/im/conversation";
+import { getContactConversationKey, isCloneConversationKey, sourceConversationKey } from "@/domain/im/conversation";
 import { ImController, EMPTY_VIEW, ControllerOptions, type ImSnapshot, waitingForReadBody } from "@/client/im/controller";
 
 export type { ConversationViewState } from "@/client/im/controller";
@@ -32,11 +32,21 @@ export function useImController(options: ControllerOptions) {
   }, [controller, snapshot]);
 
   const activeState = (snapshot.selectedKey && snapshot.conversations[snapshot.selectedKey]) || EMPTY_VIEW;
+  const isCloneSelected = Boolean(snapshot.selectedKey && isCloneConversationKey(snapshot.selectedKey));
+  const selectedContact = (() => {
+    if (!snapshot.selectedKey) return null;
+    const source = sourceConversationKey(snapshot.selectedKey);
+    const contact = snapshot.contacts.find(candidate => getContactConversationKey(candidate) === source) || null;
+    return contact ? (isCloneSelected ? { ...contact, unread_count: 0, hasMention: false } : contact) : null;
+  })();
   return {
     ...snapshot,
-    selectedContact: snapshot.contacts.find(contact => getContactConversationKey(contact) === snapshot.selectedKey) || null,
+    selectedContact,
+    isCloneSelected,
     activeState,
     selectConversation: controller.selectConversation,
+    enableClone: controller.enableClone,
+    disableClone: controller.disableClone,
     locateMessage: controller.locateMessage,
     locateQuote: controller.locateQuote,
     sendMessage: controller.sendMessage,

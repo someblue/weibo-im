@@ -2,7 +2,7 @@
 
 import { hidesBanner } from "@/domain/im/banner-filter";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { MessageActionMenu, menuItemStyle } from "./MessageActionMenu";
 import { MessagePreviewText } from "./MessageInlineText";
@@ -52,6 +52,10 @@ interface ConversationListProps {
   contacts: WeiboContact[];
   selectedKey: string | null;
   onSelectKey: (conversationKey: string) => void;
+  /** Group ids that currently have a "影分身" card. */
+  clones: string[];
+  onEnableClone: (groupId: string) => void;
+  onDisableClone: (groupId: string) => void;
   onGroupSettings: (id: string, button: HTMLButtonElement) => void;
   filter: IMFilterType;
   onFilterChange: (nextFilter: IMFilterType) => void;
@@ -167,16 +171,23 @@ const ConversationRow = React.memo(function ConversationRow({
   contact,
   selected,
   onSelect,
+  onEnableClone,
+  onDisableClone,
+  hasClone,
   onGroupSettings,
 }: {
   contact: WeiboContact;
   selected: boolean;
   onSelect: (conversationKey: string) => void;
+  onEnableClone: ConversationListProps["onEnableClone"];
+  onDisableClone: ConversationListProps["onDisableClone"];
+  hasClone: boolean;
   onGroupSettings: ConversationListProps["onGroupSettings"];
 }) {
   const button = React.useRef<HTMLButtonElement>(null);
   const conversationKey = getContactConversationKey(contact);
   const isGroup = contact.user.type === 2;
+  const isClone = contact.isClone === true;
   const hasUnread = contact.unread_count > 0;
   const rules = contactGroupRules(contact);
   const hidden = hidesBanner(contact.bannerFilter, contact.message);
@@ -191,7 +202,9 @@ const ConversationRow = React.memo(function ConversationRow({
     <Button ref={button}
       type="button"
       variant="ghost"
-      data-testid={getConversationTestId(isGroup, contact.user.id)}
+      data-testid={isClone
+        ? getConversationTestId(true, contact.user.id) + "-clone"
+        : getConversationTestId(isGroup, contact.user.id)}
       onClick={() => {
         onSelect(conversationKey);
       }}
@@ -200,7 +213,9 @@ const ConversationRow = React.memo(function ConversationRow({
         // all have to give way, but its focus ring and hover states are worth keeping.
         "h-auto w-full items-start justify-start gap-3 rounded-none border-l-3 p-3 text-left font-normal whitespace-normal",
         selected
-          ? "border-l-primary bg-card shadow-2xs hover:bg-card"
+          ? (isClone
+            ? "border-l-clone bg-card shadow-2xs hover:bg-card"
+            : "border-l-primary bg-card shadow-2xs hover:bg-card")
           : "border-l-transparent hover:bg-surface-hover"
       )}
     >
@@ -236,6 +251,14 @@ const ConversationRow = React.memo(function ConversationRow({
                 有人@我
               </Badge>
             )}
+            {isClone && (
+              <Badge
+                variant="outline"
+                className="h-4 shrink-0 rounded-sm border-clone/40 bg-clone/10 px-1.5 text-3xs font-bold text-clone"
+              >
+                分身
+              </Badge>
+            )}
             <span className="truncate">
               {reason && `[${reason}] `}
               {previewSender && `${previewSender}：`}
@@ -264,11 +287,18 @@ const ConversationRow = React.memo(function ConversationRow({
       </span>
     </Button>
   );
-  return <MessageActionMenu label="会话操作" trigger={row}>
+  return <MessageActionMenu label={isClone ? "分身操作" : "会话操作"} trigger={row}>
     <ContextMenu.Item className={menuItemStyle} onClick={() => onSelect(conversationKey)}>打开会话</ContextMenu.Item>
-    {isGroup && <ContextMenu.Item className={menuItemStyle} onClick={() => {
-      if (button.current) onGroupSettings(String(contact.user.id), button.current);
-    }}>群设置</ContextMenu.Item>}
+    {isClone ? (
+      <ContextMenu.Item className={menuItemStyle} onClick={() => onDisableClone(String(contact.user.id))}>删除分身</ContextMenu.Item>
+    ) : isGroup ? (
+      <>
+        {!hasClone && <ContextMenu.Item className={menuItemStyle} onClick={() => onEnableClone(String(contact.user.id))}>影分身</ContextMenu.Item>}
+        <ContextMenu.Item className={menuItemStyle} onClick={() => {
+          if (button.current) onGroupSettings(String(contact.user.id), button.current);
+        }}>群设置</ContextMenu.Item>
+      </>
+    ) : null}
   </MessageActionMenu>;
 });
 
@@ -276,6 +306,9 @@ export const ConversationList = React.memo(function ConversationList({
   contacts,
   selectedKey,
   onSelectKey,
+  clones,
+  onEnableClone,
+  onDisableClone,
   onGroupSettings,
   filter,
   onFilterChange,
@@ -310,7 +343,17 @@ export const ConversationList = React.memo(function ConversationList({
     0
   );
 
-  const displayedContacts = filterContacts(contacts, filter, searchQuery);
+  const mergedContacts = useMemo(() => {
+    const merged: WeiboContact[] = [];
+    for (const contact of contacts) {
+      merged.push(contact);
+      if (contact.user.type === 2 && clones.includes(String(contact.user.id))) {
+        merged.push({ ...contact, isClone: true, unread_count: 0, hasMention: false });
+      }
+    }
+    return merged;
+  }, [contacts, clones]);
+  const displayedContacts = filterContacts(mergedContacts, filter, searchQuery);
   const displayName = currentUser?.screen_name || currentUser?.name || "我的微博";
 
   return (
@@ -478,6 +521,9 @@ export const ConversationList = React.memo(function ConversationList({
                 contact={contact}
                 selected={conversationKey === selectedKey}
                 onSelect={onSelectKey}
+                onEnableClone={onEnableClone}
+                onDisableClone={onDisableClone}
+                hasClone={clones.includes(String(contact.user.id))}
                 onGroupSettings={onGroupSettings}
               />
             );

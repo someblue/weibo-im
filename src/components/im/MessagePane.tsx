@@ -1764,20 +1764,22 @@ export const MessagePane = React.memo(function MessagePane({
           className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.returnLabel}</Button>
       )}
       {(showScrollBottom || page || timeline.returnLabel) && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={handleScrollToBottom}
-          title="回到最新消息"
-          className={cn(
-            "absolute right-6 bottom-4 z-20 rounded-full text-sm font-medium shadow-md select-none",
-            "hover:scale-105 active:scale-95"
-          )}
-        >
-          <ChevronDown className="h-3.5 w-3.5 text-primary" />
-          <span>{timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}</span>
-        </Button>
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleScrollToBottom}
+            title="回到最新消息"
+            className={cn(
+              "pointer-events-auto rounded-full text-sm font-medium shadow-md select-none",
+              "hover:scale-105 active:scale-95"
+            )}
+          >
+            <ChevronDown className="h-3.5 w-3.5 text-primary" />
+            <span>{timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}</span>
+          </Button>
+        </div>
       )}
 
       <ImageViewerModal

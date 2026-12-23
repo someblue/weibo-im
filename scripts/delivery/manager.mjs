@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { digest, project, sha } from "./github.mjs";
 import { triage } from "./triage.mjs";
 
-import { decide, confirm, freezeSheet, hash } from "./decisions.mjs";
+import { decide, confirm, freezeSheet, hash, reconcileReplies, replyText } from "./decisions.mjs";
 import { handoff, receipt, overlay, reconcileWork } from "./handoff.mjs";
 import { assess, acceptance, usedProof } from "./review.mjs";
 
@@ -68,7 +68,19 @@ export function refresh(source, history, state, command = "once", input = null) 
   const open = issues.filter(i => i.open);
   const changed = previous ? issues.filter(i =>
     previous.issues.find(p => p.number === i.number)?.revision !== i.revision).map(i => i.number) : [];
-  const tasks = open.filter(i => i.type !== "Reference").map(i => {
+  const report = {
+    schema, project, repository: source.repository ?? null, at: new Date().toISOString(), main, initial: !previous, changed, missing,
+    counts: { issues: issues.length, open: open.length, prs: prs.length, comments: commentCount },
+    issues, ci, releases, commits, result, prChecks,
+    followup: prs.filter(p => p.state === "open").map(p => p.followup),
+    unlinked: prs.filter(p => p.state === "open" && !p.docsOnly &&
+      !prChecks.some(c => c.pr === p.number && c.kind === "infrastructure") && !open.some(i => i.links.some(l =>
+      l.number === p.number && l.direct)))
+      .map(p => p.number),
+    dispatchEnabled: false, publishingEnabled: false,
+  };
+  reconcileReplies(state, report);
+  report.tasks = open.filter(i => i.type !== "Reference").map(i => {
     const role = i.state === "已批准" ? "临时实施" : i.state === "已合入待验" ? "独立验收" : "Manager";
     const id = digest([project, i.number, i.scope, role, i.receipt]);
     return {
@@ -78,27 +90,15 @@ export function refresh(source, history, state, command = "once", input = null) 
         ["核对范围与依赖", "独立审计", "真实场景回归", "列明缺口", "核实 Issue 回写"],
     };
   });
-  const report = {
-    schema, project, repository: source.repository ?? null, at: new Date().toISOString(), main, initial: !previous, changed, missing,
-    counts: { issues: issues.length, open: open.length, prs: prs.length, comments: commentCount },
-    issues, tasks, ci, releases, commits, result, prChecks,
-    followup: prs.filter(p => p.state === "open").map(p => p.followup),
-    unlinked: prs.filter(p => p.state === "open" && !p.docsOnly &&
-      !prChecks.some(c => c.pr === p.number && c.kind === "infrastructure") && !open.some(i => i.links.some(l =>
-      l.number === p.number && l.direct)))
-      .map(p => p.number),
-    dispatchEnabled: false, publishingEnabled: false,
-  };
   reconcileWork(state, report);
   if (command === "handoff") handoff(state, report, input);
   if (command === "receipt") receipt(state, input);
   overlay(state, report);
   acceptance(state, report, command === "accept" ? input : null);
   assess(state, report, command === "review" ? input : null);
-  report.newDrafts = tasks.filter(t => !t.work && t.role === "临时实施" && !state.seen[t.id]).map(t => t.id);
+  report.newDrafts = report.tasks.filter(t => !t.work && t.role === "临时实施" && !state.seen[t.id]).map(t => t.id);
   for (const id of report.newDrafts) state.seen[id] = true;
   report.sheet = freezeSheet(state, report);
-  report.directions = state.directions ?? {};
   return state.report = report;
 }
 
@@ -108,10 +108,10 @@ export function brief(report) {
   return [
     "研发简报 " + report.at + " · main " + report.main.slice(0, 12),
     counts.open + "/" + counts.issues + " 开放 · " + counts.prs + " PR · " + counts.comments + " 评论 · " +
-      (initial ? "首次全量" : "变化 " + refs(changed)) + (missing.length ? " · 消失待查 " + refs(missing) : ""),
+      (initial ? "首次全量" : "事项变化 " + refs(changed)) + (missing.length ? " · 消失待查 " + refs(missing) : ""),
     "清单 " + report.sheet.id + " · 合入范围待核对 " + report.acceptance.filter(a => a.state !== "该范围已验").length,
-    ...report.sheet.rows.map(row => row.position + " · #" + row.number + " " +
-      (row.name ? [row.name, row.scope, row.tradeoff, row.checks].join(" · ") : row.plan.route + " 方案 " + row.plan.id)),
+    ...report.sheet.rows.filter(row => !issues.find(i => i.number === row.number)?.reply)
+      .map(row => row.position + " · #" + row.number + " " + row.plan.route + " 方案 " + row.plan.id),
     ...issues.filter(i => i.open).map(i => {
       const task = report.tasks.find(t => t.issue === i.number);
       const links = i.links.map(p => (p.direct ? " PR" : " 关联") + "#" + p.number + (p.merge ? "已合" : ""));
@@ -120,9 +120,12 @@ export function brief(report) {
       const warnings = report.followup.filter(p => i.links.some(l => l.direct && l.number === p.number)).flatMap(p =>
         [p.checks.some(c => !c.ok && !c.pending) ? "检查未过" : "", p.checks.some(c => c.pending) ? "检查等待中" : "",
           p.reviews.some(r => r.current && r.changesRequested) ? "要求修改" : ""]).filter(Boolean);
-      const key = i.state === "待本人批复" && !i.offlineOnly ? " · 方案 " + i.plan.route + " · 可回复 批准 #" + i.number : "";
-      return "#" + i.number + " " + i.type + " " + (task?.state ?? i.state) + links.join("") +
-        warnings.join("、") + " · " + (task?.next ?? i.next) + note + key;
+      const key = i.state === "待本人批复" && !i.offlineOnly && !i.reply ? " · 方案 " + i.plan.route + " · 可回复 批准 #" + i.number : "";
+      const direction = report.directions[i.number];
+      const status = direction && task?.state === "待预研" ? "方向" + replyText(direction) :
+        (task?.state ?? i.state) + " · " + (task?.next ?? i.next) + (direction ? " · 方向" + replyText(direction) : "");
+      return "#" + i.number + " " + i.type + " " + status + links.join("") +
+        warnings.join("、") + note + key + (i.reply ? " · " + replyText(i.reply) : "");
     }),
     ...report.followup.map(p => "PR #" + p.number + " · " +
       (report.prChecks?.find(c => c.pr === p.number)?.kind === "infrastructure" ? "基建引用 · " : "") +

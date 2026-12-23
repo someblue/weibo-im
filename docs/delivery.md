@@ -21,7 +21,7 @@ node scripts/delivery.mjs show --json
 
 ### 换机接管
 
-1. 从 [AGENTS.md](../AGENTS.md) 进入本手册。用 `git rev-parse HEAD` 核对受信版本，确认有 [管理入口](../scripts/delivery.mjs)。在新 HOME 按上文运行 `init`、`doctor` 和 `once --json`，先只读盘点。缺 Git 对象时补齐对应提交再重读，关联变化可能只因本地证据补齐。对 `unlinked` 逐项[核实归属](#核实开放-pr-归属)，部分交付未覆盖的范围留在原单待查。
+1. 从 [AGENTS.md](../AGENTS.md) 进入本手册。用 `git rev-parse HEAD` 核对受信版本，确认有 [管理入口](../scripts/delivery.mjs)。在新 HOME 按上文运行 `init`、`doctor` 和 `once --json`，先只读盘点。缺 Git 对象时补齐对应提交再重读，关联变化可能只因本地证据补齐。对 `unlinked` 逐项[核实归属](#核实开放-pr-归属)，部分交付未覆盖的范围留在原单待查。按[原清单 ID 核对回复](#产品和技术合看一次)。同一 ID 也只能复建表格，本机无记录时送达和回复均未知，不重发、不索批。
 2. 跨机不共享锁。在原可信交接服务核对唯一值守 Manager、最后确认的对账点、待处理的本人回复和出站回执。按 Issue、PR 头和交接号逐项查原执行器，核对负责人、在途任务、派发与停工回执、资源占用。保留原机草案和未推送改动。已有负责人沿原单接续，查不到就冻结该项。
 3. 按候选 SHA 和范围向原审计、验收方核对构建、原报告、轮次和撤回记录。跨机同一范围的 `round` 也可能不同，不沿用旧通过，缺证据重新取证。空账本不能证明无人执行，也不能放行。无法从原服务或受保护的交接记录核实时保持只读。确认原 Manager 已交接、无人占用且授权仍覆盖原范围，才按[工作区隔离与交接](development-workflow.md#工作区隔离与交接)接手。
 
@@ -121,7 +121,11 @@ node scripts/delivery.mjs prepare --json < "$PRIVATE/prepare.json" > "$PRIVATE/r
 printf '{"id":"%s"}' "$SHEET" | node scripts/delivery.mjs sheet
 ```
 
-私存 `review.json`，将其中 `sheet.id` 设为 `SHEET`。只展示一份 `brief`。人工按 `sheet.rows[].label` 核对 `parent`、原序号 `position`、范围 `scopeHash` 与提案 `proposal`，原表及 SHA 见 `originals.P/T`。第二条命令恢复原简报，加 `--json` 查回执。更换 HOME 后先重新采集、用相同输入重建并比对 ID。私有回执另行安全迁移，公开内容不能恢复授权。
+私存 `review.json` 和实际展示内容。日常看 `brief`，只向本人列出已核实尚待决定的原编号，保留顺序与权限边界。查旧回复时将 `SHEET` 设为**当时展示的完整 ID**，第二条命令加 `--json` 一次核对以下信息。
+
+- `originalBrief` 保留固定原文，`sheet.at` 是首次制表所用快照时间。按 `sheet.rows[].label` 核对 `parent`、原序号 `position`、范围 `scopeHash` 与提案 `proposal`，两张原表见 `originals.P/T`。
+- `responses` 按行显示最新表态或历史待核，含原表 `sheet`、原编号 `originalLabel`、原基线 `main` 和研究提交 `revision`。`registeredAt` 与 `decisions[].date` 均为本机登记时间，本人原话与发生时间查可信会话。`decisions` 只列关联该表的历史事件，重放返回旧回执不会覆盖后续拒绝或暂缓。已表态的项不再询问，撤案、范围变化或缺原件先冻结。
+- 主干前进会改变新表 ID。用 `git diff --stat "$ORIGINAL_MAIN" "$CURRENT_MAIN"` 比较原基线和 `currentMain`，再核对相关文件。无关变化保留原方向决定。技术许可仅适用于原提交，换提交须另核范围与授权，不能用 `tasks[].base` 代替获批版本。技术单号的 `key` 也绑定基线，旧单号回执无基线时只作历史。换机另行安全迁移私有回执。
 
 本人可一次回复 `同意 P1-P2、T1-T2，保留 P3-P5`。保留即暂缓，也可拒绝，未列项不变。区间两端须同栏并完整编号。P 仅记方向，T 仅准隔离离线验证，由 Manager 核实边界。两者均不生成实施草案，不授权联网、真实账号、派工、合并或发布。技术项不得改套单表扩大权限。
 
@@ -136,7 +140,7 @@ node scripts/delivery.mjs once --json > /dev/null &&
   npm run --silent delivery:brief
 ```
 
-第二条命令只读本机快照并缓存展示表。要核对两张原表，运行 `node scripts/delivery.mjs prepare --json < docs/delivery-2026-12-23.json`。本轮 main 为 `d378eebaec0e0a524afdbb6d7f0276570d064bb5`，合并表为 `2e54dfd965d03ec44e9cc7f39fd8689a529be7e8c6c5844e038b0376393d51cc`。若研究 PR 已关闭、来源变化或 ID 不同，复核后重新展示。后续轮次另存输入，无需修改分流逻辑。
+第二条命令只读本机快照并缓存展示表。要核对两张原表，运行 `node scripts/delivery.mjs prepare --json < docs/delivery-2026-12-23.json`。本轮 main 为 `d378eebaec0e0a524afdbb6d7f0276570d064bb5`，合并表为 `2e54dfd965d03ec44e9cc7f39fd8689a529be7e8c6c5844e038b0376393d51cc`。若研究 PR 已关闭、提案撤回或制表失败，查原表与最新 `once --json`，不补送旧表。后续轮次另存输入，无需修改分流逻辑。
 
 ### 核实开放 PR 归属
 
@@ -191,7 +195,8 @@ node scripts/delivery.mjs once --json > /dev/null &&
 | `issues[]` | `number, open, type, state, next, bugStage` 为建议分流。按更新时间和 ID 排序的非空评论见 `latest`，维护者线索见 `ownerNote`。证据提示见 `evidence`，相关及相似标题见 `related, duplicate`。人工核对否定、引用、冲突、重复和未测项 |
 | `issues[].links[]` | PR 编号、head、合并 SHA、目标是否 main、直接关联、部分范围、讨论号和是否在最新稳定标签历史内。`reference` 标出 Refs，`direct` 表示需要核验的交付归属。普通提及与单独的 Refs 只作线索。关闭指令、本机实际交付匹配，或 Refs 加维护者在原单写明 PR 与完整合并 SHA 时才建立归属。可从本地差异确认的纯文档 PR 标记 `docsOnly`，不占用实施或产品验收。缺本地历史时 included 为 false，不能断言未发布。未关联开放单的活跃 PR 见 `unlinked` |
 | `followup[]` | 开放 PR 的 head、草稿状态、检查 ID、成功 `ok` 与等待 `pending`、审查 ID 与是否针对当前 head 提出修改。空数组不代表通过。实施者须逐项处理反馈、行内讨论和必需检查，Manager 另核合并授权 |
-| `issues[].plan, scope, fingerprint, key, ownerDecision, receipt` | 方案路线和评论 ID、范围摘要、变化摘要、回复键、本机决定与回执 ID。历史文字仅作提示 |
+| `issues[].plan, scope, fingerprint, key, ownerDecision, receipt` | 方案路线和评论 ID、范围摘要、变化摘要、单号回复键、本机决定与回执 ID。表内键只用于原表 |
+| `directions[单号]`、`issues[].reply` | 方向与方案分别查 `status`、`reason` 及登记来源。`action` 保留原动作，历史待核时不能沿用 |
 | `tasks[], newDrafts` | 角色、稳定 id、issue、base、plan、receipt、prs、next、checks 和 dispatched。新增实施草案只列一次，重启查完整清单。已核实执行回执见 `work`，合入范围单列 `acceptance`，变更和复核历史见 `changes, round, reviewHistory`。`show` 标记 cached，不重发新增项 |
 | `acceptance[], previousScopes[]` | 当前范围按单号、PR、合并提交和 head 定位。讨论更新不重复建项。部分范围、类型或执行证据变化后重新核验。旧范围有回执时单列历史，不能替代当前轮次 |
 | `ci, commits, review, release, releases` | 主干两项 push 工作流、最新稳定标签至主干的提交集合、候选审计、版本建议和正式发布记录。标签与资产存在不证明安装或验签成功 |

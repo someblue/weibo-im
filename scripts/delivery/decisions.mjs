@@ -25,7 +25,7 @@ export function freezeSheet(state, report, revision = null, cards = null) {
   const rows = items.map((item, index) => {
     const i = report.issues.find(issue => issue.number === item.number);
     assert(i?.open && (!revision || i.type === "Feature"));
-    return { ...item, position: index + 1, key: i.key, scopeHash: i.scope, plan: i.plan,
+    return { ...item, position: index + 1, key: i.sheetKey ?? i.key, scopeHash: i.scope, plan: i.plan,
       proposal: digest([revision, item, i.plan]), previous: state.directions?.[i.number]?.id ?? null };
   });
   return save(state, { kind, revision, at: report.at, main: report.main, rows,
@@ -101,6 +101,114 @@ export function sheetText(sheet) {
   ].join("\n");
 }
 
+// A receipt records the original answer. Recompute its applicability without
+// changing the frozen rows, event or keys used to validate late replies.
+function currentCard(sheet, report) {
+  return sheet?.revision && ((!sheet.pr && report.main === sheet.revision) ||
+    report.followup?.some(p => (!sheet.pr || p.number === sheet.pr) && p.head === sheet.revision));
+}
+
+export function reconcileReplies(state, report) {
+  const origins = new Map();
+  for (const event of Object.values(state.events)) {
+    for (const r of event.receipts ?? []) origins.set(r.id, event.sheet);
+  }
+  function describe(r, i) {
+    const sheet = origins.get(r.id) ?? null;
+    const original = state.sheets?.[sheet];
+    const main = original?.main ?? r.main ?? null;
+    const revision = original?.revision ?? null;
+    const product = r.kind === "direction";
+    let reason = null;
+    if (!origins.has(r.id) || (sheet && !original)) reason = "缺少原记录";
+    else if (!i?.open || i.hold || report.upgradeRequired) reason = "原单或快照待核";
+    else if (r.scope !== i.scope) reason = !i.plan && r.kind === "offline" ? "提案撤回或缺失" : "范围或方案变化";
+    else if (i.fingerprint !== r.fingerprint || r.frozen) reason = "讨论或关联变化";
+    else if (product && !currentCard(original, report)) reason = "研究版本变化或关闭";
+    else if (!product && r.action === "批准" && (r.kind === "offline" || i.type === "Refactor")) {
+      if (!main) reason = "缺少原基线";
+      else if (main !== report.main) reason = "仅限原基线，核对差异";
+    }
+    return { status: reason ? "历史待核" : "已表态", reason, kind: r.kind, action: r.action, receipt: r.id,
+      registeredAt: r.date, sheet, main, revision, originalLabel: r.label ?? null };
+  }
+  report.directions = {};
+  for (const r of Object.values(state.directions ?? {})) {
+    const i = report.issues.find(i => i.number === r.number);
+    report.directions[r.number] = { ...r, ...describe(r, i) };
+  }
+  for (const i of report.issues) {
+    const r = state.decisions[i.number];
+    if (!r) continue;
+    i.reply = describe(r, i);
+    if (i.reply.reason && i.ownerDecision === "批准" && (r.kind === "offline" || i.type === "Refactor")) {
+      i.frozen = true;
+      i.confirmed = false;
+      i.ownerDecision = null;
+      if (["已批离线验证", "已批准", "已批准待核实"].includes(i.state)) {
+        i.state = "历史待核";
+        i.next = i.reply.reason;
+        // A pre-upgrade cached task can still carry the old approval text.
+        const task = report.tasks?.find(t => t.issue === i.number && !t.work);
+        if (task) Object.assign(task, { role: "Manager", state: i.state, next: i.next });
+      }
+    }
+  }
+}
+
+function originText(reply, length) {
+  return (reply.sheet ? "原表 " + reply.sheet.slice(0, length) : "单号") +
+    " · 登记 " + reply.registeredAt + " · 原基线 " + (reply.main ?? "未知").slice(0, 12) +
+    (reply.revision ? " · 研究 " + reply.revision.slice(0, 12) : "");
+}
+
+export function replyText(reply) {
+  return reply.status + " · " + (reply.reason ?? reply.action) + " · " + originText(reply, 12);
+}
+
+// Preserve the exact presentation separately from the current checklist.
+export function checklist(sheet, report) {
+  const rows = sheet.rows.map(row => {
+    const { number, label = String(row.position) } = row;
+    const i = report.issues.find(issue => issue.number === number);
+    const product = (row.kind ?? sheet.kind) === "direction";
+    const reply = product ? report.directions[number] : i?.reply;
+    let reason = reply?.reason;
+    if (report.upgradeRequired || !i?.open || i.hold || i.scope !== row.scopeHash) reason ??= "原单或范围变化";
+    else if (product && (!currentCard(sheet, report) || (reply && reply.revision !== sheet.revision))) reason = "研究版本变化或关闭";
+    else if (!product && (i.offlineOnly || i.type === "Refactor") && sheet.main !== report.main &&
+      (!reply || reply.action === "批准")) reason ??= "本表基线已变化";
+    else if (!product && i.planStage === "unknown") reason = "技术阶段待核";
+    else if (!reply && (i.sheetKey ?? i.key) !== row.key) reason = "原表上下文变化";
+    const status = reason ? "历史待核" : reply?.status ?? "本机无记录";
+    return { ...reply, label, number, status, reason: reason ?? null,
+      kind: reply?.kind ?? (product ? "direction" : i?.planStage ?? null) };
+  });
+  const pending = rows.filter(r => r.status === "本机无记录");
+  const sources = [...new Set(rows.filter(r => r.receipt).map(r => originText(r)))];
+  const lines = [
+    "回复核对 · 快照 " + report.at + " · 清单 " + sheet.id,
+    "当前主干 " + report.main,
+    ...(pending.length ? [(sources.length ? "待决定候选 " : "待核对 ") + pending.map(r => r.label).join("、") +
+      " · 本机无记录，先核对原会话与送达状态"] : []),
+    ...(sheet.revision ? ["产品仅选方向 · " + sheet.revision] : []),
+    ...rows.map((r, index) => {
+      const row = sheet.rows[index];
+      const title = r.label + " #" + r.number + (sheet.kind === "implementation" && r.kind === "offline" ? " 仅离线验证" : "");
+      if (r.receipt) return title + " · " + r.status + " · " + (r.reason ?? r.action) +
+        " [" + (sources.indexOf(originText(r)) + 1) + "]";
+      if (r.reason) return title + " · 历史待核 · " + r.reason;
+      const details = sheet.kind === "direction" ? [row.name, row.scope, row.tradeoff, row.checks].join(" · ") :
+        row.name ? row.name + (row.scope ? " · " + row.scope : "") : row.plan.route + " 方案 " + row.plan.id;
+      return title + " " + details;
+    }),
+    ...sources.map((text, n) => "[" + (n + 1) + "] " + text),
+    ...(sheet.kind === "combined" ? ["技术仅限隔离离线验证 · 本表基线 " + sheet.main] : []),
+    "仅供核对，不授权实施、真实账号操作、派工或发布。迟到回复只查原表。",
+  ];
+  return { responses: rows, currentMain: report.main, brief: lines.join("\n"), originalBrief: sheetText(sheet) };
+}
+
 export function parseReply(text, rows) {
   assert(typeof text === "string" && text.length <= 512);
   const labels = rows.map(row => row.label ?? String(row.position));
@@ -155,7 +263,7 @@ export function decide(input, issues, state, source) {
   const date = new Date().toISOString();
   const receipts = selected.map(({ number, key, action, proposal, previous, kind: rowKind = kind, label, parent, position }) => {
     const i = issues.find(issue => issue.number === number);
-    assert(i?.open && i.key === key && i.type !== "Reference");
+    assert(i?.open && (input.sheet ? i.sheetKey ?? i.key : i.key) === key && i.type !== "Reference");
     const target = rowKind === "direction" ? "direction" :
       i.offlineOnly ? "offline" : "implementation";
     if (target === "direction") assert(previous === (state.directions?.[number]?.id ?? null));
@@ -169,6 +277,7 @@ export function decide(input, issues, state, source) {
       }
     }
     return { number, kind: target, action, scope: i.scope, fingerprint: i.fingerprint, date,
+      ...(!input.sheet && i.sheetKey ? { main: source.main } : {}),
       ...(label ? { label, parent, position } : {}),
       id: digest([id, number]), proposal: proposal ?? i.plan?.hash ?? null };
   });

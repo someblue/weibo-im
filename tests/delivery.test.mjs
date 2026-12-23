@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { collect, digest } from "../scripts/delivery/github.mjs";
 import { initial, transact } from "../scripts/delivery/store.mjs";
-import { freezeSheet, parseReply } from "../scripts/delivery/decisions.mjs";
+import { checklist, freezeSheet, parseReply } from "../scripts/delivery/decisions.mjs";
 import { brief, refresh } from "../scripts/delivery/manager.mjs";
 
 const main = "a".repeat(40);
@@ -117,6 +117,7 @@ test("technical scope limits both issue and original sheet approvals even after 
     }
     const approval = read("decide", channel === "issue" ? decision(first) : indexed);
     assert.equal(approval.result.receipts[0].kind, "offline");
+    assert.equal(approval.issues[0].reply.main, main);
     assert.deepEqual(approval.newDrafts, []);
     const receipt = approval.issues[0].receipt;
     data.comments.get(1).push(note(3, "IM-DECISION/1 批准 " + receipt));
@@ -124,15 +125,53 @@ test("technical scope limits both issue and original sheet approvals even after 
     const confirmed = read("confirm", { issue: 1, key, scope: hash, receipt, checked: true, comment: 3 });
     assert.equal(confirmed.issues[0].confirmed, true);
     assert.equal(confirmed.issues[0].state, "已批离线验证");
+    assert.match(checklist(first.sheet, confirmed).brief, /仅离线验证/);
     assert.deepEqual(confirmed.newDrafts, []);
     assert.throws(() => read("handoff", { issue: 1, task: confirmed.tasks[0].id, base: main, role: "implement",
       checked: true, actor: digest("dev"), event: digest("order"), resource: digest("res"), paths: ["src/example"] }));
     assert.equal(confirmed.publishingEnabled, false);
+    data.main = "b".repeat(40);
+    const advanced = read();
+    assert.equal(advanced.issues[0].reply.main, main);
+    assert.equal(advanced.issues[0].state, "历史待核");
+    assert.doesNotMatch(brief(advanced), /已批离线验证/);
+    assert.deepEqual(advanced.newDrafts, []);
+    if (channel === "issue") {
+      delete state.decisions[1].main; // Old single-Issue receipts had no verifiable baseline.
+      assert.equal(read().issues[0].reply.reason, "缺少原基线");
+    }
     data.prs.push({ number: 9, state: "closed", body: "Closes #1", base: { ref: "main" }, head: { sha: main },
       merged_at: "2026-01-02T00:00:00Z", merge_commit_sha: main });
     data.comments.set(9, []);
     assert.equal(read().changes[0].impact, null);
   }
+});
+
+test("a technical key cannot silently authorize a later main, and a replay cannot undo refusal", () => {
+  const data = fixture(), state = initial();
+  data.records[0].title = "[Refactor] 队列";
+  data.comments.set(1, [note(2, "IM-PLAN/1 refactor\n范围：客户端实施：调整队列\n非目标：乙\n验收：丙\n边界：丁\n迁移：戊\n回滚：己")]);
+  const read = (cmd, input) => refresh(data, hist, state, cmd, input);
+  const first = read();
+  data.main = "b".repeat(40);
+  assert.throws(() => read("decide", decision(first)));
+  const fresh = initial();
+  const current = refresh(data, hist, fresh);
+  const approved = refresh(data, hist, fresh, "decide", decision(current));
+  assert.equal(approved.issues[0].state, "已批准");
+  assert.equal(checklist(first.sheet, approved).responses[0].status, "历史待核");
+  const input = { source: "owner-session", event: digest("old"), sheet: first.sheet.id, reply: "批准 1" };
+  const late = read("decide", input);
+  assert.equal(late.issues[0].reply.main, first.main);
+  assert.equal(late.issues[0].state, "历史待核");
+  assert.deepEqual(late.newDrafts, []);
+  assert.equal(late.tasks[0].role, "Manager");
+  const refused = read("decide", decision(late, "拒绝"));
+  assert.equal(refused.issues[0].state, "拒绝");
+  const replay = read("decide", input);
+  assert.deepEqual(replay.result, late.result);
+  assert.equal(replay.issues[0].reply.action, "拒绝");
+  assert.deepEqual(replay.newDrafts, []);
 });
 
 test("untrusted, incomplete, conflicting and duplicate sources never promote", () => {

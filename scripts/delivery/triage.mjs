@@ -167,13 +167,17 @@ export function triage(source, history, decisions = {}, work = [], checks = []) 
     const fingerprint = digest([scope, row.state, row.updated_at, labels, evidence.claimed, notes, context, duplicate]);
     const frozen = ownerDecision === "批准" && (previous.frozen || previous.fingerprint !== fingerprint);
     const confirmed = !frozen && ownerDecision === "批准" && !!previous.comment;
+    // Tables already bind their main. A single technical reply has no table,
+    // so bind its displayed key to the SHA without changing any table keys.
+    const key = digest([fingerprint, previous?.id, !!frozen, confirmed]).slice(0, 16);
+    const technical = type === "Refactor" || planStage === "offline";
     const issue = {
       frozen: !!frozen, confirmed, planStage, offlineOnly: planStage === "offline",
       number, type, open: row.state === "open", updated: row.updated_at,
       latest: latest ? { id: latest.id, updated: latest.updated_at } : null,
       ownerNote: owner.at(-1)?.id ?? null, hold, plan, links, related, duplicate, evidence,
       scope, orderScope, fingerprint, revision: digest([fingerprint, links]), ownerDecision, receipt: ownerDecision ? previous.id : null,
-      key: digest([fingerprint, previous?.id, !!frozen, confirmed]).slice(0, 16),
+      ...(technical ? { sheetKey: key, key: digest([key, source.main]).slice(0, 16) } : { key }),
     };
     return { ...issue, ...nextStep(issue) };
   });

@@ -1,0 +1,139 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { digest, project } from "../scripts/delivery/github.mjs";
+import { parseReply } from "../scripts/delivery/decisions.mjs";
+
+function fixture(t, combined = false) {
+  const home = mkdtempSync(join(tmpdir(), "delivery-cli-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const script = (cmd, body) => writeFileSync(join(home, cmd), "#!" + process.execPath + "\n" + body, { mode: 0o700 });
+  const cards = [3, 2].map((n, j) =>
+    `| ${j + 1} · [#${n} 方向${n}](https://github.com/example/test/issues/${n}) | 范围 | 取舍 | 验收 |`);
+  script("git", 'console.log(process.argv[2]==="show" ? ' + JSON.stringify(cards.join("\n")) + ' : "https://github.com/example/test.git")');
+  const scope = combined ? "在独立分支离线验证两种路径" : "客户端实施：替换内部选择逻辑";
+  const plan = "IM-PLAN/1 refactor\n范围：" + scope + "\n非目标：乙\n验收：丙\n边界：丁\n迁移：戊\n回滚：己";
+  const row = { id: 100, number: 5, state: "open", title: "[Refactor] 示例", labels: [], comments: 1 };
+  const comment = { id: 6, author_association: "OWNER", body: plan, issue_url: "/issues/5", updated_at: "2026-01-01T00:00:00Z" };
+  const responses = {
+    "": { id: project, default_branch: "main", full_name: "example/test" },
+    "/git/ref/heads/main": { object: { sha: "f".repeat(40) } },
+    "/issues": [[row]], "/issues/comments": [[comment]], "/actions/runs": [{ total_count: 0, workflow_runs: [] }],
+    "/pulls": [[]], "/tags": [[]], "/releases": [[]],
+  };
+  const revision = "a".repeat(40);
+  if (combined) {
+    responses["/issues"][0].push(...[2, 3].map(number => ({ ...row, number, id: number, title: "[Feature] " + number, comments: 0 })),
+      { ...row, number: 8, id: 8, title: "[Refactor] 乙" },
+      { ...row, number: 9, id: 9, comments: 0, pull_request: { merged_at: null } });
+    responses["/issues/comments"][0].push({ ...comment, id: 10, issue_url: "/issues/8" });
+    responses["/pulls"] = [[{ number: 9, state: "open", merged_at: null, head: { sha: revision }, base: { ref: "main" } }]];
+    responses["/pulls/9/reviews"] = [[]];
+    responses["/commits/" + revision + "/check-runs"] = [{ total_count: 0, check_runs: [] }];
+    responses["/commits/" + "b".repeat(40) + "/check-runs"] = [{ total_count: 0, check_runs: [] }];
+  }
+  script("gh", [
+    "const data=" + JSON.stringify(responses),
+    'if(process.env.IM_MANAGER_TOKEN || !process.argv.includes("GET")) process.exit(1)',
+    'const key=process.argv.at(-1).split("?")[0].slice("repos/example/test".length)',
+    'if(process.env.OUTAGE && key==="/tags") process.exit(1)',
+    'if(process.env.CHANGED_PR) data["/pulls"][0][0].head.sha="b".repeat(40)',
+    'if(process.env.CHANGED_T) data["/issues/comments"][0][1].body+="更新"',
+    'if(process.env.CHANGED_P) data["/issues"][0][1].body="更新"',
+    'console.log(JSON.stringify(data[key]))',
+  ].join("\n"));
+  const env = { HOME: home, PATH: home, IM_MANAGER_TOKEN: digest("fake-env") };
+  const cli = (cmd, input, extra = {}) => spawnSync(process.execPath, ["scripts/delivery.mjs", cmd, "--json"],
+    { env: { ...env, ...extra }, encoding: "utf8", input: JSON.stringify(input ?? {}) });
+  const result = (cmd, input) => {
+    const proc = cli(cmd, input);
+    assert.equal(proc.status, 0, proc.stderr);
+    return JSON.parse(proc.stdout);
+  };
+  return { cli, result, home, revision };
+}
+
+test("isolated CLI round trip with read-only GitHub double and real process restarts", t => {
+  const { cli, result } = fixture(t);
+  assert.equal(cli("init").status, 0);
+  const initial = result("once");
+  assert.equal(initial.issues[0].state, "待本人批复");
+  assert.deepEqual(result("sheet", { id: initial.sheet.id }).sheet, initial.sheet);
+  assert.equal(result("sheet", {}).sheets.length, 1);
+  const approval = { source: "owner-session", event: digest("approve"), reply: "批准 #5", key: initial.issues[0].key };
+  assert.equal(cli("decide", approval, { IM_MANAGER_TOKEN: "" }).status, 1);
+  const approved = result("decide", approval);
+  assert.equal(approved.newDrafts.length, 1);
+  assert.equal(cli("once", {}, { OUTAGE: "1" }).status, 1);
+  const restored = result("show");
+  assert.equal(restored.cached, true);
+  assert.deepEqual(restored.tasks, approved.tasks);
+  assert.deepEqual(restored.newDrafts, []);
+  assert.deepEqual(result("decide", approval).newDrafts, []);
+  assert.equal(result("decide", { ...approval, reply: "拒绝 #5", key: approved.issues[0].key,
+    event: digest("reject") }).issues[0].state, "拒绝");
+  const table = result("once").sheet;
+  const batch = { sheet: table.id, source: "owner-session", reply: "暂缓 1", event: digest("batch") };
+  const receipts = result("decide", batch).result;
+  assert.deepEqual(result("decide", batch).result, receipts);
+  assert.deepEqual(result("sheet", { id: table.id }).decisions, [receipts]);
+  for (const cmd of ["confirm", "verify-pr", "accept", "handoff", "receipt", "review"]) {
+    assert.equal(cli(cmd, {}, { IM_MANAGER_TOKEN: "" }).status, 1);
+  }
+});
+
+test("one combined event checks both entire originals, rolls back together and never grants implementation", t => {
+  const { cli, result, home, revision } = fixture(t, true);
+  const readOnly = { IM_MANAGER_TOKEN: "" };
+  assert.equal(cli("init", {}, readOnly).status, 0);
+  const original = JSON.parse(cli("once", {}, readOnly).stdout).sheet;
+  const technical = original.rows.toReversed().map(r => ({ number: r.number, plan: r.plan.hash, name: "验证" + r.number }));
+  const input = { pr: 9, revision, technical };
+  const packet = JSON.parse(cli("prepare", input, readOnly).stdout);
+  const { sheet, originals } = packet;
+  assert.match(packet.brief, /仅限隔离离线验证/);
+  assert.deepEqual(originals.T, original);
+  assert.deepEqual(originals.P, result("prepare", { revision }).sheet);
+  assert.deepEqual(sheet.rows.map(r => [r.label, r.number, r.position]), [
+    ["P1", 3, 1], ["P2", 2, 2], ["T1", 8, 2], ["T2", 5, 1],
+  ]);
+  assert.deepEqual(parseReply("同意P1–P2、T1-T2", sheet.rows).map(r => r.number), [3, 2, 8, 5]);
+  for (const reply of ["批准 1", "批准 T3", "批准 P1-T2", "同意 P1-2", "同意 P01", "批准 P1、T1，拒绝 T1",
+    "同意 P1 仅限明天", "同意产品前两项，技术两项先做隔离"]) assert.throws(() => parseReply(reply, sheet.rows));
+  const event = { source: "owner-session", event: digest("one"), sheet: sheet.id, reply: "同意 P1、T2，保留 P2，拒绝 T1" };
+  assert.equal(cli("decide", event, readOnly).status, 1);
+  assert.equal(cli("init").status, 0);
+  for (const flag of ["CHANGED_PR", "CHANGED_P", "CHANGED_T"]) {
+    assert.equal(cli("decide", { ...event, reply: "同意 P1、T2" }, { [flag]: "1" }).status, 1);
+  }
+  const db = new DatabaseSync(join(home, ".weibo-im-delivery", project + ".sqlite"));
+  db.exec("CREATE TRIGGER interrupt BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT,'fault'); END");
+  assert.equal(cli("decide", event).status, 1);
+  db.exec("DROP TRIGGER interrupt");
+  db.close();
+  assert.deepEqual(result("sheet", { id: sheet.id }).decisions, []);
+  const approved = result("decide", event);
+  assert.equal(approved.result.receipts.find(r => r.number === 5).kind, "offline");
+  assert.equal(approved.issues.find(i => i.number === 5).state, "已批离线验证");
+  assert.equal(approved.issues.find(i => i.number === 8).state, "拒绝");
+  assert.equal(approved.directions[2].action, "暂缓");
+  assert.deepEqual(approved.newDrafts, []);
+  assert.deepEqual(result("decide", event).result, approved.result);
+  assert.equal(cli("decide", { ...event, reply: "同意 T1" }).status, 1);
+  assert.equal(cli("decide", { ...event, event: digest("late") }).status, 1);
+  assert.deepEqual(result("sheet", { id: sheet.id }).decisions, [approved.result]);
+  for (const [key, table] of Object.entries(originals)) {
+    const [d] = result("sheet", { id: table.id }).decisions;
+    assert.equal(d.event, event.event);
+    assert.equal(d.receipts.length, 2);
+    for (const r of d.receipts) {
+      assert.equal(r.label[0], key);
+      assert.equal(r.scope, table.rows[r.position - 1].scopeHash);
+      assert.equal(r.proposal, table.rows[r.position - 1].proposal);
+    }
+  }
+});

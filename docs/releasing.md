@@ -11,10 +11,10 @@ macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 
 | 分类 | 记录内容 | 通常调整的版本位 |
 | --- | --- | --- |
 | Feature · 新功能 | 新增用户能力、平台支持、对外接口 | 次版本，例如 `0.2.0 → 0.3.0` |
-| Optimization · 优化 | 已有功能的体验、性能、体积改善 | 行为兼容且没有新增能力时升补丁版本 |
+| Optimization · 优化 | 已有功能的体验、性能、体积改善 | 单独核实影响，不能混进纯修复补丁 |
 | Bugfix · 修复 | 对用户可见的错误及修复效果 | 补丁版本，例如 `0.3.0 → 0.3.1` |
 
-整批变更取影响最高的版本位；升次版本时补丁位归零。项目处于 SemVer 的初始开发阶段，约定 `0.x` 期间的不兼容变更也升次版本，并在对应条目写清影响和迁移方法。进入 `1.0.0` 后，破坏已有公开约定（例如 CLI 参数、ACP 接入配置或用户数据格式）升主版本，例如 `1.4.2 → 2.0.0`。已发布的版本保留原标签和产物，后续修正使用新版本。[SemVer 2.0.0](https://semver.org/lang/zh-CN/)
+只有整批都是兼容修复才可用 Patch。有 Feature 至少升 Minor，补丁位归零。优化、重构、混合或未归类提交先由 Manager 核对整批影响，必要时拆批。以[单次管理入口](delivery.md#集成与发布)记录候选 SHA 的独立审计和真实回归。项目处于 SemVer 的初始开发阶段，约定 `0.x` 期间的不兼容变更也升次版本，并在对应条目写清影响和迁移方法。进入 `1.0.0` 后，破坏已有公开约定（例如 CLI 参数、ACP 接入配置或用户数据格式）升主版本，例如 `1.4.2 → 2.0.0`。已发布的版本保留原标签和产物，后续修正使用新版本。[SemVer 2.0.0](https://semver.org/lang/zh-CN/)
 
 更新日志采用 Keep a Changelog 的待发布区和按版本倒序记录的结构。分类参考 GitHub Desktop 的新增、改进、修复条目，以及 OBS Studio 的分组发行说明。[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [GitHub Desktop 更新日志](https://github.com/desktop/desktop/blob/development/changelog.json) · [OBS Studio 发行记录](https://github.com/obsproject/obs-studio/releases)
 

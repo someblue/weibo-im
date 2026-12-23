@@ -108,26 +108,35 @@ function currentCard(sheet, report) {
     report.followup?.some(p => (!sheet.pr || p.number === sheet.pr) && p.head === sheet.revision));
 }
 
-export function reconcileReplies(state, report) {
+function replyOrigins(state, currentMain) {
   const origins = new Map();
   for (const event of Object.values(state.events)) {
     for (const r of event.receipts ?? []) origins.set(r.id, event.sheet);
   }
-  function describe(r, i) {
+  return r => {
     const sheet = origins.get(r.id) ?? null;
     const original = state.sheets?.[sheet];
-    const main = original?.main ?? r.main ?? null;
+    const main = (sheet ? original?.main : r.main) ?? null;
+    const missing = !origins.has(r.id) || (sheet !== null && !original);
+    return { sheet, original, main, missing, changedBase: !missing && sha(main) && main !== currentMain };
+  };
+}
+
+export function reconcileReplies(state, report) {
+  const origin = replyOrigins(state, report.main);
+  function describe(r, i) {
+    const { sheet, original, main, missing, changedBase } = origin(r);
     const revision = original?.revision ?? null;
     const product = r.kind === "direction";
     let reason = null;
-    if (!origins.has(r.id) || (sheet && !original)) reason = "缺少原记录";
+    if (missing) reason = "缺少原记录";
     else if (!i?.open || i.hold || report.upgradeRequired) reason = "原单或快照待核";
     else if (r.scope !== i.scope) reason = !i.plan && r.kind === "offline" ? "提案撤回或缺失" : "范围或方案变化";
     else if (i.fingerprint !== r.fingerprint || r.frozen) reason = "讨论或关联变化";
     else if (product && !currentCard(original, report)) reason = "研究版本变化或关闭";
     else if (!product && r.action === "批准" && (r.kind === "offline" || i.type === "Refactor")) {
-      if (!main) reason = "缺少原基线";
-      else if (main !== report.main) reason = "仅限原基线，核对差异";
+      if (!sha(main)) reason = "缺少原基线";
+      else if (changedBase) reason = "仅限原基线，核对差异";
     }
     return { status: reason ? "历史待核" : "已表态", reason, kind: r.kind, action: r.action, receipt: r.id,
       registeredAt: r.date, sheet, main, revision, originalLabel: r.label ?? null };
@@ -261,6 +270,7 @@ export function decide(input, issues, state, source) {
     selected = [{ number: Number(m[2]), key: input.key, action: m[1] }];
   }
   const date = new Date().toISOString();
+  const origin = replyOrigins(state, source.main);
   const receipts = selected.map(({ number, key, action, proposal, previous, kind: rowKind = kind, label, parent, position }) => {
     const i = issues.find(issue => issue.number === number);
     assert(i?.open && (input.sheet ? i.sheetKey ?? i.key : i.key) === key && i.type !== "Reference");
@@ -270,8 +280,16 @@ export function decide(input, issues, state, source) {
     if (action === "批准") {
       if (target === "implementation" || target === "offline") {
         assert(eligible(i) && i.planStage === target);
-        assert(i.plan && i.latest?.id === i.plan.id && i.ownerDecision !== action);
-        assert(["待本人批复", "暂缓", "拒绝"].includes(i.state));
+        assert(i.plan && i.latest?.id === i.plan.id);
+        const prior = state.decisions[number];
+        // A late first reply can be recorded as history. A replacement must
+        // bind the current SHA, either through the single key or its sheet.
+        if (target === "offline" && prior && input.sheet) assert(state.sheets[input.sheet].main === source.main);
+        if (i.ownerDecision === action) {
+          assert(target === "offline" && i.state === "已批离线验证" && origin(prior).changedBase);
+        } else {
+          assert(["待本人批复", "暂缓", "拒绝"].includes(i.state));
+        }
       } else {
         assert(i.type === "Feature" && !i.hold && !i.ownerDecision);
       }

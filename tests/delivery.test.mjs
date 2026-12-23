@@ -147,6 +147,46 @@ test("technical scope limits both issue and original sheet approvals even after 
   }
 });
 
+test("only a fresh current-baseline decision can renew an unchanged offline proposal", () => {
+  for (const channel of ["issue", "sheet"]) {
+    const data = fixture(), state = initial();
+    data.records[0].title = "[Refactor] 隔离";
+    data.comments.set(1, [note(2, "IM-PLAN/1 refactor\n范围：离线验证队列\n非目标：乙\n验收：丙\n边界：丁\n迁移：戊\n回滚：己")]);
+    const read = () => refresh(data, hist, state);
+    const act = input => refresh(data, hist, state, "decide", input);
+    const approve = (report, event) => channel === "issue" ? decision(report, "批准", event) :
+      { source: "owner-session", event: digest(event), sheet: report.sheet.id, reply: "批准 1" };
+    const original = approve(read(), "old");
+    const old = act(original);
+    assert.throws(() => act(approve(old, "duplicate")));
+    data.main = "b".repeat(40);
+    const current = read();
+    assert.equal(current.issues[0].state, "历史待核");
+    assert.throws(() => act(approve(old, "wrong base")));
+    const next = approve(current, "new");
+    const incomplete = structuredClone(state);
+    if (channel === "issue") delete incomplete.decisions[1].main;
+    else delete incomplete.sheets[original.sheet];
+    assert.throws(() => refresh(data, hist, incomplete, "decide", next));
+    const renewed = act(next);
+    assert.equal(renewed.issues[0].state, "已批离线验证");
+    assert.equal(renewed.issues[0].reply.main, data.main);
+    assert.notEqual(renewed.issues[0].receipt, old.issues[0].receipt);
+    assert.deepEqual(renewed.newDrafts, []);
+    assert.deepEqual(renewed.work, []);
+    assert.throws(() => act(approve(renewed, "again")));
+    const replay = act(original);
+    assert.deepEqual(replay.result, old.result);
+    assert.equal(replay.issues[0].receipt, renewed.issues[0].receipt);
+    assert.throws(() => act({ ...original, event: digest("late original") }));
+    const denied = act(decision(replay, "拒绝", "stop"));
+    assert.equal(act(next).issues[0].state, "拒绝");
+    data.main = "c".repeat(40);
+    assert.throws(() => act(approve(denied, "late after refusal")));
+    assert.equal(read().issues[0].state, "拒绝");
+  }
+});
+
 test("a technical key cannot silently authorize a later main, and a replay cannot undo refusal", () => {
   const data = fixture(), state = initial();
   data.records[0].title = "[Refactor] 队列";

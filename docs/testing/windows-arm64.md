@@ -20,7 +20,7 @@ scripts/qa/windows-arm64.sh probe
 
 只用无常用安装、无既有应用数据的专用 Windows 用户。即使解包到新目录，发布版仍使用同一应用标识、单实例机制、固定端口和用户目录。桌面服务会自行设置数据路径，单改 `WEIBO_IM_DATA_DIR` 无法隔离 [运行时](../../src-tauri/src/runtime.rs) 和 [登录配置](../../src-tauri/src/login.rs)。本方案占用两个原本不存在的目录入口，**同一 Windows 用户不能并行或交替运行常用版**。
 
-1. Mac 需要 `prlctl`、GitHub CLI 和支持 NSIS 的 `7zz`。Windows 11 ARM64 需要原生 Windows PowerShell 5.1、WebView2、系统 tar、普通用户交互会话、本地 NTFS 和至少 1 GiB 可用空间。已有共享目录需能从 Windows 读取 Mac 下载目录。没有共享权限或遇到系统保护提示时停下，不修改策略、共享配置或安全设置。宿主预留约 0.5 GiB 作中转。
+1. Mac 需要 `prlctl`、GitHub CLI、Python 3.9 或更新版本和支持 NSIS 的 `7zz`。Windows 11 ARM64 需要原生 Windows PowerShell 5.1、WebView2、系统 tar、普通用户交互会话、本地 NTFS 和至少 1 GiB 可用空间。已有共享目录需能从 Windows 读取 Mac 下载目录。没有共享权限或遇到系统保护提示时停下，不修改策略、共享配置或安全设置。宿主预留约 0.5 GiB 作中转。
 2. 检查 `probe`。CPU 架构代码应为 12，shell 为 ARM64，Explorer 可用且未提权。进程、端口、安装记录、应用目录、环境覆盖计数均应为 0，`persistentExists` 和 `legacyTempExists` 均为 false。工具核对 Local 与 Roaming 双亲的所有者、访问控制和祖先的替换权限，逐级拒绝重解析点、短名和别名。TEMP、TMP、系统临时路径及存在的默认 Temp 均须可核实，逐处检查旧根和与目标重叠的路径。机器和用户的卸载注册表分 32 位及 64 位视图检查，访问出错就停止。探测不能发现所有自定义安装，还须核对机器用途。不要移动、改名或清空已有目录。
 3. 从发布页获取安装包与清单。对照发布资产的 SHA-256 和下方固定值。下面的命令仅在全新环境执行一次。
 
@@ -35,7 +35,11 @@ scripts/qa/windows-arm64.sh prepare "$release_dir"
 
 固定 SHA-256 为 `3c77de05ff7e9824181abeb31b0375849ed6ecbe62de7d6e89d25d0fa5792799`。单独执行 `verify "$release_dir"` 可只验证 Mac 端解包与打包。升级版本时重新核对来源、摘要、构建、数据目录和端口，不要直接放宽检查。
 
-4. `prepare` 先检查空闲条件，再核对安装包摘要，只取 `weibo-im.exe` 和 `runtime`。共享下载目录内的随机中转目录仅放公开程序文件，脚本退出时清理。Windows 复制 tar 到新建的本机目录、复核传输摘要并解包，不运行 NSIS。成功后可移除本次下载的两份公开文件和空的下载临时目录。
+4. `prepare` 先检查空闲条件，再核对安装包摘要，只取 `weibo-im.exe` 和 `runtime`。Windows 复制 tar 到新建的本机目录、复核传输摘要并解包，不运行 NSIS。成功后可移除本次下载的两份公开文件和空的下载临时目录。
+
+   `verify` 和 `prepare` 在 Mac 的实际 Downloads 目录新建随机中转目录，全程保留原目录作为工作目录。成功后复核物理路径、设备号、目录编号、固定的文件与目录清单及本轮各项身份，按目录句柄逐项撤场。失败、中断、目录换位、链接或意外文件均应停下核查，可能留有部分文件。禁止按名称递归清理或直接重跑部署。仅当 `prepare` 返回 0 且最后输出 `QA_OK` 时，宿主撤场才完成。
+
+   在 Mac 运行 `python3 -I scripts/qa/windows-arm64-stage.test.py` 可离线复验。测试只对临时副本替换合成摘要，用替身模拟解包和来宾响应，覆盖正常撤场、路径替换、意外内容及失败分支，不连接虚拟机。
 5. 脚本在下表的两个空缺位置创建目录联接。主程序、运行时和数据都位于当前 Windows 用户专用的 `%LOCALAPPDATA%\WeiboIM-QA-042-Arm64`，不得落在 TEMP 或共享目录。创建联接途中失败时，仅尝试移除本轮创建、指向仍匹配且目标为空的联接，不递归删除数据。程序根、已解包文件和有疑问的入口留待核查。中断或断线不保证回滚，不能强制重跑或放宽访问权限。
 
 | 当前用户的入口 | 指向持久根目录下的子目录 | 用途 |

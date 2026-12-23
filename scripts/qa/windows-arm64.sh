@@ -8,24 +8,96 @@ action=${1:-probe}
 asset=Weibo-IM-Windows-arm64.exe
 digest=3c77de05ff7e9824181abeb31b0375849ed6ecbe62de7d6e89d25d0fa5792799
 
+# Stay in the original directory through transfer and cleanup. Never cd back
+# through a share name or delete a partial extraction from an EXIT trap.
+stop_stage() { echo 'STOP unexpected Mac stage' >&2; exit 1; }
+
+open_stage() {
+  [[ $(cd -P -- "$1" && pwd -P) == "$1" ]] || stop_stage
+  stage=$(mktemp -d "$1/weibo-qa.XXXXXXXX")
+  stage_id=$(stat -f '%d:%i' "$stage")
+  [[ ! -L $stage && ${stage##*/} =~ ^weibo-qa[.][a-zA-Z0-9]+$ ]] || stop_stage
+  cd -P -- "$stage"
+  [[ $PWD == "$stage" && ! -L $stage && . -ef $stage && $(stat -f '%d:%i' .) == "$stage_id" ]] || stop_stage
+}
+
+# Seal the v0.4.2 paths (1,921 files and 358 directories) before sharing. A second
+# pass must match in full before unlinking any name, relative to its own dirfd.
+check_stage() {
+  python3 -I -S - "$stage" "$stage_id" "$asset" "$1" <<'PY'
+import hashlib, os, stat, sys
+
+root, identity, asset, seal = sys.argv[1:]
+def require(ok):
+    if not ok:
+        sys.exit('STOP unexpected Mac stage')
+
+def check_root():
+    st = os.stat('.')
+    require(os.getcwd() == root and os.path.samestat(st, os.lstat(root))
+            and f'{st.st_dev}:{st.st_ino}' == identity)
+
+def failed(error):
+    raise error
+
+def entries():
+    for parent, dirs, files, fd in os.fwalk('.', topdown=False, onerror=failed):
+        check_root()
+        for name in files + dirs:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            directory = stat.S_ISDIR(st.st_mode)
+            require('\n' not in name and (directory or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1)))
+            key = st.st_dev, st.st_ino, st.st_mode
+            if not directory:
+                key += st.st_size, st.st_mtime_ns, st.st_ctime_ns
+            yield os.path.join(parent, name), key, fd, name
+
+check_root()
+items = {path: key for path, key, _, _ in entries()}
+require({p for p in items if p.count('/') == 1} == {'./' + asset, './payload', './payload.tar'})
+require(all(stat.S_ISREG(items['./' + n][2]) for n in (asset, 'payload.tar')))
+paths = {path[len('./payload'):]: key for path, key in items.items() if path.startswith('./payload/')}
+files = sorted('.' + p for p, key in paths.items() if stat.S_ISREG(key[2]))
+dirs = sorted(('.' + p for p, key in paths.items() if stat.S_ISDIR(key[2])), reverse=True)
+require(files and files[-1] == './weibo-im.exe')
+names = '\n'.join(files + dirs) + '\n'
+require(hashlib.sha256(names.encode()).hexdigest() == '69d4ed51f971a46611c9e8a5a2fd147bb55c8762f5954c5e14da07e063f535c0')
+current = hashlib.sha256(repr(sorted(items.items())).encode()).hexdigest()
+if seal == 'seal':
+    print(current)
+else:
+    require(current == seal)
+    for path, key, fd, name in entries():
+        require(items.pop(path, None) == key)
+        (os.rmdir if stat.S_ISDIR(key[2]) else os.unlink)(name, dir_fd=fd)
+    check_root()
+    require(not items)
+    parent = os.open('..', os.O_DIRECTORY | os.O_NOFOLLOW)
+    name = os.path.basename(root)
+    require(os.path.samestat(os.stat('.'), os.stat(name, dir_fd=parent, follow_symlinks=False)))
+    os.rmdir(name, dir_fd=parent)
+PY
+}
+
 prepare_payload() {
-  local source=$1
-  stage=$(mktemp -d "$HOME/Downloads/weibo-qa.XXXXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
-  cp "$source/$asset" "$stage/$asset"
+  local source payload_id asset_id
+  source=$(cd -P -- "$1" && pwd -P)
+  open_stage "$HOME/Downloads"
+  (set -C; cat "$source/$asset" > "$asset")
+  asset_id=$(stat -f '%d:%i' "$asset")
+  printf '%s  %s\n' "$digest" "$asset" | shasum -a 256 -c -
+  mkdir payload
+  payload_id=$(stat -f '%d:%i' payload)
+  7zz x -opayload "$asset" weibo-im.exe runtime >/dev/null
   (
-    cd "$stage"
-    printf '%s  %s\n' "$digest" "$asset" | shasum -a 256 -c -
-    mkdir payload
-    7zz x -opayload "$asset" weibo-im.exe runtime >/dev/null
-    cd payload
-    test -f runtime/launcher.cjs
-    test -f runtime/node.exe
-    test -f runtime/server/.next/BUILD_ID
-    COPYFILE_DISABLE=1 tar -cf ../payload.tar weibo-im.exe runtime
+    set -C
+    [[ ! -L payload && -d payload && $(stat -f '%d:%i' payload) == "$payload_id" ]] || stop_stage
+    (cd -P payload && COPYFILE_DISABLE=1 tar -cf - weibo-im.exe runtime) > payload.tar
   )
-  archive_hash=$(shasum -a 256 "$stage/payload.tar" | cut -d' ' -f1)
-  [[ $archive_hash =~ ^[a-f0-9]{64}$ && ${stage##*/} =~ ^weibo-qa[.][a-zA-Z0-9]+$ ]]
+  archive_hash=$(shasum -a 256 payload.tar | cut -d' ' -f1)
+  [[ $archive_hash =~ ^[a-f0-9]{64}$ && $(stat -f '%d:%i' "$asset") == "$asset_id" ]] || stop_stage
+  stage_seal=$(check_stage seal)
+  [[ $stage_seal =~ ^[a-f0-9]{64}$ ]] || stop_stage
 }
 
 # A single command block on stdin avoids Parallels' argument length limit.
@@ -204,11 +276,13 @@ case "$action:$#" in
     [[ $2 =~ ^[1-9][0-9]{0,8}$ && $3 =~ ^[a-fA-F0-9]{64}$ ]] || exit 2
     guest "$action" "$2" "$3"
     ;;
-  verify:2) prepare_payload "$2" ;;
+  verify:2) prepare_payload "$2"; check_stage "$stage_seal" ;;
   prepare:2)
-    guest preflight
+    guest preflight | sed '/^QA_OK$/d'
     prepare_payload "$2"
-    guest prepare
+    guest prepare | sed '/^QA_OK$/d'
+    check_stage "$stage_seal"
+    echo QA_OK
     ;;
   *) echo "Usage: $0 [probe|selftest|prelaunch|inspect|verify RELEASE_DIR|prepare RELEASE_DIR|files --dedicated|backup --dedicated|check-save BYTES SHA256]" >&2; exit 2 ;;
 esac

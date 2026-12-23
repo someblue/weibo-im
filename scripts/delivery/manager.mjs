@@ -102,6 +102,71 @@ export function refresh(source, history, state, command = "once", input = null) 
   return state.report = report;
 }
 
+// A live status view, never a reply target. Only project reconciled states and
+// public identifiers, without copying proposal text or minting a combined sheet.
+export function daily(report, prs, sheets) {
+  const focus = new Map(), answered = new Map(), progress = new Map(), verify = new Map();
+  function add(group, label, number) {
+    if (!group.has(label)) group.set(label, new Set());
+    group.get(label).add("#" + number);
+  }
+  const join = group => [...group].map(([label, ids]) => label + " " + [...ids].join("、")).join(" · ");
+  for (const task of report.tasks.filter(t => t.work)) {
+    add(task.stop ? verify : progress, task.stop ? "停工核查" : task.state, task.issue);
+  }
+  for (const i of report.issues) {
+    const direction = report.directions[i.number];
+    for (const r of [direction, i.reply].filter(Boolean)) {
+      const sheet = sheets[r.sheet];
+      const missing = r.sheet && (!sheet || (sheet.kind === "combined" &&
+        (!sheets[sheet.parents?.P] || !sheets[sheet.parents?.T])));
+      const kind = r.kind === "direction" ? "方向" : r.kind === "offline" ? "仅离线验证" : "实施方案";
+      if (r.status === "已表态" && !missing) add(answered, kind + r.action, i.number);
+      else add(verify, kind + "历史待核（" + (r.reason ?? "缺少原表") + "）", i.number);
+    }
+    if (!i.open || i.type === "Reference" || report.tasks.some(t => t.issue === i.number && t.work)) continue;
+    if (i.hold) add(verify, "公开" + i.hold, i.number);
+    else if (i.state === "已有 PR") add(progress, i.state, i.number);
+    else if (i.state === "已合入待验" || i.reply || (direction && !i.plan)) continue;
+    else if (i.state === "待本人批复") add(verify, i.offlineOnly ? "仅离线验证提案" : "实施提案", i.number);
+    else if (i.state === "技术方案待批") add(verify, "补核技术方案", i.number);
+    else if (i.state === "待预研") add(focus, "产品方向待核", i.number);
+    else add(focus, (i.type === "Bug" ? "缺陷" : "") + i.state, i.number);
+  }
+  for (const pr of prs) {
+    if (pr.state === "open") {
+      add(progress, "开放 PR", pr.number);
+      const { checks, reviews } = pr.followup;
+      if (!checks.length || checks.some(c => !c.ok)) add(verify, "PR 检查", pr.number);
+      if (reviews.some(r => r.current && r.changesRequested)) add(verify, "审查要求修改 PR", pr.number);
+    }
+    if (pr.docsOnly && pr.base.ref === "main" && pr.merged_at && report.commits?.includes(pr.merge_commit_sha)) {
+      add(progress, "正式版后合入资料 PR", pr.number);
+    }
+  }
+  const open = new Set(report.issues.filter(i => i.open).map(i => i.number));
+  let closed = 0;
+  for (const a of report.acceptance) {
+    if (a.state === "该范围失败待验") add(verify, "验收失败", a.issue);
+    else if (a.state === "该范围已验") add(progress, "已验范围 PR", a.pr);
+    else if (open.has(a.issue)) add(progress, "合入范围待验", a.issue);
+    else closed++;
+  }
+  for (const n of report.unlinked) add(verify, "PR 归属", n);
+  for (const n of report.missing) add(verify, "盘点缺项", n);
+  const { counts, main, at, releases, ci } = report;
+  return [
+    "研发短报 · " + at + " · main " + main.slice(0, 12) + " · 全量 " + counts.open + "/" + counts.issues + " 开放",
+    "当前关注　" + (join(focus) || "另见待核项"),
+    "已表态　" + (join(answered) || "本机无可核实记录"),
+    "交付进展　" + [join(progress), "正式版 " + (releases[0]?.tag ?? "未知"),
+      "主干 CI " + (ci.length && ci.every(c => c.ok) ? "通过" : "待核")].filter(Boolean).join(" · "),
+    "待核　" + [join(verify), closed && "已关闭事项仍有 " + closed + " 项合入范围待核",
+      report.commits === null && "版本历史待核", "原会话与送达回执"].filter(Boolean).join(" · "),
+    "未与上次确认的对账点比对。仅供人工核对，不收批复、不派工、不投递。",
+  ].join("\n");
+}
+
 export function brief(report) {
   const { counts, releases, issues, initial, changed, missing, unlinked } = report;
   const refs = numbers => numbers.map(n => "#" + n).join("、") || "无";

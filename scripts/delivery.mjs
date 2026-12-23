@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { collect, github, history, run, remoteName } from "./delivery/github.mjs";
-import { refresh, brief, schema } from "./delivery/manager.mjs";
+import { refresh, brief, daily, schema } from "./delivery/manager.mjs";
 import { freezeSheet, prepare, hash, checklist, reconcileReplies } from "./delivery/decisions.mjs";
 import { acceptance } from "./delivery/review.mjs";
 import { observe } from "./delivery/handoff.mjs";
@@ -31,7 +31,7 @@ function doctor() {
 }
 
 try {
-  assert(!extra.length && (!option || option === "--json"));
+  assert(!extra.length && (!option || option === "--json" || (command === "once" && option === "--daily")));
   if (command === "doctor") doctor();
   else if (command === "init") {
     transact("init", token, () => {});
@@ -76,13 +76,14 @@ try {
         return { sheet, decisions, ...combined, ...checklist(sheet, report), cached: true, upgradeRequired: !!report.upgradeRequired };
       }
       const source = collect();
-      return refresh(source, history(source.releases[0], source.main), state, command, input);
+      const current = refresh(source, history(source.releases[0], source.main), state, command, input);
+      return option === "--daily" ? { brief: daily(current, source.prs, state.sheets) } : current;
     });
     if (option !== "--json" && report.brief) console.log(report.brief);
     else if (option === "--json" || !report.issues) console.log(JSON.stringify(report));
     else console.log((report.cached ? "离线快照，仅供核查\n" : "") + brief(report));
   } else {
-    console.error("用法 node scripts/delivery.mjs init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|review [--json]");
+    console.error("用法 node scripts/delivery.mjs once --daily 或 init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|review [--json]");
     process.exitCode = 2;
   }
 } catch (error) {

@@ -57,6 +57,94 @@ beforeEach(async () => {
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it("keeps retry results inside the gap and preserves a concurrently loaded older page", async () => {
+    const gap = { before: "1040", head: "1059", stalled: true };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [message("1059", 12)], upstream: upstreamOk,
+      backfill: { messages: [], resumeAfter: "1013", gap } });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({ ...page("101", [message("98", 9)]), nextCursor: "98" });
+    const pending = controller.retryPollGap();
+    await controller.loadHistory();
+    retry.resolve({ ...page("101", [message("97", 8), message("1013"), message("1039", 11)]), nextCursor: "97" });
+    await pending;
+    expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({
+      nextCursor: "98", messages: [{ id: "98" }, { id: "1013" }, { id: "1039" }, { id: "1059" }],
+    });
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(1);
+    expect(toasts).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["switch", "reopen", "logout"])("ignores a late gap retry after %s", async action => {
+    const gap = { before: "1040", head: "1059", stalled: true };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [message("1059", 11)], upstream: upstreamOk,
+      backfill: { messages: [], resumeAfter: "1013", gap } });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(retry.promise);
+    const pending = controller.retryPollGap();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "1040" }));
+    if (action === "logout") controller.sessionChanged(true);
+    else {
+      await controller.selectConversation("group:202");
+      if (action === "reopen") {
+        vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("1059")]), nextCursor: "1040" });
+        await controller.selectConversation("group:101");
+        expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({ pollGap: gap, retryingGap: false });
+      }
+    }
+    const current = controller.getSnapshot();
+    retry.resolve({ ...page("101", [message("1039")]), nextCursor: "1039" });
+    await pending;
+    expect(controller.getSnapshot()).toBe(current);
+  });
+
+  it("keeps a stalled history retry through a healthy poll and reuses its cursor on demand", async () => {
+    vi.mocked(transport.fetchMessages).mockRejectedValueOnce(new transport.ImTransportError(
+      "history stalled", 503, "HISTORY_UNAVAILABLE"));
+    await controller.loadHistory();
+    await vi.advanceTimersByTimeAsync(8000);
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    expect(view()).toMatchObject({ historyError: "history stalled", error: null, nextCursor: "99", hasMoreHistory: true });
+    expect(transport.fetchMessages).toHaveBeenCalledTimes(2);
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("98")]), nextCursor: "98" });
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "99" }));
+    expect(view()).toMatchObject({ error: null, nextCursor: "98" });
+    expect(view().historyError).toBeUndefined();
+  });
+
+  it("restores paging from a poll after opening an empty conversation", async () => {
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", []), hasMore: false, nextCursor: null });
+    await controller.selectConversation("group:202");
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:202", newMessages: [message("2024", 9), message("2023", 10)],
+      olderCursor: "2022", upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(transport.fetchPoll).toHaveBeenLastCalledWith(expect.objectContaining({ after: "2024" }));
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "2022" }));
+  });
+
+  it("does not bridge a poll gap with an offline snapshot or a repeated head on re-entry", async () => {
+    const head = [message("1040", 11)];
+    const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const };
+    vi.mocked(transport.fetchPoll)
+      .mockResolvedValueOnce({ ...poll, newMessages: [message("1013"), ...head], upstream: upstreamOffline })
+      .mockResolvedValueOnce({ ...poll, newMessages: head, upstream: upstreamOk,
+        backfill: { messages: [], resumeAfter: "1013" } });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(transport.fetchPoll).toHaveBeenLastCalledWith(expect.objectContaining({ after: "1013" }));
+    await controller.selectConversation("group:202");
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", head), nextCursor: "1040" });
+    await controller.selectConversation("group:101");
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "1040" }));
+  });
+
   it("does not refetch initial messages on unrelated renders or read acknowledgement", async () => {
     await controller.acknowledge();
     await vi.advanceTimersByTimeAsync(0);
@@ -133,6 +221,36 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).not.toHaveBeenCalled();
     expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
     await controller.loadConversation();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it.each(["rollback", "body"])("waits to acknowledge a leading active preview until %s", async outcome => {
+    const latest = message("1015", 12);
+    const refresh = async (preview: WeiboMessage) => {
+      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+        contacts: [{ ...contacts[0], message: preview }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    await refresh(latest);
+    const previous = message("1014", 11);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [previous], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(toasts).toHaveBeenCalledOnce();
+    if (outcome === "rollback") {
+      await refresh(previous);
+    } else {
+      const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const, newMessages: [latest] };
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, upstream: upstreamOffline })
+        .mockResolvedValueOnce({ ...poll, upstream: upstreamOk });
+      await vi.advanceTimersByTimeAsync(4000);
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(4000);
+    }
     await controller.acknowledge();
     expect(transport.postRead).toHaveBeenCalledOnce();
   });

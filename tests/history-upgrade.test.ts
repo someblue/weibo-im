@@ -4,9 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
+import { GET as pollRoute } from "@/app/api/weibo/poll/route";
+import { ImController } from "@/client/im/controller";
 import { fetchMessages } from "@/client/im/transport";
 import { archiveGroupPage, cachedHistory, traceHistory } from "@/server/im/history";
-import { readMessages, searchMessages, settleBackfillsForTests } from "@/server/im/read-through";
+import { readContacts, readLatestMessages, readMessages, searchMessages, settleBackfillsForTests } from "@/server/im/read-through";
 import { getDatabase, mergeRange, resetStoreForTests, upsertMessages } from "@/server/store";
 import { historyStatus } from "@/server/store/history-state";
 
@@ -41,6 +43,136 @@ function seed(...ids: number[]) {
     bodyText: row(n).content, imageUrl: null, time: n, isRecalled: false,
   })), 1);
 }
+
+it("retains the desktop cursor when the group returns only the anchor above a known gap", async () => {
+  seed(1, 5);
+  for (const id of [1, 5]) {
+    mergeRange(account, key, { minOrd: BigInt(id), maxOrd: BigInt(id), reachedStart: false });
+  }
+  let stalled = true;
+  const cursors: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.startsWith("/api/")) return messagesRoute(new NextRequest("http://localhost" + input));
+    const cursor = new URL(input).searchParams.get("max_mid")!;
+    if (cursor === "0") return Response.json({ messages: [] });
+    cursors.push(cursor);
+    return Response.json({ messages: stalled ? [row(5)] : [row(5), row(4), row(3), row(2), row(1)] });
+  });
+  // An empty latest page started no walk and recorded no stalled old page.
+  const poll = await readLatestMessages(session, { ...group, after: "1" });
+  expect(poll.backfill?.gap).toEqual({ before: "5", head: "5", stalled: true });
+  const older = () => fetchMessages({ ...group, expectedAccountId: account, maxMid: "5" });
+  await expect(older()).rejects.toMatchObject({ code: "HISTORY_UNAVAILABLE" });
+  expect(cursors).toEqual(["5"]);
+  stalled = false;
+  expect((await older()).messages.map(m => m.id)).toEqual(["1", "2", "3", "4"]);
+  expect(cursors).toEqual(["5", "5"]);
+});
+
+it("keeps a leading contact snapshot separate from the latest history window until the body arrives", async () => {
+  vi.useFakeTimers();
+  let summary = 5;
+  let head = 4;
+  const history = [1, 2, 3, 4, 5].map(row);
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.includes("contacts.json")) return Response.json({ contacts: [
+      { user: { id: group.id, type: 2, name: "group" }, message: row(summary), unread_count: 1 },
+    ] });
+    const params = new URL(input).searchParams;
+    const before = Number(params.get("max_mid"));
+    return Response.json({ messages: history.slice(0, head).filter(m => !before || +m.id < before)
+      .slice(-Number(params.get("count"))).reverse() });
+  });
+  try {
+    for (summary of [5, 5, 4]) {
+      await vi.advanceTimersByTimeAsync(4000);
+      await readContacts(session);
+      const poll = await readLatestMessages(session, { ...group, after: "1" });
+      expect(poll.newMessages.map(m => m.id)).toEqual(["1", "2", "3", "4"]);
+      expect(poll.backfill).toBeUndefined();
+      expect(status()).toMatchObject({ head: "4", connected: false, gaps: [{ after: "4", before: "5" }] });
+    }
+    resetStoreForTests();
+    const latest = await readMessages(session, { ...group, before: null, count: 2 });
+    expect(latest.messages.map(m => m.id)).toEqual(["3", "4"]);
+    const older = await readMessages(session, { ...group, before: latest.nextCursor, count: 2 });
+    expect(older.messages.map(m => m.id)).toEqual(["1", "2"]);
+    expect(cachedHistory(session, group, 0, 10).messages.at(-1)).toMatchObject({ id: "5", summaryOnly: true });
+    head = 5;
+    await vi.advanceTimersByTimeAsync(4000);
+    const confirmed = await readLatestMessages(session, { ...group, after: "4" });
+    expect(confirmed.newMessages.map(m => m.id)).toEqual(["1", "2", "3", "4", "5"]);
+    expect(confirmed.newMessages.at(-1)?.summaryOnly).toBeFalsy();
+    expect(status().connected).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([26, 46, 367])("brings a burst of %i rows back into the open conversation without replaying alerts", async total => {
+  vi.useFakeTimers();
+  const cursors: string[] = [];
+  const history = Array.from({ length: total }, (_, index) => row(index + 1));
+  Object.assign(history[2], { group_chat_xinfo: { at: 1 } });
+  const missingAnchor = total === 46;
+  let offline = false;
+  const onToast = vi.fn();
+  const controller = new ImController({ onToast, settings: {
+    soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: false,
+  } });
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.startsWith("/api/weibo/contacts")) return Response.json({
+      ok: true, accountId: account, upstream: { status: "ok", fetchedAt: 1 },
+      contacts: [{ user: { id: group.id, type: 2, name: "group" }, message: row(1), unread_count: 0 }],
+    });
+    if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
+    if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
+    const params = new URL(input).searchParams;
+    const cursor = params.get("max_mid")!;
+    cursors.push(cursor);
+    if (offline) throw new Error("offline");
+    const visible = cursors.length === 1 ? [row(1)] : missingAnchor && cursors.length <= 5 ? history.slice(1) : history;
+    return Response.json({ messages: visible.filter(m => cursor === "0" || +m.id < +cursor)
+      .slice(-Number(params.get("count"))).reverse() });
+  });
+  try {
+    controller.start();
+    const view = () => controller.getSnapshot().conversations[key];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view().messages.map(m => m.id)).toEqual(["1"]);
+    await vi.advanceTimersByTimeAsync(4500);
+    const alerts = onToast.mock.calls.length;
+    expect(alerts).toBe(20);
+    await vi.advanceTimersByTimeAsync(total === 26 ? 4000 : 16000);
+    if (total === 26) expect(cursors).toEqual(["0", "0", "7", "0"]);
+    expect(cachedHistory(session, group, 0, 400).messages).toHaveLength(total);
+    expect(view().messages.map(m => m.id)).toEqual(history.map(m => m.id));
+    expect(view().messages[2].group_chat_xinfo?.at).toBe(1);
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 20, hasMention: false });
+    expect(view().nextCursor).toBe("1");
+    if (missingAnchor) {
+      expect(cursors).toEqual(["0", "0", "27", "7", "2", "0", "0", "0", "0"]);
+      expect(status().status).toBe("incomplete");
+      expect(view().pollGap).toEqual({ before: "2", head: "46", stalled: true });
+      offline = true;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(view().pollGap?.stalled).toBe(true);
+      await controller.retryPollGap();
+      expect(view().pollGap?.stalled).toBe(true);
+      offline = false;
+      await vi.advanceTimersByTimeAsync(200);
+      await Promise.all([controller.retryPollGap(), controller.retryPollGap()]);
+      expect(status().connected).toBe(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(cursors.slice(9)).toEqual(["0", "2", "2", "0"]);
+      expect(view().messages.map(m => m.id)).toEqual(history.map(m => m.id));
+    }
+    expect(view().pollGap).toBeUndefined();
+    expect(view().pollAfter).toBe(String(total));
+    expect(onToast).toHaveBeenCalledTimes(alerts);
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
 
 it("upgrades the v16 cache once, serves malformed rows via desktop transport and repairs only received records", async () => {
   seed(1, 2, 3);

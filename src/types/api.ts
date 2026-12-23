@@ -54,11 +54,22 @@ export interface MessagesResponse {
   upstream: UpstreamStatus;
 }
 
+export interface PollGap {
+  /** The visible upper interval starts here. This is separate from normal history paging. */
+  before: string;
+  head: string;
+  stalled: boolean;
+}
+
 export interface PollResponse {
   ok: true;
   accountId: string;
   conversationKey: ConversationKey;
   newMessages: WeiboMessage[];
+  /** Older local rows recovered across a poll gap. These must not trigger live alerts. */
+  backfill?: { messages: WeiboMessage[]; resumeAfter: string | null; gap?: PollGap };
+  /** Raw boundary when polling an initially empty view. */
+  olderCursor?: string;
   upstream: UpstreamStatus;
 }
 

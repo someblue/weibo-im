@@ -42,15 +42,17 @@ function fixture(t, combined = false) {
     'const key=process.argv.at(-1).split("?")[0].slice("repos/example/test".length)',
     'if(process.env.OUTAGE && key==="/tags") process.exit(1)',
     'if(process.env.CHANGED_PR) data["/pulls"][0][0].head.sha="b".repeat(40)',
+    'if(process.env.NEW_MAIN) data["/git/ref/heads/main"].object.sha="c".repeat(40)',
     'if(process.env.CHANGED_T) data["/issues/comments"][0][1].body+="更新"',
     'if(process.env.CHANGED_P) data["/issues"][0][1].body="更新"',
+    'if(process.env.WITHDRAW) data["/issues/comments"][0][0].body="撤回提案"',
     'console.log(JSON.stringify(data[key]))',
   ].join("\n"));
   const env = { HOME: home, PATH: home, IM_MANAGER_TOKEN: digest("fake-env") };
   const cli = (cmd, input, extra = {}) => spawnSync(process.execPath, ["scripts/delivery.mjs", cmd, "--json"],
     { env: { ...env, ...extra }, encoding: "utf8", input: JSON.stringify(input ?? {}) });
-  const result = (cmd, input) => {
-    const proc = cli(cmd, input);
+  const result = (cmd, input, extra) => {
+    const proc = cli(cmd, input, extra);
     assert.equal(proc.status, 0, proc.stderr);
     return JSON.parse(proc.stdout);
   };
@@ -68,6 +70,7 @@ test("isolated CLI round trip with read-only GitHub double and real process rest
   assert.equal(cli("decide", approval, { IM_MANAGER_TOKEN: "" }).status, 1);
   const approved = result("decide", approval);
   assert.equal(approved.newDrafts.length, 1);
+  assert.equal(approved.result.receipts[0].main, initial.main);
   assert.equal(cli("once", {}, { OUTAGE: "1" }).status, 1);
   const restored = result("show");
   assert.equal(restored.cached, true);
@@ -84,6 +87,87 @@ test("isolated CLI round trip with read-only GitHub double and real process rest
   for (const cmd of ["confirm", "verify-pr", "accept", "handoff", "receipt", "review"]) {
     assert.equal(cli(cmd, {}, { IM_MANAGER_TOKEN: "" }).status, 1);
   }
+});
+
+test("the daily view reconciles original replies without rebasing a late offline decision", t => {
+  const { cli, result, revision } = fixture(t, true);
+  assert.equal(cli("init").status, 0);
+  const first = result("once");
+  const input = { pr: 9, revision, technical: first.sheet.rows.map(row =>
+    ({ number: row.number, plan: row.plan.hash, name: "验证" + row.number })) };
+  const original = result("prepare", input);
+  const id = original.sheet.id;
+  assert.match(original.brief, /本机无记录.*送达/);
+  const advanced = { NEW_MAIN: "1" };
+  const event = { source: "owner-session", event: digest("late"), sheet: id, reply: "同意 P2、T1，拒绝 T2" };
+  const late = result("decide", event, advanced);
+  assert.notEqual(late.main, first.main);
+  assert.deepEqual(late.newDrafts, []);
+  assert.equal(late.issues[0].state, "历史待核");
+  assert.equal(late.tasks[0].state, "历史待核");
+  assert.equal(late.issues[0].ownerDecision, null);
+  assert.equal(late.issues[0].reply.main, first.main);
+  const current = result("prepare", input);
+  assert.notEqual(current.sheet.id, id);
+  assert.deepEqual(current.decisions, []);
+  assert.deepEqual(current.responses.map(r => [r.label, r.status]), [
+    ["P1", "本机无记录"], ["P2", "已表态"], ["T1", "历史待核"], ["T2", "已表态"],
+  ]);
+  assert.match(current.brief, /待决定候选 P1 ·/);
+  assert.match(current.brief, /T2 .*拒绝/);
+  assert.doesNotMatch(current.brief, /可回复|已批离线验证/);
+  assert.equal(current.currentMain, late.main);
+  for (const r of current.responses.slice(1)) {
+    assert.equal(r.sheet, id);
+    assert.equal(r.registeredAt, late.result.date);
+  }
+  const archived = result("sheet", { id });
+  assert.deepEqual(archived.decisions, [late.result]);
+  assert.deepEqual(archived.sheet, original.sheet);
+  assert.equal(archived.originalBrief, original.originalBrief);
+  assert.equal(cli("decide", { ...event, sheet: current.sheet.id }, advanced).status, 1);
+  const replay = result("decide", event, advanced);
+  assert.deepEqual(replay.result, late.result);
+  assert.deepEqual(replay.work, []);
+  assert.deepEqual(replay.newDrafts, []);
+  const renewal = { source: "owner-session", event: digest("renew"), sheet: current.sheet.id, reply: "同意 P1、T1" };
+  assert.equal(cli("decide", renewal, { ...advanced, WITHDRAW: "1" }).status, 1);
+  assert.deepEqual(result("sheet", { id: current.sheet.id }).decisions, []);
+  assert.equal(result("show").directions[3], undefined);
+  const renewed = result("decide", renewal, advanced);
+  assert.deepEqual(renewed.result.receipts.map(r => r.kind), ["direction", "offline"]);
+  assert.equal(renewed.issues[0].reply.main, renewed.main);
+  assert.equal(renewed.issues[0].state, "已批离线验证");
+  assert.deepEqual(renewed.newDrafts, []);
+  assert.deepEqual(renewed.work, []);
+  assert.equal(result("decide", event, advanced).issues[0].receipt, renewed.issues[0].receipt);
+  assert.deepEqual(result("sheet", { id }).decisions, [late.result]);
+  assert.deepEqual(result("sheet", { id: current.sheet.id }).decisions, [renewed.result]);
+  const duplicate = { source: "owner-session", event: digest("same main"),
+    sheet: result("prepare", input).sheet.id, reply: "拒绝 P1，同意 T1" };
+  assert.equal(cli("decide", duplicate, advanced).status, 1);
+  assert.equal(result("show").directions[3].action, "批准");
+  const changed = result("once", {}, { ...advanced, CHANGED_P: "1", WITHDRAW: "1" });
+  assert.equal(changed.directions[2].status, "历史待核");
+  assert.equal(changed.issues[0].reply.status, "历史待核");
+  assert.equal(changed.issues[0].ownerDecision, null);
+  const withdrawn = result("decide", renewal, { ...advanced, WITHDRAW: "1" });
+  assert.equal(withdrawn.issues[0].ownerDecision, null);
+  assert.equal(withdrawn.issues[0].reply.status, "历史待核");
+  assert.equal(cli("prepare", input).status, 1);
+  assert.match(result("sheet", { id }).brief, /历史待核 · 提案撤回或缺失/);
+  const pr = result("once", {}, { CHANGED_PR: "1" });
+  assert.equal(pr.directions[2].status, "历史待核");
+  assert.equal(result("show").directions[2].status, "历史待核");
+
+  const fresh = fixture(t, true);
+  assert.equal(fresh.cli("init", {}, { IM_MANAGER_TOKEN: "" }).status, 0);
+  fresh.result("once");
+  const rebuilt = fresh.result("prepare", input);
+  assert.equal(rebuilt.sheet.id, id);
+  assert.deepEqual(rebuilt.decisions, []);
+  assert(rebuilt.responses.every(r => r.status === "本机无记录"));
+  assert.doesNotMatch(rebuilt.brief, /未送|重发|已表态/);
 });
 
 test("one combined event checks both entire originals, rolls back together and never grants implementation", t => {
@@ -121,6 +205,11 @@ test("one combined event checks both entire originals, rolls back together and n
   assert.equal(approved.issues.find(i => i.number === 5).state, "已批离线验证");
   assert.equal(approved.issues.find(i => i.number === 8).state, "拒绝");
   assert.equal(approved.directions[2].action, "暂缓");
+  const again = result("prepare", input);
+  assert(again.responses.every(r => r.status === "已表态" && r.sheet === sheet.id));
+  assert.doesNotMatch(again.brief, /待决定|可回复/);
+  assert.match(again.brief, /暂缓/);
+  assert.equal(result("sheet", { id: sheet.id }).originalBrief, packet.originalBrief);
   assert.deepEqual(approved.newDrafts, []);
   assert.deepEqual(result("decide", event).result, approved.result);
   assert.equal(cli("decide", { ...event, reply: "同意 T1" }).status, 1);

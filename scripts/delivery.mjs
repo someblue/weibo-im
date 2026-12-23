@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { collect, github, history, run, remoteName } from "./delivery/github.mjs";
 import { refresh, brief, schema } from "./delivery/manager.mjs";
-import { freezeSheet, prepare, hash, sheetText } from "./delivery/decisions.mjs";
+import { freezeSheet, prepare, hash, checklist, reconcileReplies } from "./delivery/decisions.mjs";
 import { acceptance } from "./delivery/review.mjs";
 import { observe } from "./delivery/handoff.mjs";
 import { transact } from "./delivery/store.mjs";
@@ -49,6 +49,9 @@ try {
         state.report.release = "旧快照，先重新对账";
         acceptance(state, state.report);
       }
+      if (["show", "sheet", "prepare"].includes(command) && state.report?.issues) {
+        reconcileReplies(state, state.report);
+      }
       if (command === "show") {
         assert(state.report);
         return { ...state.report, cached: true, newDrafts: [] };
@@ -57,8 +60,8 @@ try {
       if (command === "sheet" || command === "prepare") {
         const report = state.report;
         if (command === "sheet" && input.id === undefined) {
-          return { cached: true, sheets: Object.values(state.sheets ?? {}).map(({ id, kind, at, revision, rows }) =>
-            ({ id, kind, at, revision, count: rows.length })) };
+          return { cached: true, sheets: Object.values(state.sheets ?? {}).map(({ id, kind, at, main, revision, rows }) =>
+            ({ id, kind, at, main, revision, count: rows.length })) };
         }
         const sheet = command === "prepare" ? prepare(state, report, input) :
           hash(input.id) && state.sheets[input.id];
@@ -68,14 +71,14 @@ try {
           const receipts = event.receipts?.filter(r => r.parent === sheet.id) ?? [];
           return receipts.length ? [{ ...event, receipts }] : [];
         });
-        const combined = sheet.kind === "combined" ? { brief: sheetText(sheet),
+        const combined = sheet.kind === "combined" ? {
           originals: { P: state.sheets[sheet.parents.P], T: state.sheets[sheet.parents.T] } } : {};
-        return { sheet, decisions, ...combined, cached: true, upgradeRequired: !!report.upgradeRequired };
+        return { sheet, decisions, ...combined, ...checklist(sheet, report), cached: true, upgradeRequired: !!report.upgradeRequired };
       }
       const source = collect();
       return refresh(source, history(source.releases[0], source.main), state, command, input);
     });
-    if (option !== "--json" && report.sheet && !report.issues) console.log(sheetText(report.sheet));
+    if (option !== "--json" && report.brief) console.log(report.brief);
     else if (option === "--json" || !report.issues) console.log(JSON.stringify(report));
     else console.log((report.cached ? "离线快照，仅供核查\n" : "") + brief(report));
   } else {
@@ -85,6 +88,7 @@ try {
 } catch (error) {
   // Neither GitHub payloads nor subprocess errors belong in logs.
   console.error(error.errcode === 5 ? "另一轮正在执行，请稍后重试。" :
+    command === "prepare" ? "未生成新表。检查原提案、研究提交和最新快照，按原 ID 用 sheet --json 查历史回执。" :
     "未完成，保留原状态待核实。检查 doctor、完整分页、采集期间变更、批复权限或证据格式。");
   process.exitCode = 1;
 }

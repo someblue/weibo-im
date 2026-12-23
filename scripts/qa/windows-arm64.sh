@@ -263,7 +263,13 @@ Write-Output 'QA_OK'
 
 POWERSHELL
   } | prlctl exec "$vm" --current-user powershell.exe -NoProfile -NonInteractive -Command - |
-    tr -d '\r' | awk '{print} END {exit ($0 != "QA_OK")}'
+    awk '
+      { sub(/\r+$/, "") }
+      $1 == "STOP" { failed = 1 }
+      $1 == "QA_OK" { seen++; next }
+      { print }
+      END { exit (failed || seen != 1 || $0 != "QA_OK") }
+    '
 }
 
 case "$action:$#" in
@@ -278,11 +284,12 @@ case "$action:$#" in
     ;;
   verify:2) prepare_payload "$2"; check_stage "$stage_seal" ;;
   prepare:2)
-    guest preflight | sed '/^QA_OK$/d'
+    guest preflight
     prepare_payload "$2"
-    guest prepare | sed '/^QA_OK$/d'
+    guest prepare
     check_stage "$stage_seal"
-    echo QA_OK
     ;;
   *) echo "Usage: $0 [probe|selftest|prelaunch|inspect|verify RELEASE_DIR|prepare RELEASE_DIR|files --dedicated|backup --dedicated|check-save BYTES SHA256]" >&2; exit 2 ;;
 esac
+# Publish success only after every guest call and any Mac cleanup succeeded.
+if [[ $action != verify ]]; then echo QA_OK; fi

@@ -29,14 +29,31 @@ case "$0" in
     if [[ $fault == asset ]]; then mv "$asset" "$HOME/preserved"; cp "$HOME/preserved" "$asset"; fi
     [[ $mode == verify ]] || exit 0 ;;
   */prlctl)
-    [[ $mode == prepare ]] || exit 90
+    [[ $mode != verify ]] || exit 90
     if [[ $1 == status ]]; then echo 'VM running'; exit 0; fi
     input=$(cat)
+    if [[ $input == *"\$mode = 'selftest'"* ]]; then
+      printf 'REJECT public-parent\r\nPASS fixture-removed\r\n'
+      case $fault in
+        missing) exit 0 ;;
+        duplicate) echo QA_OK ;;
+        stop) echo 'STOP synthetic-fixture' ;;
+      esac
+      printf 'QA_OK\r\n'
+      [[ $fault != nonzero ]] || exit 1
+      if [[ $fault == trailing ]]; then echo 'PASS fixture-removed'; fi
+      exit 0
+    fi
+    printf '%s\r\n' '{"downloads":"shared","documents":"shared","backup":"shared"}' '{"cpu":12,"apps":0}'
     if [[ $input == *"\$mode = 'preflight'"* ]]; then
       [[ $fault != preflight ]] || exit 1
-      echo QA_OK; exit 0
+      if [[ $fault == preflight-duplicate ]]; then echo QA_OK; fi
+      if [[ $fault == preflight-stop ]]; then echo 'STOP fresh-guest-required'; fi
+      printf 'QA_OK\r\n'; exit 0
     fi
     [[ $input == *"\$mode = 'prepare'"* && $fault != transfer ]] || exit 1
+    if [[ $fault == prepare-duplicate ]]; then echo QA_OK; fi
+    if [[ $fault == prepare-stop ]]; then echo 'STOP prepare'; fi
     echo QA_OK ;;
 esac
 for root in "$HOME"/Downloads/weibo-qa.*; do
@@ -70,14 +87,16 @@ class StageTest(unittest.TestCase):
                                     hashlib.sha256(NAMES).hexdigest())
             (home / 'qa.sh').write_text(script)
             (home / 'windows-arm64-paths.ps1').touch()
+            (home / 'windows-arm64-selftest.ps1').touch()
             for tool in ('prlctl', '7zz', 'tar'):
                 (home / tool).write_text(STUB)
                 (home / tool).chmod(0o700)
-            result = subprocess.run(['/bin/bash', 'qa.sh', mode, '.'], cwd=temp, capture_output=True,
+            args = ['/bin/bash', 'qa.sh', mode] + ([] if mode == 'selftest' else ['.'])
+            result = subprocess.run(args, cwd=temp, capture_output=True,
                                     env=dict(HOME=temp, PATH=temp + ':/usr/bin:/bin',
                                              mode=mode, fault=fault, asset=ASSET))
             entries = list(downloads.iterdir())
-            if fault in ('ok', 'preflight'):
+            if mode == 'selftest' or fault == 'ok' or fault.startswith('preflight'):
                 self.assertEqual(entries, [])
             else:
                 self.assertEqual(len(entries), 1, 'unexpected cleanup')
@@ -100,7 +119,24 @@ class StageTest(unittest.TestCase):
                 if fault != 'digest':
                     self.assertTrue((root / 'payload/weibo-im.exe').is_file())
             self.assertEqual(result.returncode == 0, fault == 'ok', result.stderr)
-            self.assertEqual(result.stdout.splitlines().count(b'QA_OK'), int(mode == 'prepare' and fault == 'ok'))
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines.count(b'QA_OK'), int(mode != 'verify' and fault == 'ok'))
+            if mode == 'selftest' and fault == 'ok':
+                self.assertEqual(lines, [b'REJECT public-parent', b'PASS fixture-removed', b'QA_OK'])
+            if mode == 'prepare' and fault == 'ok':
+                self.assertEqual(lines.count(b'{"cpu":12,"apps":0}'), 2)
+                self.assertEqual(lines[-1], b'QA_OK')
+            if fault.endswith('stop'):
+                self.assertTrue(any(line.startswith(b'STOP ') for line in lines))
+
+    def test_receipts(self):
+        for fault in ('ok', 'missing', 'duplicate', 'stop', 'nonzero', 'trailing'):
+            with self.subTest(fault=fault):
+                self.run_case('selftest', fault)
+        for phase in ('preflight', 'prepare'):
+            for fault in ('duplicate', 'stop'):
+                with self.subTest(phase=phase, fault=fault):
+                    self.run_case('prepare', phase + '-' + fault)
 
     def test_stage(self):
         for mode in ('verify', 'prepare'):

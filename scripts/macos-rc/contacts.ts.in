@@ -1,0 +1,17 @@
+import { reject } from "@/server/dm-scope";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(request?: Request) {
+  if (!request) return new Response(null, { status: 403 });
+  const blocked = await reject(request, "contacts");
+  if (blocked) return blocked;
+  return Response.json({
+    ok: true, accountId: "uid:" + process.env.WEIBO_QA_OWNER,
+    contacts: [{
+      user: { id: process.env.WEIBO_QA_PEER, name: "授权测试私聊", type: 1 },
+      unread_count: 0, isMuted: true, message: {},
+    }],
+    upstream: { status: "ok", fetchedAt: null },
+  }, { headers: { "Cache-Control": "no-store" } });
+}

@@ -1,0 +1,72 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { DEFAULT_SETTINGS } from "@/client/im/notifications";
+import { useImController } from "@/client/im/useImController";
+import { MessagePane } from "@/components/im/MessagePane";
+import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
+
+export default function Home() {
+  const [stopped, setStopped] = useState("");
+  useEffect(() => {
+    const stop = () => setStopped(window.__dmQA?.stopped || "验收已锁停");
+    if (window.__dmQA?.stopped) stop();
+    window.addEventListener("dm-qa-stop", stop);
+    return () => window.removeEventListener("dm-qa-stop", stop);
+  }, []);
+  return stopped ? <main role="alert">{stopped}。请退出并核对，勿重发。</main> : <Conversation />;
+}
+
+function Conversation() {
+  const composer = useRef<ComposerActions>(null);
+  const { accountId, selectedKey, selectedContact, contactsError, activeState, locateQuote, loadHistory,
+    extendHistory, retryPollGap, retryActiveConversationMessages, sendMessage } = useImController({
+    settings: { ...DEFAULT_SETTINGS, doNotDisturb: true, desktopNotification: false, soundEnabled: false },
+    onToast: () => {},
+  });
+  const send = !!accountId && window.__dmQA?.send === true;
+  if (contactsError) return <main role="alert">验证未通过，已停止显示私聊。请退出并重新核对。</main>;
+  if (!selectedKey || !selectedContact) return <main>正在核对测试范围…</main>;
+  return (
+    <main className="flex h-screen flex-col overflow-hidden bg-background">
+      <header className="flex justify-between px-4 py-2">
+        <span>隔离验收 · 仅指定私聊 · {send ? "可发文字" : "只读"}</span>
+        <button type="button" onClick={() => void retryActiveConversationMessages()}>刷新当前私聊</button>
+      </header>
+      <MessagePane
+        key={selectedKey}
+        accountId={accountId}
+        conversationKey={selectedKey}
+        contact={selectedContact}
+        messages={activeState.messages}
+        loading={activeState.loading}
+        loadingHistory={activeState.loadingHistory}
+        hasMoreHistory={activeState.hasMoreHistory}
+        nextCursor={activeState.nextCursor}
+        error={activeState.error}
+        historyError={activeState.historyError}
+        pollGap={activeState.pollGap}
+        retryingGap={activeState.retryingGap}
+        onRetryGap={retryPollGap}
+        backfillRevision={activeState.backfillRevision}
+        readState={activeState.readState}
+        readError={activeState.readError}
+        initialUnreadCount={activeState.initialUnreadCount}
+        openingLatestId={activeState.openingLatestId}
+        searchExtending={activeState.searchExtending}
+        searchExtendError={activeState.searchExtendError}
+        onReply={message => composer.current?.reply(message)}
+        locateQuote={locateQuote}
+        onLoadHistory={loadHistory}
+        onExtendHistory={() => void extendHistory()}
+        onSaveDesktopReminder={() => {}}
+        onBannerFilterSaved={() => {}}
+        onToggleMute={() => {}}
+        onMarkRead={() => {}}
+        readBlockedReason="验收模式不发送已读回执"
+        onRetryMessages={retryActiveConversationMessages}
+      />
+      {send && <MessageComposer ref={composer} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />}
+    </main>
+  );
+}

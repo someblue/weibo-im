@@ -1,0 +1,24 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export function readPrivateSession(file: string) {
+  const owner = process.getuid?.();
+  const profile = path.dirname(file);
+  if (!owner || !file.endsWith("/Library/Application Support/com.someblue.weibo-im.rc2.local/weibo-session.json") ||
+      path.resolve(file) !== file || file !== process.env.WEIBO_SESSION_FILE || process.env.WEIBO_COOKIE) throw Error("Invalid login path");
+  let dir = "/";
+  for (const part of profile.split("/").filter(Boolean)) {
+    dir = path.join(/* turbopackIgnore: true */ dir, part);
+    const meta = fs.lstatSync(dir);
+    if (!meta.isDirectory() || (dir === profile && (meta.uid !== owner || (meta.mode & 0o777) !== 0o700))) throw Error("Unsafe login directory");
+  }
+  const check = (s: fs.Stats) => s.isFile() && s.uid === owner && s.nlink === 1 && (s.mode & 0o777) === 0o600;
+  const before = fs.lstatSync(file);
+  if (!check(before)) throw Error("Unsafe session metadata");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (!check(opened) || before.ino !== opened.ino || before.dev !== opened.dev) throw Error("Session changed");
+    return fs.readFileSync(fd, "utf8");
+  } finally { fs.closeSync(fd); }
+}

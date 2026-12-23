@@ -1,0 +1,228 @@
+import { getServerSession, type ServerSession } from "@/server/weibo/session";
+import type { RawWeiboMsg } from "@/server/weibo/normalize";
+import { referenceId } from "@/server/weibo/normalize";
+import { strictJson } from "@/server/qa-json";
+
+const state = globalThis as typeof globalThis & {
+  dmQA?: { session: ServerSession; peer: string; until: number };
+  dmQAStopped?: boolean;
+  dmQAAttempt?: { messageId?: string; confirmed?: boolean };
+};
+const valid = (uid?: string): uid is string => !!uid && /^[1-9]\d{0,19}$/.test(uid);
+const expired = () => !(Date.now() < Number(process.env.WEIBO_QA_DEADLINE));
+
+// Monotonic for this Node process. A page reload, later successful probe or timer cannot clear it.
+function lock() {
+  state.dmQAStopped = true;
+  delete state.dmQA;
+}
+export function stop(): never {
+  lock();
+  throw Error("DM scope stopped");
+}
+function denied(sent = false) {
+  lock();
+  return Response.json({ ok: false, ...(sent && { attempted: true, messageId: state.dmQAAttempt?.messageId }),
+    error: sent ? { code: "UPSTREAM_UNCONFIRMED", message: "已尝试发送，回执未确认，请勿重发" }
+      : { code: "ACCOUNT_MISMATCH", message: "验收已锁停，请退出并重新核对" } },
+    { status: sent ? 502 : 403, headers: { "Cache-Control": "no-store" } });
+}
+
+export function beginAttempt() {
+  if (state.dmQAAttempt || state.dmQAStopped || expired()) stop();
+  state.dmQAAttempt = {};
+}
+
+export function confirmAttempt(row: RawWeiboMsg, ambiguous: boolean, replyTo?: string) {
+  const attempt = state.dmQAAttempt;
+  if (!attempt || ambiguous) stop();
+  attempt.messageId = referenceId(row.id);
+  if (!attempt.messageId || attempt.messageId === replyTo) stop();
+  assertMembers(row, true);
+  const envelope = (field: unknown) => typeof field === "string" ? object(strictJson(field)) : object(field);
+  const refs = [row.source_msg_id, row.source_mid, row.source_msg?.id, row.source_msg?.mid];
+  for (const field of [row.extensions, row.annotations]) {
+    if (field == null || field === "") continue;
+    const data = envelope(field);
+    assertThread(data);
+    refs.push(data.source_msg_id, data.source_mid);
+  }
+  if (refs.some(value => value !== undefined && (!replyTo || referenceId(value) !== replyTo))) stop();
+  attempt.confirmed = true;
+}
+
+export function finish(response: Response, sending: boolean) {
+  if (sending && state.dmQAAttempt) {
+    if (!response.ok || !state.dmQAAttempt.confirmed || state.dmQAStopped || expired()) return denied(true);
+    delete state.dmQAAttempt;
+  }
+  return state.dmQAStopped || expired() || [401, 403, 409].includes(response.status) ? denied() : response;
+}
+
+// Read only the signed-in account in the existing home-page probe. No contacts request.
+export function signedInUid(html: string) {
+  const parts = html.split(/window\.\$CONFIG\s*=\s*(?=\{)/);
+  if (parts.length !== 2 || parts[1][0] !== "{") return;
+  let depth = 0, quoted = false;
+  for (let i = 0; i < parts[1].length; i++) {
+    const c = parts[1][i];
+    if (quoted && c === "\\") { i++; continue; }
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (c === "{") depth++;
+    if (c === "}" && --depth === 0) {
+      const config = strictJson(parts[1].slice(0, i + 1)) as Record<string, unknown>;
+      const user = config.user as Record<string, unknown>;
+      const uid = user?.idstr;
+      if (typeof uid === "string" && valid(uid) &&
+          [user.id, user.uid, user.uidstr, config.uid].every(v => v === undefined || referenceId(v) === uid)) return uid;
+      return;
+    }
+  }
+}
+
+async function verify(session: ServerSession) {
+  const response = await fetch("https://weibo.com/", {
+    redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
+    headers: { Cookie: session.cookie, Referer: "https://weibo.com/", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" },
+  });
+  if (response.status !== 200 || !response.body) return false;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 1024 * 1024) return false;
+      chunks.push(value);
+    }
+  } finally { await reader.cancel(); }
+  return signedInUid(Buffer.concat(chunks).toString("utf8")) === session.ownUserId;
+}
+
+function authorizedTarget(request: Request, route: string, peer: string, account: string) {
+  const url = new URL(request.url);
+  const q = url.searchParams;
+  if (url.pathname !== "/api/weibo/" + route || [...q.keys()].some(k => q.getAll(k).length !== 1)) return false;
+  const only = (...keys: string[]) => [...q.keys()].every(k => keys.includes(k));
+  if (route === "send") return request.method === "POST" && only() && process.env.WEIBO_QA_SEND_TEXT === "1" &&
+    request.headers.get("origin") === "http://127.0.0.1:" + process.env.PORT &&
+    request.headers.get("content-type")?.split(";")[0] === "application/json";
+  if (request.method !== "GET") return false;
+  if (route === "contacts") return only();
+  if (route === "messages") return only("id", "isGroup", "count", "maxMid") && q.get("id") === peer && q.get("isGroup") === "false";
+  if (route === "poll") return only("activeId", "isGroup", "sinceTime", "after", "gapBefore", "gapHead") &&
+    q.get("activeId") === peer && q.get("isGroup") === "false";
+  return (route === "timeline" || route === "quote-record") &&
+    only("accountId", "conversationKey", "messageId", "direction", "upstream", "resolveReply") &&
+    q.get("accountId") === account && q.get("conversationKey") === "dm:" + peer;
+}
+
+export async function reject(request: Request, route: string): Promise<Response | undefined> {
+  try {
+    if (state.dmQAStopped || expired()) return denied();
+    const { WEIBO_QA_OWNER: owner, WEIBO_QA_PEER: peer, WEIBO_QA_GATE: gate } = process.env;
+    if (!valid(owner) || !valid(peer) || owner === peer || !gate || !/^[0-9a-f]{32}$/.test(gate) ||
+        request.headers.get("x-dm-qa") !== gate || request.headers.get("host") !== "127.0.0.1:" + process.env.PORT ||
+        process.env.WEIBO_IM_DB !== ":memory:" || !authorizedTarget(request, route, peer, "uid:" + owner)) return denied();
+    if (route === "send") {
+      const body = strictJson(await request.clone().text()) as Record<string, unknown>;
+      if (body?.accountId !== "uid:" + owner || body?.conversationKey !== "dm:" + peer ||
+          typeof body?.text !== "string" || !body.text.trim() || state.dmQAAttempt ||
+          (body.replyTo !== undefined && (typeof body.replyTo !== "string" || !referenceId(body.replyTo))) ||
+          Object.keys(body).some(k => !["accountId", "conversationKey", "text", "replyTo"].includes(k))) return denied();
+    }
+    const prior = state.dmQA;
+    const session = getServerSession();
+    if (!session || session.ownUserId !== owner || session.accountId !== "uid:" + owner ||
+        (prior && (prior.session.cookie !== session.cookie || prior.peer !== peer))) {
+      return denied();
+    }
+    if (!prior || prior.until <= Date.now() || route === "send") {
+      if (state.dmQAStopped || !await verify(session) || state.dmQAStopped || expired()) return denied();
+      state.dmQA = { session, peer, until: Date.now() + 60_000 };
+    }
+    assertTarget(session.cookie, peer);
+  } catch { return denied(); }
+}
+
+// Re-check after queuing and immediately before upstream access, including background paging.
+export function assertTarget(cookie: string, peer: string, sending = false) {
+  if (state.dmQAStopped || expired()) stop();
+  const grant = state.dmQA;
+  const active = getServerSession();
+  if (!grant || !active || grant.until <= Date.now() || grant.peer !== peer || peer !== process.env.WEIBO_QA_PEER ||
+      active.ownUserId !== process.env.WEIBO_QA_OWNER || grant.session.accountId !== active.accountId ||
+      cookie !== active.cookie || cookie !== grant.session.cookie || (sending && process.env.WEIBO_QA_SEND_TEXT !== "1")) {
+    stop();
+  }
+}
+
+type Fields = Record<string, unknown>;
+function object(value: unknown): Fields {
+  if (!value || typeof value !== "object" || Array.isArray(value)) stop();
+  return value as Fields;
+}
+
+// Every supplied identifier must be canonical and agree, including nested and string aliases.
+function consistent(...values: unknown[]) {
+  const ids = values.filter(value => value !== undefined).map(referenceId);
+  if (ids.some(id => !id || id !== ids[0])) stop();
+  return ids[0];
+}
+
+function participant(value: unknown) {
+  if (value === undefined) return;
+  const actor = object(value);
+  const id = consistent(actor.id, actor.idstr, actor.uid, actor.uidstr);
+  assertThread(actor);
+  if (!id || actor.type === 2 || actor.type === "2") stop();
+  return id;
+}
+
+export function assertThread(value: unknown) {
+  const row = object(value);
+  const peer = process.env.WEIBO_QA_PEER;
+  if (["gid", "gidstr", "group_id", "group_idstr", "groupId", "group_chat_xinfo", "group_chat_message_type"].some(k => k in row) ||
+      [row.isGroup, row.is_group].some(v => v !== undefined && v !== false && v !== "false" && v !== 0 && v !== "0") ||
+      [row.conversationKey, row.conversation_key].some(v => v !== undefined && v !== "dm:" + peer) ||
+      [row.conversation_id, row.peer_id].some(v => v !== undefined && referenceId(v) !== peer) ||
+      (row.accountId !== undefined && row.accountId !== "uid:" + process.env.WEIBO_QA_OWNER)) stop();
+}
+
+export function assertMembers(row: RawWeiboMsg, outgoing = false) {
+  assertThread(row);
+  const owner = process.env.WEIBO_QA_OWNER;
+  const peer = process.env.WEIBO_QA_PEER;
+  const sender = consistent(row.sender_id, row.sender_idstr, row.from_uid, row.from_uidstr,
+    participant(row.sender), participant(row.from_user));
+  const recipient = consistent(row.recipient_id, row.recipient_idstr, row.to_uid, row.to_uidstr,
+    participant(row.recipient), participant(row.to_user));
+  if (!owner || !peer || !referenceId(row.recipient_id) ||
+      ![row.sender_id, row.from_uid, row.sender?.id, row.from_user?.id].some(v => referenceId(v) === sender) ||
+      !consistent(row.id, row.mid, row.idstr, row.midstr) ||
+      !((sender === owner && recipient === peer) || (!outgoing && sender === peer && recipient === owner))) stop();
+  if (row.source_msg !== undefined) {
+    const source = object(row.source_msg);
+    if (!consistent(row.source_msg_id, row.source_mid, source.id, source.idstr, source.mid, source.midstr)) stop();
+    if (Object.keys(source).some(k => !["id", "mid", "idstr", "midstr"].includes(k))) assertMembers(source);
+  }
+}
+
+// Check the final protocol destination as well as the route that selected it.
+export function assertUpstream(target: string, cookie: string, form?: URLSearchParams | FormData) {
+  const url = new URL(target);
+  const peer = process.env.WEIBO_QA_PEER;
+  const prefix = "https://api.weibo.com/webim/2/direct_messages/";
+  const toPeer = (q: URLSearchParams) => [...q.keys()].every(k => q.getAll(k).length === 1) && q.get("uid") === peer;
+  if (peer && !form && url.origin + url.pathname === prefix + "conversation.json" && toPeer(url.searchParams) &&
+      url.searchParams.get("is_include_group") === "0") return assertTarget(cookie, peer);
+  if (peer && target === prefix + "new.json" && form instanceof URLSearchParams && toPeer(form) &&
+      form.get("text")?.trim() && [...form.keys()].every(k =>
+        ["source", "is_encoded", "uid", "text", "decodetime", "extensions", "source_msg_id"].includes(k))) {
+    return assertTarget(cookie, peer, true);
+  }
+  stop();
+}

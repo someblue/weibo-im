@@ -2,9 +2,9 @@
 
 源码通过 Git main 交付，不再使用覆盖源码 zip。旧源码包清单已移除，以免被误认为当前产物。
 
-每个需求在现有 Orca dev 工作区内建立独立分支，经独立验收、CI 和审查，通过关联 Issue 的 PR 合入 `main`。合入后在 Issue 回写结果，再推进下一项。完整流程见[协作与交付流程](docs/development-workflow.md)。
+换机或接手从[研发管理手册](docs/delivery.md)开始。每项需求使用隔离工作区和独立分支，经独立验收、CI 和审查，通过关联 Issue 的 PR 合入 `main`。合入后回写 Issue，按集成候选重新审计和回归。完整流程见[协作与交付流程](docs/development-workflow.md)。
 
-交付形态只有 macOS 桌面 App：用户装 `.app`、在 App 内点「登录微博」完成登录，没有浏览器入口，也不需要手工放置会话文件。
+桌面发布平台和安装包以[版本与发布](docs/releasing.md)为准。用户在 App 内点「登录微博」完成登录，无需手工放置会话文件。
 
 - 安装、登录与桌面构建：`README.md`。
 - 当前桌面运行时：`docs/adr/0002-desktop-runtime.md`。

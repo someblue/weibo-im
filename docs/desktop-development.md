@@ -82,7 +82,7 @@ pnpm test:desktop
 
 启动验收 App 或操作原生窗口前，先按[桌面验收的输入边界](development-workflow.md#桌面验收的输入边界)选择操作方式。
 
-在现有 Orca dev 工作区从已同步的目标基线创建需求分支。独立验收后，通过关联 Issue 的 PR 审查、合入并同步基线。分工及交付要求见 [AGENTS.md](../AGENTS.md) 和[协作与交付流程](development-workflow.md)。
+在 Manager 分配的隔离工作区从已同步的目标基线创建需求分支。独立验收后，通过关联 Issue 的 PR 审查、合入并同步基线。分工及交付要求见 [AGENTS.md](../AGENTS.md) 和[协作与交付流程](development-workflow.md)。
 
 ```bash
 pnpm dev

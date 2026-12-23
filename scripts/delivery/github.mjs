@@ -1,0 +1,138 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { strict as assert } from "node:assert";
+
+export const project = 1356000418;
+export const digest = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+export const sha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+
+export function run(program, args, input) {
+  return execFileSync(program, args, {
+    input, encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+  });
+}
+
+export function remoteName() {
+  const remote = run("git", ["remote", "get-url", "origin"]).trim();
+  const name = /^(?:git@github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([\w-]+\/[\w.-]+?)(?:\.git)?$/.exec(remote)?.[1];
+  assert(name);
+  return name;
+}
+
+export function github() {
+  const name = remoteName();
+  function api(path = "", paged = false) {
+    const flags = paged ? ["--paginate", "--slurp"] : [];
+    return JSON.parse(run("gh", ["api", "--hostname", "github.com", "--method", "GET",
+      ...flags, "repos/" + name + path]));
+  }
+  const repo = api();
+  assert(repo.id === project && repo.default_branch === "main" && repo.full_name.toLowerCase() === name.toLowerCase());
+  api.repository = repo.full_name;
+  return api;
+}
+
+function unique(rows, key) {
+  assert(rows.every(row => Number.isSafeInteger(row[key]) && row[key] > 0));
+  assert.equal(new Set(rows.map(row => row[key])).size, rows.length);
+  return rows;
+}
+
+function docsOnly(pr) {
+  if (!sha(pr.base.sha)) return false;
+  try {
+    const paths = run("git", ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z",
+      pr.base.sha + "..." + pr.head.sha]).split("\0").filter(Boolean);
+    return paths.length > 0 && paths.every(p => p.startsWith("docs/") || /^[^/]+\.md$/.test(p));
+  } catch {
+    return false;
+  }
+}
+
+// Always reconcile open AND closed records. Counts and a second index read catch
+// common races (including page shifts) without relying on an updated_at cursor.
+export function collect(api = github()) {
+  const head = () => api("/git/ref/heads/main").object.sha;
+  const main = head();
+  assert(sha(main));
+  function list(path) {
+    const pages = api(path + (path.includes("?") ? "&" : "?") + "per_page=100", true);
+    assert(pages.length && pages.every(Array.isArray));
+    return pages.flat();
+  }
+  const index = () => unique(list("/issues?state=all&sort=created&direction=asc"), "number");
+  const records = index();
+  const discussions = unique(list("/issues/comments"), "id");
+  const prs = unique(list("/pulls?state=all"), "number");
+  const comments = new Map(records.map(row => [row.number, []]));
+  for (const row of discussions) {
+    assert(typeof row.body === "string" && Number.isFinite(Date.parse(row.updated_at)));
+    comments.get(Number(row.issue_url.split("/").at(-1))).push(row);
+  }
+  for (const row of records) {
+    assert(["closed", "open"].includes(row.state) && typeof row.title === "string");
+    assert.equal(row.comments, comments.get(row.number).length);
+    comments.get(row.number).sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id - b.id);
+  }
+  assert.equal(records.filter(row => row.pull_request).length, prs.length);
+  for (const pr of prs) {
+    const row = records.find(r => r.number === pr.number);
+    assert(row.pull_request && row.state === pr.state && row.pull_request.merged_at === pr.merged_at);
+    assert(sha(pr.head.sha) && (!pr.merged_at || sha(pr.merge_commit_sha)));
+    pr.docsOnly = docsOnly(pr);
+    if (pr.state === "open") {
+      const reviews = unique(list("/pulls/" + pr.number + "/reviews"), "id");
+      const pages = api("/commits/" + pr.head.sha + "/check-runs?per_page=100", true);
+      const checks = unique(pages.flatMap(p => p.check_runs), "id");
+      assert.equal(checks.length, pages[0].total_count);
+      assert(checks.every(c => c.head_sha === pr.head.sha));
+      pr.followup = {
+        number: pr.number, head: pr.head.sha, draft: !!pr.draft,
+        checks: checks.map(c => ({ id: c.id, ok: c.status === "completed" && c.conclusion === "success",
+          pending: c.status !== "completed" })),
+        reviews: reviews.map(r => ({ id: r.id, current: r.commit_id === pr.head.sha,
+          changesRequested: r.state === "CHANGES_REQUESTED" })),
+      };
+    }
+  }
+  const tags = new Map(list("/tags").map(t => [t.name, t.commit.sha]));
+  const releases = list("/releases")
+    .filter(r => !r.draft && !r.prerelease && r.published_at && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
+    .map(r => ({ tag: r.tag_name, sha: tags.get(r.tag_name) ?? null, published: r.published_at,
+      assets: r.assets.length, manifest: r.assets.some(a => a.name === "latest.json"),
+      checksums: r.assets.some(a => a.name === "SHA256SUMS") }))
+    .sort((a, b) => b.published.localeCompare(a.published));
+  assert(releases.every(r => r.sha === null || sha(r.sha)));
+  const pages = api("/actions/runs?head_sha=" + main + "&event=push&per_page=100", true);
+  const runs = pages.flatMap(page => page.workflow_runs);
+  assert.equal(runs.length, pages[0].total_count);
+  const ci = ["ci", "backup-exchange"].map(workflow => {
+    const run = runs.filter(r => r.path === ".github/workflows/" + workflow + ".yml" &&
+      r.head_sha === main && r.head_branch === "main" && r.event === "push")
+      .sort((a, b) => b.id - a.id)[0];
+    return { workflow, id: run?.id ?? null, ok: run?.conclusion === "success" && run.status === "completed" };
+  });
+  const fingerprint = rows => digest(rows.map(r => [r.id, r.updated_at, r.title, r.body, r.comments, r.state,
+    r.labels, r.assignees?.map(a => a.id)]));
+  assert.equal(fingerprint(records), fingerprint(index()));
+  assert.equal(head(), main);
+  return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
+}
+
+// Missing local history never proves that a release contains a merge.
+export function history(latest, main) {
+  const result = { commits: null, included: new Set() };
+  if (!latest || !sha(latest.sha) || !sha(main)) return result;
+  try {
+    const git = (...args) => run("git", args).trim();
+    if (git("rev-parse", "--is-shallow-repository") !== "false") return result;
+    git("merge-base", "--is-ancestor", latest.sha, main);
+    result.included = new Set(git("rev-list", latest.sha).split("\n"));
+    result.commits = git("rev-list", latest.sha + ".." + main).split("\n").filter(Boolean);
+  } catch {
+    // The manager can sync the checkout separately and repeat the read.
+  }
+  return result;
+}

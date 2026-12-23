@@ -64,6 +64,7 @@ test("preserves hidden receive types and confirms the mode returned by Weibo", a
   await page.getByRole("checkbox", { name: "接收红包通知" }).uncheck();
   await expect(page.getByText("保存后将切换为「消息免打扰」。")).toBeVisible();
   await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "微博账号通知设置" })).toHaveCount(0);
   await open();
   await expect(page.getByRole("radio", { name: "消息免打扰" })).toBeChecked();
   expect(writes).toEqual(["4,5,8", "1"]);

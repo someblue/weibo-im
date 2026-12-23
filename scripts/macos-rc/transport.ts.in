@@ -1,0 +1,38 @@
+declare global {
+  interface Window { __dmQA?: { gate: string; instance: string; deadline: number; send: boolean; stopped?: string } }
+}
+
+async function scopedFetch(url: string, init: RequestInit) {
+  const qa = window.__dmQA;
+  if (!qa || qa.stopped) throw Error("Missing QA host");
+  const halt = (attempted = false, id?: string) => {
+    qa.gate = "";
+    qa.send = false;
+    qa.stopped = attempted ? "已尝试发送，回执未确认" + (id && /^[1-9]\d{0,18}$/.test(id) ? "，消息 ID " + id : "") : "验收已锁停";
+    window.dispatchEvent(new Event("dm-qa-stop"));
+  };
+  let posting = false;
+  try {
+    if (!qa.gate || !qa.instance || !(Date.now() < qa.deadline) || !url.startsWith("/api/weibo/")) throw Error();
+    // Do not disclose even the target to a server that has replaced the original listener.
+    const probe = await window.fetch("/api/desktop/health", {
+      redirect: "error", cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(3000),
+    });
+    const health = probe.ok && await probe.json();
+    if (qa.stopped || health.service !== "weibo-im-desktop" || health.instance !== qa.instance ||
+        Date.now() >= qa.deadline) throw Error();
+    init.signal?.throwIfAborted();
+    const headers = new Headers(init.headers);
+    headers.set("X-DM-QA", qa.gate);
+    posting = url === "/api/weibo/send";
+    const response = await window.fetch(url, { ...init, headers, redirect: "error", cache: "no-store" });
+    if (!response.ok) {
+      const info = await response.clone().json().catch(() => null);
+      halt(info?.attempted === true, info?.messageId);
+    }
+    return response;
+  } catch (error) {
+    if (!init.signal?.aborted) halt(posting);
+    throw error;
+  }
+}

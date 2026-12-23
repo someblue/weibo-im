@@ -1,0 +1,8 @@
+// There is intentionally no networking code in the QA CLI entry point.
+const args = process.argv.slice(2);
+if (args.length === 1 && ["-h", "--help"].includes(args[0])) {
+  console.log("weibo-im - local access disabled in the single-DM QA build");
+} else {
+  console.error("QA only accepts requests from its own native window.");
+  process.exitCode = 2;
+}

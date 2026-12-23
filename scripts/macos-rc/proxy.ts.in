@@ -1,0 +1,15 @@
+import { NextRequest, NextResponse } from "next/server";
+
+const allowed = new Set(["contacts", "messages", "poll", "quote-record", "timeline", "send"]);
+export function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  const host = request.headers.get("host");
+  if (host !== "127.0.0.1:" + process.env.PORT && host !== "localhost:" + process.env.PORT) {
+    return new NextResponse(null, { status: 403 });
+  }
+  if (path !== "/" && path !== "/api/desktop/health" && !path.startsWith("/_next/static/") &&
+      !allowed.has(path.replace(/^\/api\/weibo\//, ""))) return new NextResponse(null, { status: 403 });
+  const response = NextResponse.next();
+  response.headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+  return response;
+}

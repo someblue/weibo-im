@@ -30,7 +30,9 @@ set -euo pipefail
 umask 077
 test -z "$(git status --porcelain)"
 repo=$(git rev-parse --show-toplevel)
-work=$(cd "$(mktemp -d)" && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/private/tmp}/im-mac-rc.XXXXXXXX") || exit 1
+test -n "$work" || exit 1
+work=$(cd -- "$work" && pwd -P) || exit 1
 test "$(stat -f '%Lp' "$work")" = 700
 base=d378eebaec0e0a524afdbb6d7f0276570d064bb5
 previous=463bfad0da3ecff9308122a999368a85f84596db

@@ -6,15 +6,19 @@
 
 ## 从仓库重建
 
-在 macOS 主机的仓库根目录使用 Node 22.20 或更新版本、Git 和 tar。复用 [#71](https://github.com/someblue/weibo-im/pull/71) 的 [variant](../../scripts/qa/native-variant.mjs) 和 [once](../../scripts/qa/identity.mjs)。浅克隆可能缺少[固定产品提交](https://github.com/someblue/weibo-im/commit/463bfad0da3ecff9308122a999368a85f84596db)。以下命令按需从[公开 PR 70](https://github.com/someblue/weibo-im/pull/70) 匿名补取，完整 SHA 不符就停止。只测试并导出源码，不切换工作树。
+在 macOS 主机上使用 Node 22.20 或更新版本、Git 和 tar。复用 [#71](https://github.com/someblue/weibo-im/pull/71) 的 [variant](../../scripts/qa/native-variant.mjs) 和 [once](../../scripts/qa/identity.mjs)。在已核对工具提交的独立临时克隆根目录执行，使用无凭据、无替换引用的干净环境。只取主线或浅克隆时可能缺少[固定产品提交](https://github.com/someblue/weibo-im/commit/463bfad0da3ecff9308122a999368a85f84596db)。按完整 SHA 从公开仓库匿名补取，来源被改写、取不到或提交与树不符就停止，不能改用 [PR 70](https://github.com/someblue/weibo-im/pull/70) 当前头。
 
 ```sh
 source_sha=463bfad0da3ecff9308122a999368a85f84596db
+source_tree=b0f1a98a58e778ad438e189799cd7993fc0211ea
 if ! git cat-file -e "$source_sha^{commit}" 2>/dev/null; then
-  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c http.extraHeader= \
-    fetch --no-tags --depth=1 https://github.com/someblue/weibo-im.git refs/pull/70/head || exit 1
-  test "$(git rev-parse FETCH_HEAD)" = "$source_sha" || exit 1
+  url=https://github.com/someblue/weibo-im.git
+  test "$(git ls-remote --get-url "$url")" = "$url" || exit 1
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git -c credential.helper= -c http.extraHeader= -c http.followRedirects=false \
+    fetch --no-tags --no-write-fetch-head --no-recurse-submodules "$url" "$source_sha" || exit 1
 fi
+test "$(git rev-parse --verify "$source_sha^{commit}")" = "$source_sha" || exit 1
+test "$(git rev-parse --verify "$source_sha^{tree}")" = "$source_tree" || exit 1
 QA_WINDOWS_SOURCE="$source_sha" node --test scripts/qa/native.test.mjs scripts/qa/windows-native/generate.test.mjs || exit 1
 work=$(node scripts/qa/windows-native/generate.mjs "$source_sha") || exit 1
 ```

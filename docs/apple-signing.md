@@ -2,7 +2,7 @@
 
 Apple Developer Program 按会员年收费，美国价格为 99 美元，实际付款以注册地区显示的金额和币种为准。同一个有效会员可为多个 macOS 和 iOS App 开发、测试和分发。每个 App 使用自己的 Bundle ID。将来上架 iOS 时，在同一团队下配置 Apple Distribution、对应的描述文件及 App Store Connect 记录，再走 TestFlight 或 App Review。[会员权益](https://developer.apple.com/programs/whats-included/) · [注册条件与费用](https://developer.apple.com/programs/enroll/)
 
-Weibo IM 通过 GitHub 直接分发 DMG。这条路径使用 **Developer ID Application** 签名，并由 Apple 公证。Developer ID Installer 用于签署安装程序包（.pkg）。[Apple 的证书说明](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+Weibo IM 通过 GitHub 直接分发 DMG。本页说明如何使用 **Developer ID Application** 签名并提交 Apple 公证。缺少证书时的 ad-hoc 分发条件见[标签发布](releasing.md#标签发布)。Developer ID Installer 用于签署安装程序包（.pkg）。[Apple 的证书说明](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 
 ## 1. 注册个人会员并找到 Team ID
 
@@ -45,11 +45,13 @@ base64 -i "/path/to/developer-id.p12" | gh secret set APPLE_CERTIFICATE_P12 --re
 
 ## 4. 完成第一次正式发布
 
-1. 按发布流程同步版本、准备版本说明并确认 main 的检查通过。向已验收的提交推送匹配的稳定标签，如 `v0.3.0`。带 `-preview` 的标签会跳过正式发布任务。[仓库发布流程](releasing.md)
-2. 在 Actions 打开 **macOS release**。工作流导入证书，签署 App，调用 `notarytool` 提交 App 和 DMG，装订票据，并生成 GitHub 草稿 Release。公证拒绝时，用提交 ID 查看 `notarytool log` 的具体原因。[工作流](../.github/workflows/release.yml) · [Apple 公证指南](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
-3. 从草稿下载 DMG，先验证票据，再挂载并拖到「应用程序」。在干净的 Mac 账户里从 Finder 启动，确认 Gatekeeper 接受、登录和通知正常，再发布草稿。
+1. 按[仓库发布流程](releasing.md#标签发布)同步版本，填写实际发布日期和版本说明，确认 `main` 的检查通过。要在发布前取得验收包，可在 Actions 中选择 `main`，手动运行 [Desktop release](../.github/workflows/release.yml) 预演。预演不创建 GitHub Release。
+2. 配好上述 Developer ID 证书和公证凭据后，预演和标签构建都会签署 App 和 DMG。工作流用 `notarytool` 分别提交 App 的 ZIP 和 DMG，公证通过后用 `stapler` 为对应的 App 和 DMG 装订票据。公证拒绝时，用提交 ID 查看 `notarytool log` 的具体原因。[Apple 公证指南](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+3. 从本次预演的 Actions 工件中解压对应架构的 DMG。先验证票据，再挂载并将 App 拖到「应用程序」。在干净的 Mac 账户里确认 Gatekeeper 接受，从 Finder 启动并确认登录和通知正常。下例使用 Apple 芯片版。
 
    ```sh
    xcrun stapler validate "$HOME/Downloads/Weibo-IM-macOS-arm64.dmg"
    spctl --assess --type execute --verbose "/Applications/Weibo IM.app"
    ```
+
+4. 推送标签前，确认已获发布授权，核对版本号、签名方式和已验收的提交。推送后工作流从标签指向的提交重新构建，校验通过后直接发布，没有草稿确认步骤。匹配 `-preview` 等预发布版本的标签也会公开发布，标记为 GitHub 预发布版。发布后从 Release 下载最终安装包，按[发布流程](releasing.md#标签发布)复核。

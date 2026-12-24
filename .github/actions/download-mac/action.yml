@@ -1,0 +1,47 @@
+name: Verify Mac download
+description: Fetch this job's upload, allowing bounded retries only for an empty listing
+inputs:
+  archive:
+    description: Exact name used by the upload step
+    required: true
+  artifact-id:
+    description: Receipt from the successful upload
+    required: true
+runs:
+  using: composite
+  steps:
+    # success() checks this composite. A job cancellation can arrive between steps.
+    - if: success() && !cancelled()
+      shell: bash
+      env:
+        ARCHIVE: ${{ inputs.archive }}
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" prepare
+    # A literal pattern with no matches succeeds without creating the destination.
+    # A failed lookup, transfer, extraction or digest check stops the composite.
+    - if: success() && !cancelled()
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - id: first
+      if: success() && !cancelled()
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" wait 2
+    - if: success() && !cancelled() && steps.first.outputs.retry == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - if: success() && !cancelled() && steps.first.outputs.retry == 'true'
+      id: second
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" wait 6
+    - if: success() && !cancelled() && steps.second.outputs.retry == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - if: success() && !cancelled()
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" verify

@@ -32,6 +32,7 @@ function exchange(jobs, tested) {
   }
   if (!on(mac, "macos-latest") || ![windows, restore, self].every(j => on(j, "windows-2022"))) return null;
   if (![windows, mac].every(j => ["Test migrations", "Export archive", "Upload archive"].every(s => completed(j, s))) ||
+      !completed(mac, "Verify Mac download") ||
       ![mac, restore].every(j => completed(j, "Restore from Mac")) ||
       ![mac, self].every(j => completed(j, "Restore from Windows"))) return null;
   return { mode: "full", before };

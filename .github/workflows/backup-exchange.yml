@@ -117,20 +117,7 @@ jobs:
       - *export
       - *identity
       - *upload
-      - if: needs.scope.outputs.mode != 'light'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ steps.identity.outputs.archive || 'missing-mac-archive' }}
-          path: ${{ runner.temp }}/from-mac
-      - &from-mac
-        name: Restore from Mac
-        if: needs.scope.outputs.mode != 'light'
-        run: pnpm exec vitest run tests/backup-exchange.test.ts
-        env:
-          BACKUP_EXCHANGE: import
-          BACKUP_SOURCE: darwin
-          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-mac
-      # Preserve the first failure while testing the independent Windows archive.
+      # Test the older Windows upload first. Neither restore depends on the other's success.
       - &require-windows
         name: Require Windows archive output
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive == '' }}
@@ -150,6 +137,21 @@ jobs:
           BACKUP_EXCHANGE: import
           BACKUP_SOURCE: win32
           BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-windows
+      - name: Verify Mac download
+        id: download_mac
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        uses: ./.github/actions/download-mac
+        with:
+          archive: ${{ steps.identity.outputs.archive }}
+          artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      - &from-mac
+        name: Restore from Mac
+        if: ${{ !cancelled() && steps.download_mac.outcome == 'success' }}
+        run: pnpm exec vitest run tests/backup-exchange.test.ts
+        env:
+          BACKUP_EXCHANGE: import
+          BACKUP_SOURCE: darwin
+          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-mac
 
   restore-windows:
     needs: [scope, mac]
@@ -163,7 +165,8 @@ jobs:
       - *node
       - *pnpm
       - *install
-      - if: needs.scope.outputs.mode != 'light'
+      - id: download_mac
+        if: needs.scope.outputs.mode != 'light'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ needs.mac.outputs.archive || 'missing-mac-archive' }}

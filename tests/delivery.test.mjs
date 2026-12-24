@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { collect, digest } from "../scripts/delivery/github.mjs";
 import { initial, transact } from "../scripts/delivery/store.mjs";
-import { checklist, freezeSheet, parseReply } from "../scripts/delivery/decisions.mjs";
+import { checklist, decide, freezeSheet, parseReply, prepare, reconcileReplies } from "../scripts/delivery/decisions.mjs";
+import { edition, editionId } from "../scripts/delivery/proposals.mjs";
 import { brief, refresh } from "../scripts/delivery/manager.mjs";
 
 const main = "a".repeat(40);
@@ -464,4 +465,156 @@ test("same-repo URL blocks duplicate work, newer plan can follow partial merge, 
   assert.deepEqual(read().missing, [1]);
   assert.deepEqual(read().missing, [1]);
   assert.equal(state.acceptance[resumed.acceptance[0].id].current, false);
+});
+
+// Exercise the published contract without fetching another PR in shallow CI.
+function graphic(t) {
+  const dir = temp(t), path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = dir;
+  const index = edition.rows.map(r => `[${r.label}　${r.name} #${r.number}](${r.dir}/README.md) ` +
+    (r.plan ? `[](https://github.com/${edition.repository}/issues/${r.number}#issuecomment-${r.comment})` :
+      `[](${r.dir}/preview.png) [](${r.dir}/detail.png)`)).join("\n");
+  const files = (tree = edition.tree, missing = false, mergedTree = tree) => writeFileSync(join(dir, "git"), `#!/bin/sh
+case "$1" in
+  merge-base) exit 0 ;;
+  rev-parse) if test "$3" = '${main}:${edition.path}'; then echo '${mergedTree}'; else echo '${tree}'; fi ;;
+  show) if test "$2" = -s; then echo 1; else echo '/commit/${edition.main})
+${index}'; fi ;;
+  cat-file) while read -r f; do echo '${missing ? "missing" : main + " blob 50"}'; done ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  files();
+  const state = initial();
+  const link = { number: edition.pr, head: edition.revision, main: true, docsOnly: true, state: "open", reference: true };
+  const report = { at: "2000-01-01T00:00:00.000Z", main: edition.main, repository: edition.repository,
+    missing: [], followup: [link], issues: edition.rows.map(r => ({
+      number: r.number, fingerprint: r.fingerprint, type: r.plan ? "Refactor" : "Feature", scope: r.scopeHash ?? digest(r),
+      open: true, links: [link], duplicate: [], evidence: {}, key: digest(r).slice(0, 16),
+      ...(r.plan ? { offlineOnly: true, planStage: "offline", plan: { route: "refactor", hash: r.plan, id: r.comment },
+        latest: { id: r.comment }, state: "待本人批复" } : {}),
+    })) };
+  const sheet = prepare(state, report, edition);
+  const act = input => decide(input, report.issues, state,
+    { ...report, prs: [{ number: link.number, state: link.state, head: { sha: link.head } }] });
+  const view = () => { reconcileReplies(state, report); return checklist(sheet, report); };
+  return { files, state, report, sheet, link, act, view };
+}
+
+const event = n => ({ source: "owner-session", sheet: editionId, checked: true,
+  event: digest(["fixture", n]), sourceAt: new Date(1000000000000 + n).toISOString() });
+const product = { label: "P1", choice: "摘要保持原大小" };
+const technical = { label: "T1", choice: "批准离线对照", base: edition.main };
+
+test("illustrated choices preserve named alternatives, original events and later withdrawals", t => {
+  const { act, view, state, sheet } = graphic(t);
+  const first = view();
+  assert.equal(sheet.id, editionId);
+  assert.equal(first.originalBrief.match(/\.png/g).length, 10);
+  assert.match(first.originalBrief, /首次多账号后新旧脚本强制 --as/);
+  assert(first.responses.every(r => r.status === "本机无记录"));
+  const research = { ...event(1), sheet: digest("old"), action: "先预研" };
+  assert.deepEqual(act(research).receipts, []);
+  assert.throws(() => act({ ...event(1), choices: [product] }));
+  assert.throws(() => act({ source: "owner-session", event: event(2).event, sheet: sheet.id, reply: "同意 P1、T1" }));
+  const selection = { ...event(3), choices: [product, { label: "P5", choice: edition.rows[4].recommended }, technical] };
+  const accepted = act(selection);
+  assert.deepEqual(accepted.receipts.map(r => r.kind), ["direction", "direction", "offline"]);
+  assert.equal(view().responses.filter(r => r.status === "本机无记录").length, 4);
+  assert.equal(view().responses[0].choice, product.choice);
+  assert.deepEqual(Object.values(state.directions).map(r => r.label), ["P1", "P5"]);
+  assert.deepEqual(Object.values(state.decisions).map(r => r.label), ["T1"]);
+  const previous = accepted.receipts[2].id;
+  const stop = { label: "T1", choice: "撤回", previous };
+  assert.throws(() => act({ ...event(2), choices: [stop] }));
+  assert.throws(() => act({ ...event(4), choices: [{ ...technical, previous }] }));
+  const revoked = act({ ...event(5), choices: [stop] });
+  assert.deepEqual(act(selection), accepted);
+  assert.throws(() => act({ ...event(4), choices: [{ ...technical, previous: revoked.receipts[0].id }] }));
+  assert.equal(view().responses[5].reason, "已撤回");
+  assert.equal(view().originalBrief, first.originalBrief);
+  assert.equal(Object.keys(state.events).length, 3);
+});
+
+test("wrong edition, head, local files, proposal or technical base cannot register a prefix", t => {
+  const { act, view, report, files, state, link, sheet } = graphic(t);
+  const mixed = { ...event(1), choices: [product, technical] };
+  assert.throws(() => prepare(state, report, { ...edition, path: "docs/product/research" }));
+  for (const bad of [{ ...mixed, checked: false }, { ...mixed, source: "github" }, { ...mixed, sheet: digest("other") },
+    { ...mixed, choices: [product, product] }, { ...mixed, choices: [{ ...product, choice: "同意" }] },
+    { ...mixed, choices: [{ label: "P5", choice: "所有脚本始终强制 --as" }] },
+    { ...mixed, choices: [product, { ...technical, base: main }] }]) assert.throws(() => act(bad));
+  files(main);
+  assert.throws(() => act(mixed));
+  files(edition.tree, true);
+  assert.throws(() => act(mixed));
+  files();
+  link.head = main;
+  assert.throws(() => act(mixed));
+  link.head = edition.revision;
+  const tech = report.issues[5];
+  tech.latest.id++;
+  assert.throws(() => act(mixed));
+  tech.latest.id--;
+  report.main = main;
+  assert.throws(() => act(mixed));
+  assert.throws(() => act({ source: "owner-session", event: event(2).event, key: tech.key, reply: "批准 #" + tech.number }));
+  assert.deepEqual(state.events, {});
+  assert.equal(act({ ...event(3), choices: [product] }).receipts[0].kind, "direction");
+  Object.assign(link, { state: "closed", merge: main });
+  assert.equal(prepare(state, report, edition).id, sheet.id);
+  assert.match(view().responses[0].reason, /已合入/);
+  assert.throws(() => act({ ...event(4), choices: [{ label: "P2", choice: edition.rows[1].recommended }] }));
+});
+
+test("a new base, changed row or missing original freezes the affected selection", t => {
+  const { act, view, report, state } = graphic(t);
+  const selected = { ...event(1), choices: [product, { ...technical, label: "T2" }] };
+  act(selected);
+  assert.equal(view().responses[6].status, "已表态");
+  report.main = main;
+  assert.match(view().responses[6].reason, /原基线/);
+  assert.equal(view().responses[0].status, "已表态");
+  report.issues[0].fingerprint = digest("changed");
+  assert.match(view().responses[0].reason, /范围变化/);
+  report.main = edition.main;
+  act(selected);
+  assert.match(view().responses[6].reason, /冻结/);
+  delete state.sheets[editionId];
+  assert.equal(view().responses[0].reason, "缺少原记录");
+  assert.throws(() => act({ ...event(2), choices: [technical] }));
+});
+
+test("a verified pre-merge delivery can record a late answer without an approval or a new question", t => {
+  const { report, state, link, act, view, files } = graphic(t);
+  Object.assign(link, { state: "closed", merge: main, mergedAt: event(2).sourceAt });
+  report.main = main;
+  report.followup = [];
+  const tech = report.issues[5];
+  tech.latest.id++;
+  tech.fingerprint = digest("later discussion");
+  const outbound = { id: digest("sent"), at: event(1).sourceAt };
+  const reply = { ...event(4), outbound, choices: [product, technical] };
+  assert.throws(() => act({ ...event(3), choices: [product] }));
+  assert.throws(() => act({ ...reply, outbound: { ...outbound, at: event(3).sourceAt } }));
+  assert.throws(() => act({ ...reply, choices: [product, { ...technical, base: main }] }));
+  files(edition.tree, false, main);
+  assert.throws(() => act(reply));
+  files();
+  tech.plan.hash = digest("different plan");
+  assert.throws(() => act(reply));
+  tech.plan.hash = edition.rows[5].plan;
+  assert.deepEqual(state.events, {});
+  const recorded = act(reply);
+  assert(recorded.receipts.every(r => r.historyOnly && r.action === null));
+  assert.throws(() => act({ ...event(5), event: outbound.id, action: "先预研" }));
+  assert.match(view().brief, /原答「摘要保持原大小」/);
+  assert.doesNotMatch(view().brief, /待决定候选/);
+  const stop = { ...event(5), outbound, choices: [{ label: "T1", choice: "撤回", previous: recorded.receipts[1].id }] };
+  assert.throws(() => act({ ...stop, outbound: { ...outbound, id: digest("other") } }));
+  act(stop);
+  assert.deepEqual(act(reply), recorded);
+  assert.equal(view().responses[5].reason, "已撤回");
+  assert.equal(state.decisions[tech.number].action, "撤回");
 });

@@ -3,6 +3,7 @@ import { digest, project, sha } from "./github.mjs";
 import { triage } from "./triage.mjs";
 
 import { decide, confirm, freezeSheet, hash, reconcileReplies, replyText } from "./decisions.mjs";
+import { archived } from "./proposals.mjs";
 import { handoff, receipt, overlay, reconcileWork } from "./handoff.mjs";
 import { assess, acceptance, usedProof } from "./review.mjs";
 
@@ -121,7 +122,9 @@ export function daily(report, prs, sheets) {
       const missing = r.sheet && (!sheet || (sheet.kind === "combined" &&
         (!sheets[sheet.parents?.P] || !sheets[sheet.parents?.T])));
       const kind = r.kind === "direction" ? "方向" : r.kind === "offline" ? "仅离线验证" : "实施方案";
-      if (r.status === "已表态" && !missing) add(answered, kind + r.action, i.number);
+      if (r.historyOnly && !missing && [archived, "已撤回"].includes(r.reason)) {
+        add(answered, kind + "原答「" + r.choice + "」（仅记录，无许可）", i.number);
+      } else if (r.status === "已表态" && !missing) add(answered, kind + (r.choice ? "「" + r.choice + "」" : r.action), i.number);
       else add(verify, kind + "历史待核（" + (r.reason ?? "缺少原表") + "）", i.number);
     }
     if (!i.open || i.type === "Reference" || report.tasks.some(t => t.issue === i.number && t.work)) continue;

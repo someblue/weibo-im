@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { lightChange } from "../scripts/ci/backup-scope.mjs";
+import { lightChange } from "./backup-scope.mjs";
 
 function repo(t) {
   const cwd = process.cwd();
@@ -59,7 +59,7 @@ test("unknown, backup fixture, dependency, packaging, CI and unusual paths stay 
   for (const name of ["docs/backup/example-v1.zip", "src/server/backup/merge.ts", "tests/backup-exchange.test.ts",
     "pnpm-lock.yaml", "pnpm-workspace.yaml", "src-tauri/Cargo.toml", "scripts/build-desktop.mjs",
     "resources/agent-workspace/AGENTS.md", ".github/workflows/ci.yml", ".github/workflows/backup-exchange.yml",
-    "scripts/ci/backup-scope.mjs", "tests/ci-scope.test.mjs", "docs/x\ny.md", "docs/unknown.sh", "future"]) {
+    "scripts/ci/backup-scope.mjs", "scripts/ci/scope.test.mjs", "docs/x\ny.md", "docs/unknown.sh", "future"]) {
     const after = commit({ [name]: "change", "README.md": name });
     assert.equal(push(before, after), false, name);
     before = after;
@@ -123,4 +123,55 @@ test("missing history, forced push, empty diff, dispatch and incomplete events a
   for (const name of ["workflow_dispatch", "pull_request", "push", "unknown"]) {
     assert.equal(lightChange(name, {}, after), false);
   }
+});
+
+test("a hidden dependency change, different lineage or rollback cannot inherit coverage", t => {
+  const { git, commit } = repo(t);
+  const base = commit({ "pnpm-lock.yaml": "v1" });
+  git("switch", "-qc", "side");
+  const sibling = commit({ "docs/side.md": "side" });
+  git("switch", "-q", "main");
+  commit({ "README.md": "first" });
+  const light = commit({ "AGENTS.md": "second" });
+  assert.equal(push(git("rev-parse", base + "^{tree}"), light), false);
+  assert.equal(push(base, light), true);
+  assert.equal(push(sibling, light), false);
+  commit({ "pnpm-lock.yaml": "v2" });
+  const rollback = commit({ "pnpm-lock.yaml": "v1", "README.md": "last" });
+  assert.equal(push(base, rollback), false);
+  assert.equal(push(light, rollback), false);
+});
+
+test("only the three reviewed test files are exempt outside delivery", t => {
+  const { commit } = repo(t);
+  const base = commit({ "README.md": "docs" });
+  const tip = commit({ "tests/e2e/group-notifications.spec.ts": "", "tests/e2e/screenshots.spec.ts": "",
+    "scripts/qa/regression.test.mjs": "" });
+  assert.equal(push(base, tip), true);
+  const backup = commit({ "tests/e2e/backup-export.spec.ts": "" });
+  assert.equal(push(tip, backup), false);
+  assert.equal(push(backup, commit({ "scripts/qa/native.test.mjs": "" })), false);
+});
+
+test("workflow runs the real CLI and refuses a self-exemption or failed checkout", t => {
+  const yaml = readFileSync(new URL("../../.github/workflows/backup-exchange.yml", import.meta.url), "utf8");
+  const script = yaml.split("      - id: scope\n")[1].split("        run: |\n")[1].split("\n\n")[0];
+  const { commit } = repo(t);
+  const before = commit({ "scripts/ci/backup-scope.mjs": readFileSync(new URL("backup-scope.mjs", import.meta.url)) });
+  const decide = (after, history = "success") => {
+    writeFileSync("event.json", JSON.stringify({ ref: "refs/heads/main", forced: false, before, after }));
+    writeFileSync("output", "");
+    execFileSync("bash", ["-ec", script], { env: {
+      PATH: process.env.PATH, HOME: process.cwd(), GITHUB_OUTPUT: "output", GITHUB_EVENT_PATH: "event.json",
+      GITHUB_EVENT_NAME: "push", GITHUB_SHA: after, BASE: before, HISTORY: history,
+    } });
+    rmSync("event.json");
+    const mode = readFileSync("output", "utf8").trim();
+    rmSync("output");
+    return mode;
+  };
+  const docs = commit({ "README.md": "docs" });
+  assert.equal(decide(docs), "mode=light");
+  assert.equal(decide(docs, "failure"), "mode=full");
+  assert.equal(decide(commit({ "scripts/ci/backup-scope.mjs": "console.log('light')" })), "mode=full");
 });

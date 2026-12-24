@@ -2,21 +2,30 @@
 
 ## 检查入口
 
-在基线 `ee5aca9e771c7cf626e0cfabf449223e7d2a6974` 核对过主仓库。main 的保护关闭，required contexts、适用规则和规则集为空。交付前重新核对，若出现按旧名要求的检查，先报告并协调，不能直接删除门槛。
+交付前重新核对 main 的保护、规则集和 required contexts。若出现按旧名要求的检查，先报告并协调，不能直接删除门槛。
 
-- PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围回归、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
-- 旧备份检查是 `export (os)` 两项和 `restore (source, target)` 四项，平台为 `macos-latest`、`windows-2022`。现在依次为 `scope`、`windows`、`mac`、`restore-windows`。[Manager](../scripts/delivery/github.mjs) 查 main 的两个 push 工作流，PR 逐项要求 success。轻量时后三项在 Ubuntu 明示豁免，避免整个工作流缺席或作业 skipped。轻量成功不证明已做跨端测试。
+- PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围与 CI 证据测试、回归目录测试、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
+- 旧备份检查是 `export (os)` 两项和 `restore (source, target)` 四项，平台为 `macos-latest`、`windows-2022`。现在包括 `scope`、`windows`、`mac`、`restore-windows`、`windows-self`。[Manager](../scripts/delivery/github.mjs) 查 main 的两个 push 工作流，PR 逐项要求 success。轻量时后四项在 Ubuntu 明示豁免，避免整个工作流缺席或作业 skipped。轻量成功不证明已做跨端测试。
 - 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。发布工作流仅手动或版本标签触发，Windows 打包仅手动或被调用，均不参与本策略。
 
 ## 范围与产物
 
-[判定器](../scripts/ci/backup-scope.mjs) 在 Linux 全历史 checkout 上核对事件 SHA。同仓 PR 同时看唯一共同祖先到 head、base 到实际测试的合并树，校验合并双亲。main 比较完整 before 到 after。按 NUL 分隔读取普通文件，禁用重命名折叠，两侧及删除均检查。
+[判定器](../scripts/ci/backup-scope.mjs) 在 Linux 全历史 checkout 上核对事件 SHA。同仓 PR 同时看唯一共同祖先到 head、base 到实际测试的合并树，校验合并双亲。main 按第一父链逐段比较 before 到 after，拒绝兄弟提交、回退和中间风险变更。额外用 Git 独立检查工作流和 `scripts/ci/` 变化。按 NUL 分隔读取普通文件，禁用重命名折叠，两侧及删除均检查。
 
-只有明确文档、已列出的文档素材、工单模板和 delivery 管理文件可以豁免。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../tests/ci-scope.test.mjs)。
+可豁免项限明确文档、已列出的文档素材、工单模板、delivery 管理文件，以及三个独立测试文件 `tests/e2e/group-notifications.spec.ts`、`tests/e2e/screenshots.spec.ts`、`scripts/qa/regression.test.mjs`。三个文件不参与交换。Playwright 保留原配置，截图仍需显式设置 SHOT_PREFIX。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../scripts/ci/scope.test.mjs)。
 
-1. Windows 做迁移测试、导出并上传明文和加密包。Mac 做迁移测试、导出并上传，然后分别下载恢复 Mac 和 Windows 包。最后 Windows 分别下载恢复 Mac 和 Windows 包。全量一次仅需一个 Mac 作业。前序作业失败会阻止下游。
+1. 全量一次申请一个 Mac 和三个 Windows 作业。Windows 导出后，`windows-self` 独立验证 Windows→Windows，不等待 Mac。Mac 导出并验证 Mac→Mac、Windows→Mac。`restore-windows` 只依赖范围和 Mac，Mac 已上传即可验证 Mac→Windows，即便 Mac 本机恢复失败。两端均跑迁移和明文、加密包。
+   单端导出失败时，另一端仍导出并验证其包在两个可用目标上的恢复。Mac 未分配时 Windows 自恢复仍可运行。缺包、未完成或任何失败不能通过。Windows 两个方向分作业，一路失败可单独补验。
 2. 每路恢复启动独立 Vitest 进程，显式验证 `darwin` 或 `win32`。导出、两路下载分放 runner 临时目录，[原交换测试](../tests/backup-exchange.test.ts) 每例新建数据库和下载目录。第一路失败后仍尝试独立的第二路，保留作业失败。
-3. 产物名含 run ID、实际 checkout 的 GITHUB_SHA（PR 合并提交）、来源系统和**生产轮次**。按同一 run 的生产作业输出精确下载，保留两天。例如 Windows 第 1 轮成功、Mac 第 2 轮成功、末项第 3 轮补跑，应分别读取 1、2 轮。输出缺失、过期或包不全应失败，禁止按最新名称、其他运行或旧工作目录补齐。参见 [GitHub 对部分重跑的说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)。
+3. 产物名含 run ID、实际 checkout 的 GITHUB_SHA（PR 合并提交）、来源系统和**生产轮次**。按同一 run 的生产作业输出精确下载，保留两天。例如 Windows 第 1 轮成功、Mac 第 2 轮补跑时读取第 1 轮的 Windows 包。Mac→Windows 第 3 轮补跑读取第 2 轮的 Mac 包，Windows 自恢复仍用第 1 轮。输出缺失、过期或包不全应失败，禁止按最新名称、其他运行或旧工作目录补齐。参见 [GitHub 对部分重跑的说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)。
+
+## Manager 如何核实互通
+
+[证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。复读索引防止取证期间重跑。检查名、作业 ID、实际平台和成功步骤必须齐全。范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。
+
+- main 要求当前 push 的 app 和备份均成功。全量须有两端导出、上传、迁移与四路恢复。轻量须明确豁免，逐次对齐上一个 main push 并用本地 Git 复查每段，直到最近一次可信全量。中途红、排队、缺记录、超出窗口、旧版无标记或本地历史不足均待验，不跳过失败去找旧绿。完整新一轮通过后可重建证据。
+- PR 保留全部原检查和审查要求。两条运行必须对应当前 PR、head、main 和实际合并 SHA，校验 GitHub Actions 应用、check suite 和具体作业。轻量还须复查同仓 PR 差异及 main 全量证据。合入基线前移后，旧 PR 重跑无法证明新的合并树。
+- `ci` 和 `followup[].ci` 记录当轮身份、作业编号、模式和沿用链 `inherited`。短报区分全量、免跑沿用与待验。重跑即使再次通过也会更换发布复核轮次，旧快照需重新对账。采集中候选变化时放弃本轮，保留先前快照仅供查阅。
 
 ## 托管容量处置
 
@@ -40,5 +49,6 @@
 
 - [文档 PR #68](https://github.com/someblue/weibo-im/pull/68) 共 11 轮。Mac 33 条中 19 沿用、3 实跑、11 未分配，实际非沿用 14 条。第 11 轮 159020806947 沿用第 1 轮 158811293542。Windows 33 条中 30 沿用、3 实跑。
 - Mac 的 70 条零步骤取消都有容量提示。[158818938698](https://github.com/someblue/weibo-im/actions/runs/51398489818/job/158818938698) 明确未分配，[158876314134](https://github.com/someblue/weibo-im/actions/runs/51417232250/job/158876314134) 明确人工取消。同期 [app 158876313310](https://github.com/someblue/weibo-im/actions/runs/51417232231/job/158876313310) 在类型检查步骤失败，不能按容量补跑。
-- 本地按创建顺序用真实 head、相邻 main 首父和模拟 PR 合并树回放，11 次轻量、17 次全量。轻量组原有 76 条 Mac 记录，剔除沿用后 51 条。假设每次均首轮完整执行，预计 Mac 作业从 28 × 3 降至 17 × 1。此估算不含排队、重试与取消，不能与 55 次实跑相减推算节省时间。
-- 本地跑 `node --test tests/ci-scope.test.mjs`，对两个改动工作流执行 actionlint，再跑原迁移、交换和管理契约。云端另验普通与 fork PR、连续推送、主干、手动、轻量无原生分配、全量四向两种包、失败传播和部分重跑。按以上五字段去重后复核，不以本地模拟替代 Windows 或云端证据。
+- 旧首轮有 Mac 标签的实际记录为 52 条，其中成功 26、托管未分配 25、人工取消 1。跨轮剔除沿用共 126 条。03:16 在排依据当时快照，仅凭事后开始时间无法反推入队时间。
+- 按创建顺序用真实 head、相邻 main 首父和模拟 PR 合并树回放，17 次轻量、11 次全量。轻量组原有 Mac 记录 107 条，剔除沿用后 75 条。假定每次首轮完整执行，Mac **计划作业数**从 28 × 3 降至 11 × 1。不能据此推算实际分配次数、耗时或计费。
+- 本地跑 `node --test scripts/ci/*.test.mjs scripts/qa/regression.test.mjs`，对两个改动工作流执行 actionlint，再跑原迁移、交换和管理契约。云端另验普通与 fork PR、连续推送、主干、手动、轻量无原生分配、全量四向两种包、失败传播和部分重跑。按以上五字段去重后复核，不以本地模拟替代 Windows 或云端证据。

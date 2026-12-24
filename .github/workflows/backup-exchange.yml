@@ -30,10 +30,14 @@ jobs:
         with:
           node-version: 22.20.0
       - id: scope
+        name: Scope ${{ github.event.pull_request.base.sha || github.event.before || github.sha }} ${{ github.sha }}
         env:
           HISTORY: ${{ steps.history.outcome }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ "$HISTORY" == success ]] && mode=$(node scripts/ci/backup-scope.mjs) && [[ "$mode" == light ]]; then
+          if [[ "$HISTORY" == success && "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-ext-diff --no-textconv "$BASE" "$GITHUB_SHA" -- .github/workflows scripts/ci &&
+             mode=$(node scripts/ci/backup-scope.mjs) && [[ "$mode" == light ]]; then
             echo "mode=light" >> "$GITHUB_OUTPUT"
           else
             echo "mode=full" >> "$GITHUB_OUTPUT"
@@ -45,11 +49,12 @@ jobs:
     runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 20
     outputs:
-      archive: ${{ steps.identity.outputs.archive }}
+      archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
     steps:
       - &light
+        name: Exempt native exchange
         if: needs.scope.outputs.mode == 'light'
-        run: echo "Documentation or management only. No native backup test required."
+        run: echo "No native backup test required for these paths."
       - &checkout
         if: needs.scope.outputs.mode != 'light'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -68,9 +73,11 @@ jobs:
         if: needs.scope.outputs.mode != 'light'
         run: pnpm --config.node-linker=hoisted install --frozen-lockfile
       - &migration
+        name: Test migrations
         if: needs.scope.outputs.mode != 'light'
         run: pnpm exec vitest run tests/backup-migration.test.ts
       - &export
+        name: Export archive
         if: needs.scope.outputs.mode != 'light'
         run: pnpm exec vitest run tests/backup-exchange.test.ts
         env:
@@ -82,6 +89,8 @@ jobs:
         shell: bash
         run: echo "archive=backup-$GITHUB_RUN_ID-$GITHUB_SHA-$RUNNER_OS-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - &upload
+        id: upload
+        name: Upload archive
         if: needs.scope.outputs.mode != 'light'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -92,10 +101,12 @@ jobs:
 
   mac:
     needs: [scope, windows]
+    # A failed Windows export must not suppress the Mac export or its own restore.
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
     runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'macos-latest' }}
     timeout-minutes: 30
     outputs:
-      archive: ${{ steps.identity.outputs.archive }}
+      archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
     steps:
       - *light
       - *checkout
@@ -137,7 +148,9 @@ jobs:
           BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-windows
 
   restore-windows:
-    needs: [scope, windows, mac]
+    needs: [scope, mac]
+    # Once published, the Mac archive remains testable after either local restore fails.
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.mac.result == 'success' || needs.mac.outputs.archive != '') }}
     runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 20
     steps:
@@ -152,5 +165,16 @@ jobs:
           name: ${{ needs.mac.outputs.archive || 'missing-mac-archive' }}
           path: ${{ runner.temp }}/from-mac
       - *from-mac
+
+  windows-self:
+    needs: [scope, windows]
+    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    steps:
+      - *light
+      - *checkout
+      - *node
+      - *pnpm
+      - *install
       - *download-windows
       - *from-windows

@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { overlay } from "./macos-rc/overlay.mjs";
+import { base, reviewedProduct } from "./macos-rc/products.mjs";
 
-const base = "d378eebaec0e0a524afdbb6d7f0276570d064bb5"; // v0.4.2
 const [commit, ...extra] = process.argv.slice(2);
 if (!/^[a-f0-9]{40}$/.test(commit) || extra.length) {
   throw Error("Usage: node scripts/prepare-macos-rc.mjs <full product commit SHA> > local.patch");
@@ -14,9 +14,10 @@ const dir = mkdtempSync(join(tmpdir(), "weibo-mac-rc-"));
 const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
 const git = (args, input) => execFileSync("git", args, { env, input, encoding: "utf8" });
 const read = file => git(["show", commit + ":" + file]);
-function checkVersions() {
+function checkVersions(expected) {
   const version = JSON.parse(read("package.json")).version;
-  if (!/^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(version)) throw Error("Invalid product version");
+  if (version !== expected.version) throw Error("Invalid product version");
+  if (git(["rev-parse", commit + "^{tree}"]).trim() !== expected.tree) throw Error("Unexpected product tree");
   for (const [file, field] of [
     ["package.json", '"version": "'],
     ["src-tauri/Cargo.toml", 'version = "'],
@@ -53,10 +54,7 @@ try {
     throw Error("Run from the repository root with a commit SHA.");
   }
   // These inputs must be re-audited when the desktop shell or CLI changes.
-  if (![base, "463bfad0da3ecff9308122a999368a85f84596db"].includes(commit)) {
-    throw Error("Unreviewed product commit");
-  }
-  checkVersions();
+  checkVersions(reviewedProduct(commit));
   const changed = git(["diff", "--name-only", base, commit, "--", "scripts", "src/cli", "src-tauri",
     "src/server/acp/env.ts", "src/server/weibo/session.ts", "src/client/agent/prompt.ts", "pnpm-lock.yaml",
     ":(exclude)src-tauri/Cargo.lock", ":(exclude)src-tauri/Cargo.toml",

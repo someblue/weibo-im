@@ -1,12 +1,20 @@
+import { verifiedCI } from "../ci/evidence.mjs";
 import { strict as assert } from "node:assert";
 import { digest, project, sha } from "./github.mjs";
 import { triage } from "./triage.mjs";
 
 import { decide, confirm, freezeSheet, hash, reconcileReplies, replyText } from "./decisions.mjs";
+import { archived } from "./proposals.mjs";
 import { handoff, receipt, overlay, reconcileWork } from "./handoff.mjs";
 import { assess, acceptance, usedProof } from "./review.mjs";
 
-export const schema = 4;
+export const schema = 5;
+
+function backupStatus(ci) {
+  const backup = ci?.find(c => c.workflow === "backup-exchange");
+  if (!backup?.ok || !backup.mode) return backup?.mode === "light" ? "互通免跑，基线待验" : "互通待验";
+  return backup.mode === "light" ? "互通免跑，沿用 " + backup.inherited.at(-1).head.slice(0, 12) : "互通全量通过";
+}
 
 // A checked reference is local to an exact PR, head and public claim.
 // Once it drifts, returning to an earlier head cannot revive it.
@@ -121,7 +129,9 @@ export function daily(report, prs, sheets) {
       const missing = r.sheet && (!sheet || (sheet.kind === "combined" &&
         (!sheets[sheet.parents?.P] || !sheets[sheet.parents?.T])));
       const kind = r.kind === "direction" ? "方向" : r.kind === "offline" ? "仅离线验证" : "实施方案";
-      if (r.status === "已表态" && !missing) add(answered, kind + r.action, i.number);
+      if (r.historyOnly && !missing && [archived, "已撤回"].includes(r.reason)) {
+        add(answered, kind + "原答「" + r.choice + "」（仅记录，无许可）", i.number);
+      } else if (r.status === "已表态" && !missing) add(answered, kind + (r.choice ? "「" + r.choice + "」" : r.action), i.number);
       else add(verify, kind + "历史待核（" + (r.reason ?? "缺少原表") + "）", i.number);
     }
     if (!i.open || i.type === "Reference" || report.tasks.some(t => t.issue === i.number && t.work)) continue;
@@ -137,7 +147,7 @@ export function daily(report, prs, sheets) {
     if (pr.state === "open") {
       add(progress, "开放 PR", pr.number);
       const { checks, reviews } = pr.followup;
-      if (!checks.length || checks.some(c => !c.ok)) add(verify, "PR 检查", pr.number);
+      if (!checks.length || checks.some(c => !c.ok) || !verifiedCI(pr.followup.ci ?? [], pr.head.sha)) add(verify, "PR 检查", pr.number);
       if (reviews.some(r => r.current && r.changesRequested)) add(verify, "审查要求修改 PR", pr.number);
     }
     if (pr.docsOnly && pr.base.ref === "main" && pr.merged_at && report.commits?.includes(pr.merge_commit_sha)) {
@@ -160,7 +170,7 @@ export function daily(report, prs, sheets) {
     "当前关注　" + (join(focus) || "另见待核项"),
     "已表态　" + (join(answered) || "本机无可核实记录"),
     "交付进展　" + [join(progress), "正式版 " + (releases[0]?.tag ?? "未知"),
-      "主干 CI " + (ci.length && ci.every(c => c.ok) ? "通过" : "待核")].filter(Boolean).join(" · "),
+      "主干 CI " + (verifiedCI(ci, main) ? "通过" : "待核"), backupStatus(ci)].filter(Boolean).join(" · "),
     "待核　" + [join(verify), closed && "已关闭事项仍有 " + closed + " 项合入范围待核",
       report.commits === null && "版本历史待核", "原会话与送达回执"].filter(Boolean).join(" · "),
     "未与上次确认的对账点比对。仅供人工核对，不收批复、不派工、不投递。",
@@ -194,11 +204,11 @@ export function brief(report) {
     }),
     ...report.followup.map(p => "PR #" + p.number + " · " +
       (report.prChecks?.find(c => c.pr === p.number)?.kind === "infrastructure" ? "基建引用 · " : "") +
-      "通过 " + p.checks.filter(c => c.ok).length +
-      " · 等待 " + p.checks.filter(c => c.pending).length + " · 未过 " + p.checks.filter(c => !c.ok && !c.pending).length),
+      (verifiedCI(p.ci ?? [], p.head) ? "" : "CI 待验 · ") + "通过 " + p.checks.filter(c => c.ok).length +
+      " · 等待 " + p.checks.filter(c => c.pending).length + " · 未过 " + p.checks.filter(c => !c.ok && !c.pending).length + " · " + backupStatus(p.ci)),
     ...(unlinked.length ? ["PR 交付归属待核实 " + refs(unlinked)] : []),
     "正式版 " + (releases[0]?.tag ?? "未知") + " · " + report.release + " · " +
-      report.ci.map(c => c.workflow + (c.ok ? "通过" : "待验")).join(" "),
+      report.ci.map(c => c.workflow === "backup-exchange" ? backupStatus(report.ci) : c.workflow + (c.ok ? "通过" : "待验")).join(" "),
     "新增实施草案 " + report.newDrafts.length + " · 此命令不派工、不回写、不发布",
   ].join("\n");
 }

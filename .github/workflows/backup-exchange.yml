@@ -3,54 +3,188 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: >-
+    backup-${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+    github.run_attempt == '1' && !startsWith(github.head_ref, 'release') && format('pr-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+    github.event.action == 'synchronize' && github.run_attempt == '1' && !startsWith(github.head_ref, 'release') }}
 jobs:
-  export:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: history
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22.20.0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - run: pnpm --config.node-linker=hoisted install --frozen-lockfile
-      - run: pnpm exec vitest run tests/backup-migration.test.ts
-      - run: pnpm exec vitest run tests/backup-exchange.test.ts
+      - id: scope
+        name: Scope ${{ github.event.pull_request.base.sha || github.event.before || github.sha }} ${{ github.sha }}
+        env:
+          HISTORY: ${{ steps.history.outcome }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$HISTORY" == success && "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-ext-diff --no-textconv "$BASE" "$GITHUB_SHA" -- .github/workflows scripts/ci &&
+             mode=$(node scripts/ci/backup-scope.mjs) && [[ "$mode" == light ]]; then
+            echo "mode=light" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Manager checks every PR job for success. Report light decisions on Linux instead of skipping jobs.
+  windows:
+    needs: scope
+    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    outputs:
+      archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
+    steps:
+      - &light
+        name: Exempt native exchange
+        if: needs.scope.outputs.mode == 'light'
+        run: echo "No native backup test required for these paths."
+      - &checkout
+        if: needs.scope.outputs.mode != 'light'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &node
+        if: needs.scope.outputs.mode != 'light'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22.20.0
+      - &pnpm
+        if: needs.scope.outputs.mode != 'light'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - &install
+        id: install
+        if: needs.scope.outputs.mode != 'light'
+        run: pnpm --config.node-linker=hoisted install --frozen-lockfile
+      - &migration
+        name: Test migrations
+        if: needs.scope.outputs.mode != 'light'
+        run: pnpm exec vitest run tests/backup-migration.test.ts
+      - &export
+        name: Export archive
+        if: needs.scope.outputs.mode != 'light'
+        run: pnpm exec vitest run tests/backup-exchange.test.ts
         env:
           BACKUP_EXCHANGE: export
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/outgoing
+      - &identity
+        id: identity
+        if: needs.scope.outputs.mode != 'light'
+        shell: bash
+        run: echo "archive=backup-$GITHUB_RUN_ID-$GITHUB_SHA-$RUNNER_OS-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - &upload
+        id: upload
+        name: Upload archive
+        if: needs.scope.outputs.mode != 'light'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: backup-${{ matrix.os }}
-          path: backup-exchange/*.zip
+          name: ${{ steps.identity.outputs.archive }}
+          path: ${{ runner.temp }}/outgoing/*.zip
           if-no-files-found: error
           retention-days: 2
-  restore:
-    needs: export
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [macos-latest, windows-2022]
-        target: [macos-latest, windows-2022]
-    runs-on: ${{ matrix.target }}
-    timeout-minutes: 20
+
+  mac:
+    needs: [scope, windows]
+    # A failed Windows export must not suppress the Mac export or its own restore.
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
+    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 30
+    outputs:
+      archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - *light
+      - *checkout
+      - *node
+      - *pnpm
+      - *install
+      - *migration
+      - *export
+      - *identity
+      - *upload
+      # Test the older Windows upload first. Neither restore depends on the other's success.
+      - &require-windows
+        name: Require Windows archive output
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive == '' }}
+        run: exit 1
+      - &download-windows
+        id: download_windows
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          node-version: 22.20.0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - run: pnpm --config.node-linker=hoisted install --frozen-lockfile
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: backup-${{ matrix.source }}
-          path: backup-exchange
-      - run: pnpm exec vitest run tests/backup-exchange.test.ts
+          name: ${{ needs.windows.outputs.archive }}
+          path: ${{ runner.temp }}/from-windows
+      - &from-windows
+        name: Restore from Windows
+        if: ${{ !cancelled() && steps.download_windows.outcome == 'success' }}
+        run: pnpm exec vitest run tests/backup-exchange.test.ts
         env:
           BACKUP_EXCHANGE: import
-          BACKUP_SOURCE: ${{ matrix.source == 'macos-latest' && 'darwin' || 'win32' }}
+          BACKUP_SOURCE: win32
+          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-windows
+      - name: Verify Mac download
+        id: download_mac
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        uses: ./.github/actions/download-mac
+        with:
+          archive: ${{ steps.identity.outputs.archive }}
+          artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      - &from-mac
+        name: Restore from Mac
+        if: ${{ !cancelled() && steps.download_mac.outcome == 'success' }}
+        run: pnpm exec vitest run tests/backup-exchange.test.ts
+        env:
+          BACKUP_EXCHANGE: import
+          BACKUP_SOURCE: darwin
+          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-mac
+
+  restore-windows:
+    needs: [scope, mac]
+    # Once published, the Mac archive remains testable after either local restore fails.
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.mac.result == 'success' || needs.mac.outputs.archive != '') }}
+    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    steps:
+      - *light
+      - *checkout
+      - *node
+      - *pnpm
+      - *install
+      - id: download_mac
+        if: needs.scope.outputs.mode != 'light'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.mac.outputs.archive || 'missing-mac-archive' }}
+          path: ${{ runner.temp }}/from-mac
+      - *from-mac
+
+  windows-self:
+    needs: [scope, windows]
+    # A post step can fail after upload. Only consume the producer's published archive.
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.windows.result == 'success' || (needs.windows.result == 'failure' && needs.windows.outputs.archive != '')) }}
+    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    steps:
+      - *light
+      - *checkout
+      - *node
+      - *pnpm
+      - *install
+      - *require-windows
+      - *download-windows
+      - *from-windows

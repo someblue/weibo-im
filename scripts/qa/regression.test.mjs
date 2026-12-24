@@ -36,6 +36,20 @@ test("one anchor, bidirectional integration, and full non-overlapping platform m
   assert.throws(() => select(catalog, "dev", "unknown", "mac-arm64"));
 });
 
+test("quote recovery keeps both primary owners and selects the linked checks on every platform", () => {
+  assert.equal(catalog.owners.get("test:controller"), "inbox.list");
+  assert.equal(catalog.owners.get("test:e2e/quote-jump"), "quote.jump");
+  for (const platform of platforms) {
+    const dev = anchor => select(catalog, "dev", anchor, platform).map(row => row.id);
+    assert.deepEqual(dev("test:controller"), ["inbox.list", "quote.jump"]);
+    assert.deepEqual(dev("test:e2e/quote-jump"), ["inbox.history", "quote.jump"]);
+    const related = select(catalog, "integration", "inbox.history", platform);
+    for (const id of ["inbox.history", "inbox.search", "quote.jump", "login.switch", "notify.system"]) {
+      assert.ok(related.some(row => row.key === platform + "." + id), platform + "." + id);
+    }
+  }
+});
+
 test("a targeted integration cannot substitute neighbours from another OS", () => {
   for (const [target, os] of [["install.tray", "mac-arm64"], ["host:windows_desktop", "mac-x64"],
     ["agent.mac", "win-x64"], ["adapter:deepseek-harness", "win-arm64"], ["pair", "win-arm64"]]) {

@@ -1,3 +1,4 @@
+import { verifiedCI } from "../ci/evidence.mjs";
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { digest } from "./github.mjs";
@@ -129,7 +130,7 @@ export function assess(state, report, input = null) {
     changes.some(c => c.issues.some(n => !scopes.some(s => s.issue === n &&
       (s.candidate === c.sha || s.head === c.sha))))) blockers.push("逐项独验本次合入范围");
   if (changes.some(c => !c.impact)) blockers.push("核实提交归属和影响");
-  if (ci.length !== 2 || !ci.every(c => c.ok)) blockers.push("核实当前主干 CI");
+  if (!verifiedCI(ci, main)) blockers.push("核实当前主干 CI");
   const binding = digest([main, base, changes, ci, blockers, scopes.map(s => [s.id, s.round]), known]);
   state.reviews ??= [];
   if (state.binding !== binding || (state.review?.bump && !hash(state.review.regressionActor))) {

@@ -57,7 +57,7 @@
 | inbox.race | ab | test:e2e/astro-acceptance +api:weibo/read | A 在慢网下快速从 D 切到 G，在旧确认返回前 B 连发两条 T，再切回 D | 迟到回包不覆盖 G，旧确认不清新未读，未显示消息不代读，同秒不同消息均保留且不重复 | 双端顺序、切换时刻、前后未读 |
 | inbox.body | ab | ui:MessageBubble ui:MessageInlineText ui:MessageSegments ui:message-presentation api:avatar test:domain-im test:message-kind test:message-presentation test:message-emoticon test:time-format test:emoticon-image-proxy test:e2e/message-classification test:e2e/message-density | 对照 B 的跨天长文本、表情、头像、@、媒体附文、撤回、群公告与未知类型，展开收起公告 | 收发方向、时间、昵称、换行和类型准确，无重复占位词，撤回状态明确，未知项不阻断其他行 | 类型逐项对照和窄窗溢出结果 |
 | inbox.menu | ab | ui:MessageActionMenu ui:TextActionMenu test:e2e/context-menus test:e2e/shared-post-card | 对 B 的链接、微博卡片、普通正文右键，复制选区、全文、地址，打开已批准的安全链接 | 剪贴板各自精确，卡片标题封面或降级可辨，外部链接不替换聊天页，B 无新消息 | 复制比对及目标域一致性 |
-| inbox.history | ab | api:weibo/messages api:weibo/timeline test:timeline test:e2e/history-pagination | 从最新连续上翻跨页，搜索定位后向两侧翻，取消加载并重试。B 此时发 T，再回最新 | 锚点不跳，无重漏或永久空白，到顶有边界，旧位置有新消息提示，回到底部仅一条 T | 前后锚点序号、重复数和最长等待 |
+| inbox.history | ab | api:weibo/messages api:weibo/timeline test:timeline test:e2e/history-pagination +test:e2e/quote-jump | 从最新连续上翻跨页，搜索定位后向两侧翻，取消加载并重试。B 此时发 T，再回最新。按手册「引用找回」分别返回引用处、回到最新后上翻，核对普通列表和已加载范围内的搜索 | 锚点不跳，无重漏或永久空白，到顶有边界，旧位置有新消息提示，回到底部仅一条 T。两种返回后，找回的每条原消息均按序出现一次、可搜到一次 | 前后锚点序号、重复数、最长等待和两种返回的命中数 |
 | inbox.load | ab | test:e2e/performance +ui:MessageSearch | 在已有万条历史的授权会话搜高频及稀有词，跳转首个旧命中再回最新 | 高频结果限制可见，稀有项与 B 序号相符，图片不随全部历史同时加载，持续可操作 | 已加载数量、检索耗时与资源变化，另记自动预算 |
 | inbox.gap | ab | test:store test:route-integration test:astro-contracts | A 断网重启核对已缓存列表及空列表，B 端核对已授权时间段多页 D/G。A 恢复后最新页出现即中断，再重启，先后台收群再打开 D/G | 离线提示和上次同步可见，已缓存可读，恢复后中间页与 B 可提供的序列一致，群后台不代读，撤回不复原 | 双端区间、缺失计数、重启前后未读 |
 | inbox.logs | ab | test:upstream-log +ui:DiagnosticsDialog | A 保持离线超过一分钟，多次刷新再恢复，核对日志事件与 B 到达时序 | 断连、持续故障、恢复按阶段记录，无凭证、路径、账号或会话号泄漏 | 事件种类和脱敏核对结果，不留原日志 |
@@ -91,7 +91,7 @@
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
 | quote.reply | ab | test:outgoing-quote test:message-quote | 悬停引用 B 长消息，键盘翻页、Esc 收起、回车重开、取消，重新引用发送，分别对比私聊、群他人、群自己 | 取消回到编辑器保留正文，只有群他人自动补一次提及，B 收到引用及正确正文 | 引文和提及次数 |
-| quote.jump | ab | api:weibo/quote-record test:e2e/quote-jump | 重启后键盘点文字、图片、视频、文件及嵌套引文，核对 B 原项，Tab 后返回引用处，再回最新 | 精确标识可分辨同文，焦点分别回到原项、入口和末条，位置可继续阅读 | 各目标序号和焦点 |
+| quote.jump | ab | api:weibo/quote-record test:e2e/quote-jump +test:controller | 重启后键盘点文字、图片、视频、文件及嵌套引文，核对 B 原项，Tab 后返回引用处，再回最新。按手册「引用找回」复核单条、连续两层、只点一层及迟到响应 | 精确标识可分辨同文，焦点分别回到原项、入口和末条，位置可继续阅读。只补已展开范围内精确找回的目标，不带入邻项、不重放提醒、不串会话或账号 | 各层目标序号、焦点、未读和提醒变化 |
 | quote.fallback | ab | ui:QuoteLookup test:quote-lookup | 对缺标识历史引用尝试唯一、同文冲突、超范围三类，查找中取消，断网重试 | 按署名与完整引文核对，唯一才跳，冲突或 90 天仍无依据明确无法定位，不猜相似项，B 无变化 | 候选数、取消与重试结果 |
 | quote.like | ab | ui:MessageReactions api:weibo/like test:message-reactions test:e2e/message-reactions | 群消息悬停点赞，B 刷新，再点回应条取消，核对其它表情回应与私聊 | 两端赞数随操作加一再恢复，自己的选态正确，其他回应计数可读，私聊无群点赞入口 | 两端前中后三个计数 |
 

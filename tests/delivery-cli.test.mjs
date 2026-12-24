@@ -30,7 +30,7 @@ esac
   const responses = {
     "": { id: project, default_branch: "main", full_name: "example/test" },
     "/git/ref/heads/main": { object: { sha: "f".repeat(40) } },
-    "/issues": [[row]], "/issues/comments": [[comment]], "/actions/runs": [{ total_count: 0, workflow_runs: [] }],
+    "/issues": [[row]], "/issues/comments": [[comment]], "/actions/runs": { total_count: 0, workflow_runs: [] },
     "/pulls": [[]], "/tags": [[]], "/releases": [[]],
   };
   const revision = "a".repeat(40);

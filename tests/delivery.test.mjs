@@ -23,7 +23,10 @@ const note = (id, body, author_association = "OWNER") => ({
 function fixture() {
   return {
     main, records: [issue(1, "[Feature] 示例")], prs: [], comments: new Map([[1, [note(2, proposal)]]]),
-    commentCount: 1, releases: [], ci: [{ ok: true }, { ok: true }],
+    commentCount: 1, releases: [], ci: [
+      { workflow: "ci", head: main, id: 1, attempt: 1, ok: true },
+      { workflow: "backup-exchange", mode: "full", head: main, id: 2, attempt: 1, ok: true },
+    ],
   };
 }
 function decision(report, action = "批准", event = action) {
@@ -274,7 +277,7 @@ test("paginated read orders edits, rejects missing pages, moving index and dupli
     if (path.startsWith("/git/")) return { object: { sha: main } };
     if (path.startsWith("/issues?")) return [[{ ...row, updated_at: calls && calls++ }]];
     if (path.startsWith("/issues/comments")) return comments;
-    if (path.startsWith("/actions/")) return [{ total_count: 0, workflow_runs: [] }];
+    if (path.startsWith("/actions/")) return { total_count: 0, workflow_runs: [] };
     return [[]];
   };
   assert.equal(collect(api).comments.get(1).at(-1).id, 1);
@@ -296,7 +299,7 @@ test("open PR follow-up separates current checks from previous review and preven
     if (path.startsWith("/pulls?")) return [[pr]];
     if (path.startsWith("/pulls/9/reviews")) return [[{ id: 10, state: "CHANGES_REQUESTED", commit_id: "old" }]];
     if (path.startsWith("/commits/")) return [{ total_count: 1, check_runs: [{ id: 11, head_sha: main, status: "completed", conclusion: "failure" }] }];
-    if (path.startsWith("/actions/")) return [{ total_count: 0, workflow_runs: [] }];
+    if (path.startsWith("/actions/")) return { total_count: 0, workflow_runs: [] };
     return [[]];
   };
   const report = refresh(collect(api), hist, initial());

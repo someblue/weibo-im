@@ -101,7 +101,9 @@ printf '{"id":"%s"}' "$SHEET" | node scripts/delivery.mjs sheet --json
 
 `SHEET` 取首次输出的 `sheet.id`，本稿为 `ede952f0c5f5075cdbdb1d54fb4ad1d737f806bb5e3053eae6d1e370663cc0cd`。打开 `originalBrief` 的固定索引、七份详情、十图与两条技术原方案，核对提交、目录树、当时实际展示及 `responses`。P5 建议在首次成功添加第二个不同 UID 后，新旧脚本均须指定 `--as`，重启或仅剩一人也不回退。换机只能重建原稿，本机无记录时须查原服务的出站、本人身份、先后顺序和撤回。已送待答不重问，无法核实时停止。
 
-仅在[可信运行环境](#可信运行接口)由 Manager 逐项核实原话，再将同一来源事件一次交给 `decide --json`。工具不读会话、不猜自由文本。下例为**已合入原稿的迟到回复**占位输入。核实合入前原出站的稳定摘要和时间 `outbound`，与本人事件时间 `sourceAt`、登记时间 `date` 分开。时间均用 UTC，含毫秒。
+Manager 须在可信原服务核对合入前实际发送的消息、接收方、发送时间与完整内容。`outbound.id` 取该次出站记录的稳定摘要，`outbound.at` 取原发送时间。禁止用新生成的表号、缓存摘要或重建内容的摘要代填。工具会拒绝与本表 `sheet.id` 相同的出站摘要，无法代替原件核验，也无法从空机恢复发送状态。
+
+仅在[可信运行环境](#可信运行接口)由 Manager 逐项核实原话，再将同一来源事件一次交给 `decide --json`。工具不读会话、不猜自由文本。下例为**已合入原稿的迟到回复**占位输入。原发送时间与本人事件时间 `sourceAt`、登记时间 `date` 分开。时间均用 UTC，含毫秒。
 
 ```json
 {"source":"owner-session","event":"<稳定事件摘要>","sourceAt":"<本人事件时间>","checked":true,"sheet":"<原稿完整 ID>","outbound":{"id":"<原出站摘要>","at":"<原出站时间>"},"choices":[{"label":"P1","choice":"摘要保持原大小"},{"label":"T1","choice":"批准离线对照","base":"e6efce2c6e623c58641535b3ba6cd909c0b27fa0"}]}

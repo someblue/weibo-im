@@ -597,6 +597,7 @@ test("a verified pre-merge delivery can record a late answer without an approval
   const outbound = { id: digest("sent"), at: event(1).sourceAt };
   const reply = { ...event(4), outbound, choices: [product, technical] };
   assert.throws(() => act({ ...event(3), choices: [product] }));
+  assert.throws(() => act({ ...reply, outbound: { ...outbound, id: reply.sheet } }));
   assert.throws(() => act({ ...reply, outbound: { ...outbound, at: event(3).sourceAt } }));
   assert.throws(() => act({ ...reply, choices: [product, { ...technical, base: main }] }));
   files(edition.tree, false, main);

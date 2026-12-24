@@ -301,7 +301,7 @@ function namedChoices(input, issues, state, source) {
   if (historyOnly) {
     const { id, at } = input.outbound;
     assert.deepEqual(input.outbound, { id, at });
-    assert(hash(id) && id !== input.event && !state.events[id]);
+    assert(hash(id) && id !== sheet && id !== input.event && !state.events[id]);
     assert(new Date(at).toISOString() === at && at <= sourceAt && Date.parse(at) <= Date.parse(verifyEdition(report).mergedAt));
     for (const e of Object.values(state.events)) {
       if (e.sheet === sheet && e.outbound) assert.deepEqual(e.outbound, input.outbound);

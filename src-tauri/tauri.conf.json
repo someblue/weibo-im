@@ -1,53 +1,36 @@
 {
-  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Weibo IM",
-  "identifier": "com.someblue.weibo-im",
+  "identifier": "com.someblue.weibo-im.qa-a61be877eb99c49b",
+  "productName": "Weibo IM QA a61be877eb99c49b",
+  "mainBinaryName": "im-qa-a61be877eb99c49b",
   "build": {
     "frontendDist": "bootstrap",
-    "devUrl": "http://localhost:3000",
-    "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm desktop:prepare"
+    "beforeBuildCommand": "pnpm desktop:prepare && node scripts/windows-assets.mjs"
   },
   "app": {
-    "windows": [
-      {
-        "create": false,
-        "title": "微博私信",
-        "width": 1080,
-        "height": 720,
-        "minWidth": 840,
-        "minHeight": 560,
-        "resizable": true,
-        "fullscreen": false
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": null
+      "capabilities": [
+        {
+          "identifier": "qa",
+          "windows": [
+            "qa"
+          ],
+          "permissions": []
+        }
+      ]
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
-    "resources": {
-      "runtime/": "runtime/"
-    },
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ],
-    "macOS": {
-      "minimumSystemVersion": "14.0"
-    }
-  },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/someblue/weibo-im/releases/latest/download/latest.json"
-      ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU0N0M1RjRGMUI5REUxMTgKUldRWTRaMGJUMTk4NUdidzdoM1YyQTd1NzdSZzBIUy9wNXMxeGoyeTROWXdtOFhEVVhzSG5kZlcK"
-    }
+    ]
   }
 }

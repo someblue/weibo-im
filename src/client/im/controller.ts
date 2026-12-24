@@ -1,6 +1,6 @@
 import { navigateQuote } from "./quote-navigation";
 import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
-import type { UpstreamStatus } from "@/types/api";
+import type { PollGap, UpstreamStatus } from "@/types/api";
 import {
   getContactConversationKey,
   parseConversationKey,
@@ -15,16 +15,30 @@ import { contactGroupRules, groupException, matchesDesktopReminder } from "@/dom
 import * as transport from "@/client/im/transport";
 import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 
+// Keep confirmed unread IDs through delivery. The summary and the body can
+// each supply a mention the other omits.
+type UnreadPreview = { id: string; message: WeiboMessage; hasMention: boolean; countedByContact?: true };
+
 export interface ConversationViewState {
   messages: WeiboMessage[];
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
   nextCursor: string | null;
+  /** Last head joined to the open view, independent of the older-page cursor. */
+  pollAfter?: string;
+  pollGap?: PollGap;
+  retryingGap?: boolean;
+  backfillRevision?: number;
+  historyError?: string;
   error: string | null;
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
   awaitingBodyId: string | null;
+  /** A leading contact head that a conversation-wide receipt must wait for. */
+  unreadPreviewId: string | null;
+  groupPreview?: { id: string; unread: boolean; sender: string | null };
+  pendingPreviews?: readonly UnreadPreview[];
   initialUnreadCount: number;
   openingLatestId: string | null;
   /** A search-driven backward extension of this conversation's window is paging right now. */
@@ -125,15 +139,25 @@ export interface ControllerOptions {
 
 export const EMPTY_VIEW: ConversationViewState = {
   messages: [], loading: false, loadingHistory: false, hasMoreHistory: false,
-  nextCursor: null, error: null, readState: "idle", readError: null, awaitingBodyId: null,
+  pollAfter: undefined, pollGap: undefined, retryingGap: false, backfillRevision: 0, historyError: undefined,
+  nextCursor: null, error: null, readState: "idle", readError: null, awaitingBodyId: null, unreadPreviewId: null,
   initialUnreadCount: 0, openingLatestId: null,
   searchExtending: false, searchExtendError: null,
 };
 
-type RequestKind = "load" | "history" | "poll" | "read" | "extend";
+type RequestKind = "load" | "history" | "poll" | "read" | "extend" | "gap";
 
 function newerThan(id: string, baseline: string) {
   return /^\d+$/.test(id) && /^\d+$/.test(baseline) && BigInt(id) > BigInt(baseline);
+}
+
+function newestId(messages: WeiboMessage[], baseline = "0") {
+  // Render order is by time, which need not increase with the message ID.
+  for (const message of messages) {
+    const id = getMessageId(message);
+    if (newerThan(id, baseline)) baseline = id;
+  }
+  return baseline === "0" ? undefined : baseline;
 }
 
 // A timestamp or mention badge alone paints a bubble even when the body is missing.
@@ -144,7 +168,8 @@ function hasBody(message: WeiboMessage) {
 
 export function waitingForReadBody(view: ConversationViewState) {
   const latest = view.messages.at(-1);
-  return !!view.awaitingBodyId || (!!latest && !hasBody(latest));
+  return !!view.awaitingBodyId || !!view.unreadPreviewId ||
+    !!view.pendingPreviews?.some(item => item.message.summaryOnly) || (!!latest && !hasBody(latest));
 }
 
 // A successful HTTP response can contain only an older local archive. Only a
@@ -177,15 +202,100 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
     left?.error?.message === right.error?.message;
 }
 
+function verifiesLatestPage(upstream: UpstreamStatus) {
+  return upstream.status === "ok" && upstream.fetchedAt !== null && !upstream.cacheOnly;
+}
+
+function exactHead(contact: WeiboContact) {
+  const id = getMessageId(contact.message);
+  if (/^[1-9]\d*$/.test(id) && String(contact.message.mid ?? id) === id) return id;
+}
+
+function knownUnreadHead(contact: WeiboContact) {
+  if (contact.unreadCountUnknown || !Number.isSafeInteger(contact.unread_count) || contact.unread_count < 0) return;
+  return exactHead(contact);
+}
+
+function pendingContactBody(
+  active: ConversationViewState, preview: WeiboContact | undefined,
+  upstream: UpstreamStatus, messagesUpstream: UpstreamStatus | null,
+) {
+  if (!preview) return null;
+  // A failed filter inspection can still identify a newer message. Its fallback
+  // count, even zero, cannot authorize a receipt for the whole group.
+  if (preview.bannerFilter?.enabled && (!verifiesLatestPage(upstream) || upstream.error || !exactHead(preview))) {
+    return active.unreadPreviewId;
+  }
+  const unverified = preview.bannerFilter?.enabled && preview.message.summaryOnly;
+  if (!unverified && !preview.unread_count && !preview.hasMention && !preview.unreadCountUnknown) return null;
+  const id = getMessageId(preview.message);
+  const latest = active.messages.at(-1);
+  return id && (!latest || messagesUpstream?.status !== "ok" || newerThan(id, getMessageId(latest))) ? id : null;
+}
+
+function groupPreview(contact?: WeiboContact) {
+  if (!contact || contact.user.type !== 2 || contact.bannerFilter || !hasBody(contact.message) ||
+      contact.message.isSelf || isMessageRecalled(contact.message)) return;
+  const id = knownUnreadHead(contact);
+  if (id) return { id, unread: contact.unread_count > 0, sender: getMessageSenderId(contact.message) };
+}
+
+// Only a matching body can promote a summary. Keep its contribution identifiable
+// until read or withdrawn, even if the next contact refresh is still in flight.
+function handOffPreviews(
+  held: readonly UnreadPreview[] | undefined, page: WeiboMessage[],
+  previous?: ReadonlyMap<string, WeiboMessage>, arrival?: WeiboMessage, readMid?: string
+) {
+  if (!held?.length && !arrival) return;
+  const rows = new Map(page.map(message => [getMessageId(message), message]));
+  const remaining: UnreadPreview[] = [];
+  for (const item of held ?? []) {
+    const body = rows.get(item.id) ?? previous?.get(item.id);
+    if ((readMid && !newerThan(item.id, readMid)) || (body && isMessageRecalled(body))) continue;
+    if (body?.isSelf && item.message.summaryOnly) continue;
+    if (item.countedByContact && body && hasBody(body)) continue;
+    const hasMention = item.hasMention || (!!body && isMessageMention(body));
+    if (body && !body.isSelf && (item.message.summaryOnly || hasMention !== item.hasMention) && hasBody(body)) {
+      remaining.push({ id: item.id, message: body, hasMention });
+    } else remaining.push(item);
+  }
+  if (arrival) remaining.push({ id: getMessageId(arrival), message: arrival, hasMention: isMessageMention(arrival) });
+  if (!remaining.length) return;
+  return held?.length === remaining.length && remaining.every((item, i) => item === held[i]) ? held : remaining;
+}
+
+// Only confirmed IDs contribute. Contact totals are not per-message evidence.
+function withPendingUnread(snapshot: ImSnapshot) {
+  const key = snapshot.selectedKey;
+  const view = key ? snapshot.conversations[key] : undefined;
+  const pending = view?.pendingPreviews?.filter(item => !item.countedByContact);
+  const latest = pending?.at(-1);
+  if (!pending || !latest) return snapshot;
+  const index = snapshot.contacts.findIndex(contact => getContactConversationKey(contact) === key);
+  const contact = snapshot.contacts[index];
+  if (!contact) return snapshot;
+  const contacts = snapshot.contacts.slice();
+  contacts[index] = { ...contact,
+    message: newerThan(latest.id, getMessageId(contact.message)) ? latest.message : contact.message,
+    unread_count: contact.unread_count + pending.length,
+    hasMention: contact.hasMention || pending.some(item => item.hasMention) };
+  return { ...snapshot, contacts };
+}
+
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", toastSession: null, readVerification: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
     selectedKey: null, conversations: {},
     contactsUpstream: null, messagesUpstream: null, upstream: EMPTY_UPSTREAM_SUMMARY,
   };
+  private displaySnapshot = this.snapshot;
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
+  // Only the active load/poll verifies the head. History reads also update messagesUpstream.
+  private latestPageVerified = false;
+  private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
+  private refreshingFilterKey: string | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private contactsTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
@@ -207,7 +317,7 @@ export class ImController {
 
   constructor(private options: ControllerOptions) {}
 
-  getSnapshot = () => this.snapshot;
+  getSnapshot = () => this.displaySnapshot;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -286,6 +396,7 @@ export class ImController {
       ? this.snapshot.upstream
       : summary;
     this.snapshot = merged;
+    this.displaySnapshot = withPendingUnread(merged);
     this.listeners.forEach(listener => listener());
   }
 
@@ -311,14 +422,17 @@ export class ImController {
     this.publish({ conversations });
   }
 
-  private updateContact(key: string, update: (contact: WeiboContact) => WeiboContact) {
+  private updateContact(key: string, update: (contact: WeiboContact) => WeiboContact,
+    page?: Pick<ImSnapshot, "conversations" | "messagesUpstream">) {
     this.contactVersions.set(key, (this.contactVersions.get(key) || 0) + 1);
-    this.publish({ contacts: this.snapshot.contacts.map(contact =>
+    this.publish({ ...page, contacts: this.snapshot.contacts.map(contact =>
       getContactConversationKey(contact) === key ? update(contact) : contact) });
   }
 
   private cancelSelection() {
     this.generation += 1;
+    this.latestPageVerified = false;
+    this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
     this.requests.clear();
     if (this.pollTimer) clearTimeout(this.pollTimer);
@@ -362,6 +476,7 @@ export class ImController {
     this.renewal = null;
     this.cancelSelection();
     this.contactVersions.clear();
+    this.refreshingFilterKey = null;
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
     this.notified.clear();
@@ -445,6 +560,29 @@ export class ImController {
         this.resetAccount("账号已切换，已清除旧会话状态");
       }
       const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
+      // A contact refresh can lead the active history. Keep its total separate
+      // from the poll's counter until the actual body arrives.
+      const selectedKey = this.snapshot.selectedKey;
+      const recheckFilter = this.refreshingFilterKey !== null && this.refreshingFilterKey === selectedKey;
+      this.refreshingFilterKey = null;
+      let conversations = this.snapshot.conversations;
+      const active = selectedKey && conversations[selectedKey];
+      if (selectedKey && active && result.upstream.status === "ok") {
+        const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
+        const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
+        const observed = groupPreview(preview);
+        if (active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
+            observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
+          // An older contact can retire a displaced summary, never a delivered body.
+          const head = preview && getMessageId(preview.message);
+          const pendingPreviews = preview?.bannerFilter ? active.pendingPreviews : active.pendingPreviews?.filter(item => {
+            if (!head || !/^[1-9]\d*$/.test(head)) return true;
+            if (item.id === head) return !isMessageRecalled(preview.message);
+            return !item.message.summaryOnly || !newerThan(item.id, head);
+          });
+          conversations = { ...conversations, [selectedKey]: { ...active, unreadPreviewId, groupPreview: observed, pendingPreviews } };
+        }
+      }
       const refreshedContacts = result.contacts.map(contact => {
         const key = getContactConversationKey(contact);
         const previous = existing.get(key);
@@ -461,7 +599,33 @@ export class ImController {
         const summaryId = getMessageId(contact.message);
         const behindPoll = selected && contact.bannerFilter?.enabled && /^\d+$/.test(previousId) &&
           /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
-        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || (selected && !contact.bannerFilter);
+        const filtered = selected && contact.bannerFilter ? this.snapshot.conversations[key] : undefined;
+        const held = filtered?.pendingPreviews;
+        const waiting = !previous.message.summaryOnly && filtered?.unreadPreviewId;
+        // Failed filter inspections return summaryOnly with a fallback total.
+        // Keep the current owner until a verified contact covers the held IDs.
+        const fallback = selected && contact.bannerFilter?.enabled && contact.message.summaryOnly &&
+          !previous.message.summaryOnly && (previous.unread_count > 0 || previous.hasMention);
+        const incomplete = (!!held?.length || waiting) && (filtered?.readState === "pending" ||
+          !verifiesLatestPage(result.upstream) || !!result.upstream.error || contact.message.summaryOnly ||
+          !knownUnreadHead(contact) || held?.some(item => newerThan(item.id, summaryId)));
+        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || fallback || incomplete ||
+          (selected && !contact.bannerFilter);
+        // The unseen head may be ahead of the contact that still owns the badge.
+        if (protectRead && waiting && conversations[key].unreadPreviewId !== waiting &&
+            !newerThan(conversations[key].unreadPreviewId ?? "", waiting)) {
+          conversations = { ...conversations, [key]: { ...conversations[key], unreadPreviewId: waiting } };
+        }
+        if (held?.length && !protectRead) {
+          // Transfer both badge and mention in this same snapshot. A body seen by
+          // filter inspection still has to reach the open conversation before read.
+          const missing = held.filter(item => item.message.summaryOnly &&
+            !(item.id === summaryId && isMessageRecalled(contact.message)));
+          if (missing.length !== held.length || missing.some(item => !item.countedByContact)) {
+            conversations = { ...conversations, [key]: { ...conversations[key],
+              pendingPreviews: missing.length ? missing.map(item => ({ ...item, countedByContact: true })) : undefined } };
+          }
+        }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
           ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
@@ -480,12 +644,12 @@ export class ImController {
       // Cached contacts can identify a list without verifying a resumed session.
       const readVerification = this.renewal ? "checking" :
         result.upstream.status !== "ok" && (this.snapshot.readVerification || !this.snapshot.accountId) ? "failed" : null;
-      if (this.snapshot.readVerification !== readVerification ||
+      if (recheckFilter || conversations !== this.snapshot.conversations || this.snapshot.readVerification !== readVerification ||
           this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
           (!this.snapshot.toastSession && result.upstream.status === "ok") ||
           this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
           this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.contactsUpstream) {
-        this.publish({ accountId: result.accountId, readVerification, contacts, contactsLoading: false,
+        this.publish({ accountId: result.accountId, readVerification, contacts, conversations, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
       for (const contact of contacts) {
@@ -497,7 +661,7 @@ export class ImController {
       }
       if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
         if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
-        else { this.cancelSelection(); this.publish({ selectedKey: null }); }
+        else this.changeSelection(null);
       } else if (!wasEmpty) {
         for (const contact of contacts) {
           const key = getContactConversationKey(contact);
@@ -522,6 +686,7 @@ export class ImController {
       }
     } catch (error) {
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
+      this.refreshingFilterKey = null;
       const message = this.handleFailure(error);
       const code = error instanceof transport.ImTransportError ? error.code : null;
       // The renewal settles what the list shows; a prompt now would only flash.
@@ -545,11 +710,23 @@ export class ImController {
     }
   }
 
+  private changeSelection(key: string | null) {
+    this.cancelSelection();
+    if (key) this.conversationAccess.set(key, ++this.accessSequence);
+    // Once inactive, the contact itself owns the outstanding preview again.
+    const previous = this.snapshot.selectedKey;
+    let views = this.snapshot.conversations;
+    if (previous && views[previous]?.pendingPreviews?.length) {
+      // An outstanding contacts request predates this transfer to the row.
+      this.contactVersions.set(previous, (this.contactVersions.get(previous) || 0) + 1);
+      views = { ...views, [previous]: { ...views[previous], pendingPreviews: undefined } };
+    }
+    this.publish({ selectedKey: key, contacts: this.displaySnapshot.contacts, conversations: views });
+  }
+
   selectConversation = (key: string) => {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
-    this.cancelSelection();
-    this.conversationAccess.set(key, ++this.accessSequence);
-    this.publish({ selectedKey: key });
+    this.changeSelection(key);
     return this.loadConversation();
   };
 
@@ -590,6 +767,19 @@ export class ImController {
     };
     return navigateQuote(reply, {
       messages, current, canReveal,
+      recoverExact: target => {
+        // An exact lookup may fill a hole in the already loaded history.
+        // Leave separate intervals, both cursors and unread state alone.
+        const view = this.snapshot.conversations[key];
+        const id = getMessageId(target);
+        if (target.summaryOnly || !view.nextCursor || !view.pollAfter ||
+            !newerThan(id, view.nextCursor) || !newerThan(view.pollAfter, id) ||
+            view.messages.some(message => getMessageId(message) === id)) return;
+        this.patchView(key, {
+          messages: mergeMessages(view.messages, [target]),
+          backfillRevision: (view.backfillRevision ?? 0) + 1,
+        });
+      },
       probe: (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
         return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);
@@ -633,20 +823,37 @@ export class ImController {
     const openingUnread = contact.unread_count;
     const cached = this.snapshot.conversations[key];
     this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
+      pollAfter: cached?.pollAfter, unreadPreviewId: cached?.unreadPreviewId ?? null,
+      groupPreview: groupPreview(contact),
       hasMoreHistory: cached?.hasMoreHistory ?? false, loading: true, initialUnreadCount: openingUnread });
     try {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
+      this.latestPageVerified = verifiesLatestPage(result.upstream);
       const headIds = new Set(result.messages.map(getMessageId));
-      const overlap = cached?.messages.some(message => headIds.has(getMessageId(message)));
+      // A previous poll may have appended this head while its gap was still
+      // open. Reopening must let the reader page from that head again.
+      const pendingGap = cached?.pollAfter && result.nextCursor && newerThan(result.nextCursor, cached.pollAfter);
+      const overlap = (!pendingGap || cached?.pollGap) && cached?.messages.some(message => headIds.has(getMessageId(message)));
+      const pollGap = overlap ? cached?.pollGap : undefined;
       const messages = mergeMessages(overlap ? cached!.messages : [], result.messages);
       // Keep the older cursor only when the two windows join; never page across an unseen gap.
-      const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
+      const keepTail = overlap && !pendingGap && result.hasMore && cached?.nextCursor && result.nextCursor &&
         /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
       this.publish({ messagesUpstream: result.upstream });
-      const target = openingUnread || contact.hasMention ? getMessageId(contact.message) : null;
+      const active = this.snapshot.conversations[key];
+      // Reload can replace the visible window with an older page. Apply the
+      // opening read guard to delivered previews as well as ordinary unread rows.
+      let target = openingUnread || contact.hasMention ? getMessageId(contact.message) : null;
+      for (const item of active.pendingPreviews ?? []) {
+        if (!item.message.summaryOnly && (!target || newerThan(item.id, target))) target = item.id;
+      }
       this.patchView(key, { messages, loading: false, awaitingBodyId: pendingBody(target, result.messages, result.upstream),
+        unreadPreviewId: pendingBody(active.unreadPreviewId, result.messages, result.upstream),
+        pendingPreviews: handOffPreviews(active.pendingPreviews, messages),
+        pollGap, pollAfter: pollGap ? cached?.pollAfter :
+          (result.upstream.status === "ok" ? newestId(result.messages) : undefined) ?? result.nextCursor ?? undefined,
         hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
         nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
@@ -659,6 +866,36 @@ export class ImController {
       if (!current()) return;
       this.patchView(key, { loading: false, error: message });
       this.scheduleLoadRetry();
+    }
+  };
+
+  retryPollGap = async () => {
+    const key = this.snapshot.selectedKey;
+    const view = key && this.snapshot.conversations[key];
+    if (!key || !view || view.loading || view.retryingGap || !view.pollGap?.stalled) return;
+    const cursor = view.pollGap.before;
+    const { request, current } = this.begin("gap");
+    this.patchView(key, { retryingGap: true });
+    try {
+      const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
+        signal: request.signal, expectedAccountId: this.snapshot.accountId });
+      if (!current()) return;
+      const active = this.snapshot.conversations[key];
+      const after = active.pollAfter;
+      if (!after || active.pollGap?.before !== cursor || result.upstream.status !== "ok" ||
+          !result.nextCursor || !newerThan(cursor, result.nextCursor)) return;
+      // An upstream page can extend well past the missing interval. Leave
+      // older rows to normal paging, even if they were not mounted before.
+      const recovered = result.messages.filter(message => newerThan(getMessageId(message), after));
+      const messages = mergeMessages(active.messages, recovered);
+      // Leave evidence of the join to the next scheduled poll. Never move
+      // the older history cursor or issue a second poll from the retry.
+      this.patchView(key, { messages, pollGap: { ...active.pollGap, stalled: false },
+        ...(messages !== active.messages ? { backfillRevision: (active.backfillRevision ?? 0) + 1 } : {}) });
+    } catch (error) {
+      if (current()) this.handleFailure(error);
+    } finally {
+      if (current()) this.patchView(key, { retryingGap: false });
     }
   };
 
@@ -676,12 +913,12 @@ export class ImController {
       if (!current()) return;
       this.publish({ messagesUpstream: result.upstream });
       this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
-        loadingHistory: false, error: null, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+        loadingHistory: false, historyError: undefined, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
         nextCursor: result.nextCursor });
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);
-      if (current()) this.patchView(key, { loadingHistory: false, error: message });
+      if (current()) this.patchView(key, { loadingHistory: false, historyError: message });
     }
   };
 
@@ -731,6 +968,7 @@ export class ImController {
         appended += messages.length - before.length;
         this.publish({ messagesUpstream: result.upstream });
         this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+          historyError: undefined,
           nextCursor: result.nextCursor });
         if (stopAfterPage?.(result.messages, result.nextCursor)) break;
         if (signal && result.upstream.status !== "ok") throw new Error(result.upstream.error?.message || "无法加载更早的聊天记录。");
@@ -762,10 +1000,13 @@ export class ImController {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
+    this.latestPageVerified = false;
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
       const result = await transport.fetchPoll({ activeId: id, isGroup, sinceTime: 0,
+        after: this.snapshot.conversations[key].pollAfter,
+        gap: this.snapshot.conversations[key].pollGap,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
@@ -775,39 +1016,97 @@ export class ImController {
       const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
       const activeView = this.snapshot.conversations[key];
       const awaitingBodyId = pendingBody(activeView.awaitingBodyId, incoming, result.upstream);
+      const unreadPreviewId = pendingBody(activeView.unreadPreviewId, incoming, result.upstream);
+      // Only the actual latest group page can certify already-read arrivals.
+      // An off-page bound needs the same zero-unread preview, never an ID alone.
+      const mid = result.readMid;
+      const preview = activeView.groupPreview;
+      const summary = result.leadingPreview;
+      const leading = summary?.summaryOnly && preview && getMessageId(summary) === preview.id &&
+        String(summary.mid ?? summary.id) === preview.id ? summary : undefined;
+      const healthy = isGroup && !priorContact?.bannerFilter && verifiesLatestPage(result.upstream) && !result.upstream.error;
+      const verified = healthy && mid && (!activeView.unreadPreviewId || newerThan(activeView.unreadPreviewId, mid)) &&
+        (incoming.some(message => getMessageId(message) === mid) || (leading && preview?.id === mid && !preview.unread));
+      // Eligibility of the displaced preview does not prove which history rows are read.
+      const held = activeView.pendingPreviews;
+      const heldById = held?.length ? new Map(held.map(item => [item.id, item])) : undefined;
+      const arrival = healthy && leading && preview?.unread && preview.id === unreadPreviewId &&
+        (!mid || newerThan(preview.id, mid)) &&
+        (!activeView.awaitingBodyId || newerThan(preview.id, activeView.awaitingBodyId)) &&
+        !leading.isSelf && !isMessageRecalled(leading) &&
+        preview.sender && getMessageSenderId(leading) === preview.sender && !previousRows.has(preview.id) &&
+        !heldById?.has(preview.id) ? leading : undefined;
       const fresh = incoming.filter(message => {
         // Rows filling the opening gap were already counted in the contact summary.
         if (activeView.awaitingBodyId && !newerThan(getMessageId(message), activeView.awaitingBodyId)) return false;
         const prior = previousRows.get(getMessageId(message));
+        if (heldById?.has(getMessageId(message))) {
+          return hasBody(message) && !isMessageRecalled(message) && (!prior || !hasBody(prior));
+        }
         return !prior || (priorContact?.bannerFilter?.enabled && prior.summaryOnly && !message.summaryOnly);
       });
-      const messages = mergeMessages(before, incoming);
+      // Recovered history fills the gap without counting it as fresh or moving
+      // the reader's older cursor. Only bootstrap that cursor for an empty start.
+      const recovered = result.backfill?.messages ?? [];
+      const pageRows = recovered.length ? [...recovered, ...incoming] : incoming;
+      const messages = mergeMessages(before, pageRows);
+      const pendingPreviews = handOffPreviews(held, pageRows, previousRows, arrival, verified ? mid : undefined);
+      // Offline latest reads may straddle disconnected cache intervals.
+      const pollAfter = result.upstream.status !== "ok" ? activeView.pollAfter :
+        result.backfill?.resumeAfter ?? newestId(incoming, activeView.pollAfter) ?? result.olderCursor;
+      const gap = result.upstream.status === "ok" ? result.backfill?.gap : activeView.pollGap;
+      const gapChanged = gap?.before !== activeView.pollGap?.before || gap?.head !== activeView.pollGap?.head ||
+        gap?.stalled !== activeView.pollGap?.stalled;
+      const olderCursor = !activeView.nextCursor && result.olderCursor;
       const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
-      if (messages !== before || activeView.error !== null || upstreamChanged || awaitingBodyId !== activeView.awaitingBodyId) {
-        this.publish({
+      // Even an unchanged healthy poll must give the pane a fresh visibility check.
+      this.latestPageVerified = verifiesLatestPage(result.upstream);
+      const recheckRead = this.recheckReadAfterPoll && this.latestPageVerified;
+      if (recheckRead) this.recheckReadAfterPoll = false;
+      // Transfer unread and mention state to the body in the same observable snapshot.
+      let page: Pick<ImSnapshot, "conversations" | "messagesUpstream"> | undefined;
+      if (pendingPreviews !== activeView.pendingPreviews || recheckRead || messages !== before ||
+          activeView.error !== null || upstreamChanged ||
+          awaitingBodyId !== activeView.awaitingBodyId || unreadPreviewId !== activeView.unreadPreviewId ||
+          pollAfter !== activeView.pollAfter || gapChanged || olderCursor) {
+        page = {
           messagesUpstream: upstreamChanged ? result.upstream : this.snapshot.messagesUpstream,
           conversations: {
             ...this.snapshot.conversations,
-            [key]: { ...activeView, messages, awaitingBodyId, error: null },
+            [key]: { ...activeView, messages, awaitingBodyId, unreadPreviewId, error: null, pollAfter, pollGap: gap,
+              pendingPreviews,
+              ...(recovered.length && messages !== before ? { backfillRevision: (activeView.backfillRevision ?? 0) + 1 } : {}),
+              ...(olderCursor ? { nextCursor: olderCursor, hasMoreHistory: true } : {}) },
           },
-        });
+        };
       }
-      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message));
+      // This concerns forward progress only, not late holes inside a previously opened page.
+      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message) &&
+        !(verified && !newerThan(getMessageId(message), mid) && (heldById?.has(getMessageId(message)) ||
+          (activeView.pollAfter && newerThan(getMessageId(message), activeView.pollAfter)))));
+      // The body may newly qualify for a notification, but its preview already owns the badge.
+      const additions = heldById ? received.filter(item => !heldById.has(getMessageId(item))) : received;
       const summaryId = priorContact && getMessageId(priorContact.message);
       const uncounted = priorContact?.bannerFilter?.enabled && summaryId && /^\d+$/.test(summaryId)
-        ? received.filter(message => BigInt(getMessageId(message)) > BigInt(summaryId) ||
-            (getMessageId(message) === summaryId && priorContact.message.summaryOnly)) : received;
-      if (fresh.length) {
-        const mentioned = received.some(message => isMessageMention(message));
+        ? additions.filter(message => BigInt(getMessageId(message)) > BigInt(summaryId) ||
+            (getMessageId(message) === summaryId && priorContact.message.summaryOnly)) : additions;
+      const delivered = pendingPreviews !== held && pendingPreviews?.some(item =>
+        !item.message.summaryOnly && heldById?.get(item.id)?.message.summaryOnly);
+      if (fresh.length || delivered) {
+        const mentioned = additions.some(message => isMessageMention(message));
         if (mentioned) this.mentionVersions.set(key, (this.mentionVersions.get(key) || 0) + 1);
+        // A partial delivery must not roll back the head used by uncounted above.
+        const latest = messages[messages.length - 1];
+        const keepHead = priorContact?.bannerFilter?.enabled && !priorContact.message.summaryOnly &&
+          summaryId === activeView.unreadPreviewId && newerThan(summaryId, getMessageId(latest));
         this.updateContact(key, contact => ({ ...contact,
-          message: messages[messages.length - 1], unread_count: contact.unread_count + uncounted.length,
-          hasMention: contact.hasMention || mentioned }));
-        const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
-        received.forEach(message => this.notify(contact, message, toastSession));
-      }
+          message: keepHead ? contact.message : latest, unread_count: contact.unread_count + uncounted.length,
+          hasMention: contact.hasMention || mentioned }), page);
+      } else if (page) this.publish(page);
       const currentContact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       if (currentContact) {
+        received.forEach(message => this.notify(currentContact, message, toastSession));
+        if (arrival) this.notify(currentContact, arrival, toastSession, "partial-summary");
         for (const message of incoming) {
           const pending = this.awaitingGroupNotice.get(key + ":" + (message.mid ?? message.id));
           if (message.groupNotice && pending) this.notify(currentContact, message, pending.toastSession);
@@ -819,6 +1118,7 @@ export class ImController {
       if (current()) this.patchView(key, { error: message });
     } finally {
       if (current()) this.schedulePoll();
+      if (this.requests.get("poll") === request) this.requests.delete("poll");
     }
   }
 
@@ -826,13 +1126,23 @@ export class ImController {
     const { accountId, selectedKey: key } = this.snapshot;
     if (!this.running || !accountId || this.snapshot.readVerification || this.snapshot.upstream.sessionExpired) return;
     const view = key ? this.snapshot.conversations[key] : null;
-    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-    if (!key || !view?.messages.length || waitingForReadBody(view) || !contact || view.loading || view.error || view.readState === "pending" ||
-        (!manual && view.readState === "error") || (!contact.unread_count && !contact.hasMention) ||
+    const index = this.snapshot.contacts.findIndex(candidate => getContactConversationKey(candidate) === key);
+    const contact = this.snapshot.contacts[index];
+    const displayed = this.displaySnapshot.contacts[index];
+    if (!key || !view?.messages.length || waitingForReadBody(view) ||
+        !contact || view.loading || view.error || view.readState === "pending" ||
+        (!manual && (key === this.refreshingFilterKey || view.readState === "error")) ||
+        (!displayed.unread_count && !displayed.hasMention) ||
         typeof document === "undefined" || document.visibilityState !== "visible") return;
+    // Read receipts have no message ID. Recheck the rendered head after the
+    // active poll settles instead of replaying this visibility result.
+    if (!manual && !this.latestPageVerified) {
+      this.recheckReadAfterPoll = true;
+      return;
+    }
     const unreadSnapshot = contact.unread_count;
     const mentionSnapshot = this.mentionVersions.get(key) || 0;
-    const latestId = getMessageId(contact.message);
+    const latestId = getMessageId(displayed.message);
     const { request, current } = this.begin("read");
     this.patchView(key, { readState: "pending", readError: null });
     try {
@@ -840,10 +1150,18 @@ export class ImController {
         expectedAccountId: accountId });
       if (!current()) return;
       this.acknowledgedLatest.set(key, latestId);
+      // A new preview can arrive during the POST. Retire only the IDs it covered.
+      const live = this.snapshot.conversations[key];
+      const seen = new Set(view.pendingPreviews?.map(item => item.id));
+      const pendingPreviews = live.pendingPreviews?.filter(item => !seen.has(item.id));
       this.updateContact(key, latest => ({ ...latest,
+        message: latest.message === contact.message ? displayed.message : latest.message,
         unread_count: Math.max(0, latest.unread_count - unreadSnapshot),
-        hasMention: (this.mentionVersions.get(key) || 0) > mentionSnapshot && latest.hasMention }));
-      this.patchView(key, { readState: "acknowledged", readError: null });
+        hasMention: (this.mentionVersions.get(key) || 0) > mentionSnapshot && latest.hasMention }), {
+        messagesUpstream: this.snapshot.messagesUpstream,
+        conversations: { ...this.snapshot.conversations,
+          [key]: { ...live, pendingPreviews, readState: "acknowledged", readError: null } },
+      });
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);
@@ -908,7 +1226,10 @@ export class ImController {
 
   bannerFilterSaved = (accountId: string, id: string, filter: BannerFilter) => {
     if (accountId !== this.snapshot.accountId) return;
-    this.updateContact("group:" + id, contact => ({ ...contact, bannerFilter: filter }));
+    const key = "group:" + id;
+    // Closing settings may expose the old tail before the filter refresh returns.
+    if (filter.enabled && key === this.snapshot.selectedKey) this.refreshingFilterKey = key;
+    this.updateContact(key, contact => ({ ...contact, bannerFilter: filter }));
     void this.refreshContacts();
   };
 
@@ -955,10 +1276,11 @@ export class ImController {
     const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
     const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
     const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
+    const muted = rules ? rules.mode !== "all" : contact.isMuted;
     // An incomplete summary may omit the sender, a mention, or a server marker. Only
     // consume it when it identifies a positive hit; a later full history can still notify.
     if (source === "partial-summary" && (!getMessageSenderId(message) ||
-        (!allowedMention && !exception && (rules?.mode !== "all" || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
+        (!allowedMention && !exception && (muted || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
         !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {
@@ -970,7 +1292,7 @@ export class ImController {
     this.notified.add(identity);
     if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
     if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
-        ((rules ? rules.mode !== "all" : contact.isMuted) && !exception))) return;
+        (muted && !exception))) return;
     const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();
     if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });

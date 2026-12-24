@@ -309,7 +309,10 @@ export function filterAndNormalizeContacts(
     const notice = groupNotices[String(normalizedMessage.mid ?? normalizedMessage.id)] ??
       (targetUser.type === 2 && contact.message ? nativeAirborneNotice(contact.message) : undefined);
     if (notice) normalizedMessage.groupNotice = notice;
-    const unreadCount = Number(contact.unread_count) || 0;
+    const reported: unknown = contact.unread_count;
+    const unreadCount = Number(reported) || 0;
+    const knownCount = Number.isSafeInteger(reported) ||
+      (typeof reported === "string" && /^(0|[1-9]\d*)$/.test(reported) && Number.isSafeInteger(unreadCount));
     const hasMention = unreadCount > 0 && isMessageMention(normalizedMessage);
 
     return {
@@ -318,6 +321,7 @@ export function filterAndNormalizeContacts(
       ...(targetUser.type === 2 && groupSetting != null ? { groupNotificationSetting: String(groupSetting) } : {}),
       message: normalizedMessage,
       unread_count: unreadCount,
+      ...(targetUser.type === 2 && !knownCount ? { unreadCountUnknown: true as const } : {}),
       bulletin: contact.bulletin,
       is_top: Boolean(contact.is_top),
       isMuted,

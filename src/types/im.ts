@@ -151,6 +151,8 @@ export interface WeiboContact {
   user: WeiboUser;
   message: WeiboMessage;
   unread_count: number;
+  /** The display fallback of zero is not an upstream read confirmation. */
+  unreadCountUnknown?: true;
   bulletin?: WeiboBulletin;
   is_top?: boolean;
   isMuted?: boolean;

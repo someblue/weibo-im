@@ -80,6 +80,7 @@ export default function Home() {
     locateMessage,
     locateQuote,
     loadHistory,
+    retryPollGap,
     extendHistory,
     markCurrentConversationAsRead,
     readBlockedReason,
@@ -230,6 +231,11 @@ export default function Home() {
           hasMoreHistory={activeState.hasMoreHistory}
           nextCursor={activeState.nextCursor}
           error={activeState.error}
+          historyError={activeState.historyError}
+          pollGap={activeState.pollGap}
+          retryingGap={activeState.retryingGap}
+          onRetryGap={retryPollGap}
+          backfillRevision={activeState.backfillRevision}
           readState={activeState.readState}
           readError={activeState.readError}
           initialUnreadCount={activeState.initialUnreadCount}

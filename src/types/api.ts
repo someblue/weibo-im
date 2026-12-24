@@ -19,6 +19,8 @@ export interface ApiErrorBody {
 
 export interface UpstreamStatus {
   status: "ok" | "unreachable";
+  /** Latest message page served within its TTL without checking the upstream head. */
+  cacheOnly?: true;
   /** Unix seconds of the last successful upstream fetch for this scope, or null if never. */
   fetchedAt: number | null;
   /** Present when status is "unreachable". */
@@ -54,11 +56,26 @@ export interface MessagesResponse {
   upstream: UpstreamStatus;
 }
 
+export interface PollGap {
+  /** The visible upper interval starts here. This is separate from normal history paging. */
+  before: string;
+  head: string;
+  stalled: boolean;
+}
+
 export interface PollResponse {
   ok: true;
   accountId: string;
   conversationKey: ConversationKey;
   newMessages: WeiboMessage[];
+  /** Exact group read bound for this fresh latest page only. Never applies to backfill. */
+  readMid?: string;
+  /** Separate from newMessages: the preview is not a delivered history body. */
+  leadingPreview?: WeiboMessage;
+  /** Older local rows recovered across a poll gap. These must not trigger live alerts. */
+  backfill?: { messages: WeiboMessage[]; resumeAfter: string | null; gap?: PollGap };
+  /** Raw boundary when polling an initially empty view. */
+  olderCursor?: string;
   upstream: UpstreamStatus;
 }
 

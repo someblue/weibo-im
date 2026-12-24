@@ -27,14 +27,17 @@ export async function GET(request: NextRequest) {
     // (ADR-0001), so the poll serves the same latest page the store read-through produces.
     parseSinceTime(searchParams.get("sinceTime"));
 
-    const result = await readLatestMessages(session, { id: activeId, isGroup });
+    const after = searchParams.has("after") ? parseStringId(searchParams.get("after"), "after") : undefined;
+    const gap = searchParams.has("gapBefore") ? {
+      before: parseStringId(searchParams.get("gapBefore"), "gapBefore"),
+      head: parseStringId(searchParams.get("gapHead"), "gapHead"),
+    } : undefined;
+    const result = await readLatestMessages(session, { id: activeId, isGroup, after, gap });
 
     const body: PollResponse = {
       ok: true,
       accountId: session.accountId,
-      conversationKey: result.conversationKey,
-      newMessages: result.newMessages,
-      upstream: result.upstream,
+      ...result,
     };
     return jsonResponse(body);
   } catch (error: unknown) {

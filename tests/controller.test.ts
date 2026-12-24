@@ -57,6 +57,94 @@ beforeEach(async () => {
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it("keeps retry results inside the gap and preserves a concurrently loaded older page", async () => {
+    const gap = { before: "1040", head: "1059", stalled: true };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [message("1059", 12)], upstream: upstreamOk,
+      backfill: { messages: [], resumeAfter: "1013", gap } });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({ ...page("101", [message("98", 9)]), nextCursor: "98" });
+    const pending = controller.retryPollGap();
+    await controller.loadHistory();
+    retry.resolve({ ...page("101", [message("97", 8), message("1013"), message("1039", 11)]), nextCursor: "97" });
+    await pending;
+    expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({
+      nextCursor: "98", messages: [{ id: "98" }, { id: "1013" }, { id: "1039" }, { id: "1059" }],
+    });
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(1);
+    expect(toasts).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["switch", "reopen", "logout"])("ignores a late gap retry after %s", async action => {
+    const gap = { before: "1040", head: "1059", stalled: true };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [message("1059", 11)], upstream: upstreamOk,
+      backfill: { messages: [], resumeAfter: "1013", gap } });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(retry.promise);
+    const pending = controller.retryPollGap();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "1040" }));
+    if (action === "logout") controller.sessionChanged(true);
+    else {
+      await controller.selectConversation("group:202");
+      if (action === "reopen") {
+        vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("1059")]), nextCursor: "1040" });
+        await controller.selectConversation("group:101");
+        expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({ pollGap: gap, retryingGap: false });
+      }
+    }
+    const current = controller.getSnapshot();
+    retry.resolve({ ...page("101", [message("1039")]), nextCursor: "1039" });
+    await pending;
+    expect(controller.getSnapshot()).toBe(current);
+  });
+
+  it("keeps a stalled history retry through a healthy poll and reuses its cursor on demand", async () => {
+    vi.mocked(transport.fetchMessages).mockRejectedValueOnce(new transport.ImTransportError(
+      "history stalled", 503, "HISTORY_UNAVAILABLE"));
+    await controller.loadHistory();
+    await vi.advanceTimersByTimeAsync(8000);
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    expect(view()).toMatchObject({ historyError: "history stalled", error: null, nextCursor: "99", hasMoreHistory: true });
+    expect(transport.fetchMessages).toHaveBeenCalledTimes(2);
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("98")]), nextCursor: "98" });
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "99" }));
+    expect(view()).toMatchObject({ error: null, nextCursor: "98" });
+    expect(view().historyError).toBeUndefined();
+  });
+
+  it("restores paging from a poll after opening an empty conversation", async () => {
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", []), hasMore: false, nextCursor: null });
+    await controller.selectConversation("group:202");
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:202", newMessages: [message("2024", 9), message("2023", 10)],
+      olderCursor: "2022", upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(transport.fetchPoll).toHaveBeenLastCalledWith(expect.objectContaining({ after: "2024" }));
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "2022" }));
+  });
+
+  it("does not bridge a poll gap with an offline snapshot or a repeated head on re-entry", async () => {
+    const head = [message("1040", 11)];
+    const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const };
+    vi.mocked(transport.fetchPoll)
+      .mockResolvedValueOnce({ ...poll, newMessages: [message("1013"), ...head], upstream: upstreamOffline })
+      .mockResolvedValueOnce({ ...poll, newMessages: head, upstream: upstreamOk,
+        backfill: { messages: [], resumeAfter: "1013" } });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(transport.fetchPoll).toHaveBeenLastCalledWith(expect.objectContaining({ after: "1013" }));
+    await controller.selectConversation("group:202");
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", head), nextCursor: "1040" });
+    await controller.selectConversation("group:101");
+    await controller.loadHistory();
+    expect(transport.fetchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ maxMid: "1040" }));
+  });
+
   it("does not refetch initial messages on unrelated renders or read acknowledgement", async () => {
     await controller.acknowledge();
     await vi.advanceTimersByTimeAsync(0);
@@ -133,6 +221,68 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).not.toHaveBeenCalled();
     expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
     await controller.loadConversation();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an independently notified preview unread across a switch until the body arrives", async () => {
+    await controller.acknowledge();
+    vi.mocked(transport.postRead).mockClear();
+    const target = { ...message("1015", 12), sender_id: 202 };
+    const older = message("1014", 11);
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], message: target, unread_count: 1 }, contacts[1]] });
+    await controller.refreshContacts();
+    const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      upstream: upstreamOk, readMid: "1014" };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, newMessages: [older],
+      leadingPreview: { ...target, summaryOnly: true } });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(toasts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.stringContaining("1015") }));
+    await controller.selectConversation("group:202");
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 1, message: { id: "1015" } });
+    const counts: number[] = [];
+    const unsubscribe = controller.subscribe(() => counts.push(controller.getSnapshot().contacts[0].unread_count));
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [older]));
+    await controller.selectConversation("group:101");
+    unsubscribe();
+    expect(new Set(counts)).toEqual(new Set([1]));
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, newMessages: [older, target] });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(1);
+    expect(toasts).toHaveBeenCalledOnce();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it.each(["rollback", "body"])("waits to acknowledge a leading active preview until %s", async outcome => {
+    const latest = message("1015", 12);
+    const refresh = async (preview: WeiboMessage) => {
+      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+        contacts: [{ ...contacts[0], message: preview }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    await refresh(latest);
+    const previous = message("1014", 11);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [previous], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(toasts).toHaveBeenCalledOnce();
+    if (outcome === "rollback") {
+      await refresh(previous);
+    } else {
+      const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const, newMessages: [latest] };
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, upstream: upstreamOffline })
+        .mockResolvedValueOnce({ ...poll, upstream: upstreamOk });
+      await vi.advanceTimersByTimeAsync(4000);
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(4000);
+    }
     await controller.acknowledge();
     expect(transport.postRead).toHaveBeenCalledOnce();
   });
@@ -223,6 +373,89 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
   });
 
+  it("keeps only the recovered exact quote inside loaded history without replaying a mention", async () => {
+    const target = { ...message("2021", 8), group_chat_xinfo: { at: 1 } };
+    const reply = { ...message("2023"), quote: { id: String(target.id), text: "original", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [reply]), nextCursor: "2023" })
+      .mockResolvedValueOnce({ ...page("202", [message("2020", 7), message("2022", 9)]), nextCursor: "2020" });
+    await controller.selectConversation("group:202");
+    await controller.loadHistory();
+    const before = controller.getSnapshot().contacts;
+    const probe = vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValue({ messages: [message("2019", 6), target] });
+    const locate = () => controller.locateQuote(reply, new AbortController().signal, vi.fn());
+    expect(await locate()).toBe("2021");
+    expect(controller.getSnapshot().conversations["group:202"]).toMatchObject({
+      messages: [{ id: "2020" }, target, { id: "2022" }, { id: "2023" }],
+      nextCursor: "2020", pollAfter: "2023", hasMoreHistory: true,
+    });
+    expect(await locate()).toBe("2021");
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().contacts).toBe(before);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(transport.fetchPoll).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("retains each explicitly visited exact quote (second target in context: %s)", async inContext => {
+    const first = message("1", 1);
+    const target = { ...message("2", 2), group_chat_xinfo: { at: 1 } };
+    const middle = { ...message("3", 3), quote: { id: "2", text: "second", sender: "" } };
+    const reply = { ...message("4", 4), quote: { id: "3", text: "third", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [first, reply]), nextCursor: "1" });
+    await controller.selectConversation("group:202");
+    const view = () => controller.getSnapshot().conversations["group:202"];
+    const before = controller.getSnapshot().contacts;
+    const reading = inContext ? [first, target, middle, reply] : [first, middle, reply];
+    const probe = vi.spyOn(transport, "fetchQuoteRecord").mockImplementation(async (_, __, id, upstream) =>
+      ({ messages: !upstream ? [] : id === "3" ? reading.slice(0, -1) : [first, target] }));
+    const locate = (source: WeiboMessage, interval?: WeiboMessage[]) =>
+      controller.locateQuote(source, new AbortController().signal, vi.fn(), interval);
+
+    expect(await locate(reply)).toBe("3");
+    expect(view().messages).toEqual([first, middle, reply]);
+    expect(await locate(middle, reading)).toBe("2");
+    expect(view()).toMatchObject({ messages: [first, target, middle, reply], nextCursor: "1", pollAfter: "4" });
+    const recovered = view();
+    expect(await locate(middle)).toBe("2");
+    expect(view()).toBe(recovered);
+    expect(probe.mock.calls.map(([, , id, upstream]) => [id, upstream])).toEqual(inContext
+      ? [["3", false], ["3", true]] : [["3", false], ["3", true], ["2", false], ["2", true]]);
+    expect(controller.getSnapshot().contacts).toBe(before);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
+  it("leaves an exact quote below the loaded history cursor on its separate timeline", async () => {
+    const reply = { ...message("1013"), quote: { id: "98", text: "older", sender: "" } };
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValue({ messages: [message("98", 1)] });
+    const before = controller.getSnapshot();
+    expect(before.conversations["group:101"].nextCursor).toBe("99");
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("98");
+    expect(controller.getSnapshot()).toBe(before);
+  });
+
+  it.each(["cancel", "switch", "change account"])("discards a late exact quote after %s", async action => {
+    const reply = { ...message("1013"), quote: { id: "1011", text: "original", sender: "" } };
+    const pending = deferred<Awaited<ReturnType<typeof transport.fetchQuoteRecord>>>();
+    vi.spyOn(transport, "fetchQuoteRecord").mockReturnValueOnce(pending.promise);
+    const task = new AbortController();
+    const locating = controller.locateQuote(reply, task.signal, vi.fn());
+    if (action === "cancel") task.abort();
+    if (action === "switch") await controller.selectConversation("group:202");
+    if (action === "change account") {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "other", contacts, upstream: upstreamOk });
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101"), accountId: "other" });
+      await controller.refreshContacts();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.getSnapshot().accountId).toBe("other");
+    }
+    const current = controller.getSnapshot();
+    pending.resolve({ messages: [message("1011", 8)] });
+    expect(await locating).toBeNull();
+    expect(controller.getSnapshot()).toBe(current);
+  });
+
   it("opens the cited conversation and stops paging when its cited message arrives", async () => {
     vi.mocked(transport.fetchMessages).mockImplementation(async request =>
       request.maxMid
@@ -266,6 +499,103 @@ describe("Astro state-machine acceptance", () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(controller.getSnapshot().conversations["group:101"].messages.find(entry => entry.id === "1014")?.isRecalled).toBe(true);
     expect(toasts).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a healthy poll before rechecking visibility and never replays an old read", async () => {
+    const pending = deferred<transport.PollResponse>();
+    const same = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      newMessages: [message("1013")], upstream: upstreamOk };
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...same, upstream: upstreamOffline }).mockResolvedValue(same);
+    const before = controller.getSnapshot();
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(controller.getSnapshot()).toBe(before);
+    pending.resolve({ ...same, upstream: upstreamOffline });
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(3);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["offline", upstreamOffline], ["cache-only", { ...upstreamOk, cacheOnly: true }],
+  ] as const)("waits even when the %s poll settles before uncovering the body", async (_, upstream) => {
+    const same = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      newMessages: [message("1013")], upstream: upstreamOk };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...same, upstream }).mockResolvedValue(same);
+    await vi.advanceTimersByTimeAsync(4000);
+    // Neither a successful older page nor the UI's reachability snapshot verifies the head.
+    await controller.loadHistory();
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    const blocked = controller.getSnapshot();
+    expect(blocked.contacts[0].unread_count).toBe(3);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).not.toBe(blocked);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it("allows only a manual read on reopening an unread conversation from cache", async () => {
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({
+      ...page("101"), upstream: { ...upstreamOk, cacheOnly: true },
+    });
+    await controller.selectConversation("group:101");
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it.each(["mark", "retry", "missing body"])("handles an explicit read during filter refresh (%s)", async mode => {
+    const bannerFilter = { enabled: true, keys: ["known:receipt"] };
+    const list = { ok: true as const, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], bannerFilter }, contacts[1]] };
+    if (mode === "retry") {
+      vi.mocked(transport.postRead).mockRejectedValueOnce(new Error("read failed"));
+      await controller.acknowledge();
+      expect(controller.getSnapshot().conversations["group:101"].readState).toBe("error");
+      vi.mocked(transport.postRead).mockClear();
+    } else if (mode === "missing body") {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ...list, contacts: [
+        { ...list.contacts[0], message: { id: "1014", summaryOnly: true }, unread_count: 0 }, contacts[1],
+      ] });
+      await controller.refreshContacts();
+    }
+
+    const pending = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+    controller.bannerFilterSaved("test-account", "101", bannerFilter);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.markCurrentConversationAsRead();
+    const expected = mode === "missing body" ? 0 : 1;
+    expect(transport.postRead).toHaveBeenCalledTimes(expected);
+    pending.resolve(list);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.postRead).toHaveBeenCalledTimes(expected);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(expected ? 0 : 3);
+  });
+
+  it("keeps an explicit manual read available during an active poll", async () => {
+    const pending = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+    pending.resolve({ ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [message("1014", 11)], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(1);
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the snapshot, message array, and message objects stable for an unchanged poll", async () => {

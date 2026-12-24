@@ -327,6 +327,36 @@ test("automatic older pages after a quote retain the reader on failure and retry
   await expect(page.getByTestId("message-501")).toBeInViewport();
 });
 
+test("returning to latest keeps an exact source between two already loaded messages searchable", async ({ page }) => {
+  const source = msg(80, "restored source");
+  const older = Array.from({ length: 21 }, (_, i) => msg(70 + i, "older")).filter(m => m.id !== source.id);
+  const latest = Array.from({ length: 19 }, (_, i) => msg(91 + i, "latest"));
+  await setupDeterministicMocks(page, {
+    messagesMap: { "101": { ...envelope, messages: [...latest, reply], hasMore: true, nextCursor: "91" } },
+    historyMessagesMap: { "101": { ...envelope, messages: older, hasMore: false, nextCursor: "70" } },
+  });
+  await timeline(page, source);
+  await page.route("**/api/weibo/quote-record?*", route => route.fulfill({ json: {
+    ...envelope, ok: true, messages: new URL(route.request().url()).searchParams.get("upstream") === "true" ? [source] : [],
+  } }));
+  await page.goto("/");
+  const target = page.getByTestId("message-80");
+  await expect(page.getByTestId("message-501")).toBeInViewport();
+  await page.getByRole("log").evaluate(element => { element.scrollTop = 0; });
+  await expect(page.getByTestId("message-79")).toHaveCount(1);
+  await expect(page.getByTestId("message-81")).toHaveCount(1);
+  await expect(target).toHaveCount(0);
+  await page.getByTestId("message-501").getByTitle("定位原消息").click();
+  await expect(target).toBeInViewport();
+  await page.getByRole("button", { name: "回到最新" }).click();
+  await expect(page.getByTestId("message-501")).toBeInViewport();
+  await expect(target).toHaveCount(1);
+  await expect(page.getByTestId("message-56")).toHaveCount(0);
+  await page.getByTestId("message-search-toggle").click();
+  await page.getByTestId("message-search-input").fill(source.content);
+  await expect(page.getByTestId("message-search-result")).toHaveCount(1);
+});
+
 test("a protocol reference loads the exact source past identical messages and scrolls it into view", async ({ page }) => {
   const messages = Array.from({ length: 245 }, (_, index) => msg(200 + index, "filler"));
   await setupDeterministicMocks(page, {

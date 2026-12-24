@@ -258,7 +258,45 @@ describe("cookie namespace adoption", () => {
 });
 
 describe("latest page read-through", () => {
+  it("does not infer a missing group reply from the sender's cache or surrounding IDs", async () => {
+    const receiver = { accountId: "uid:9002", ownUserId: "9002", cookie: "receiver-test-only" };
+    const [question, answer, end] = makeHistory(3);
+    const reply = { ...answer, group_chat_xinfo: { source_mid: question.id } };
+    const target = { id: "101", isGroup: true };
+    const read = () => readLatestMessages(receiver, { ...target, after: question.id });
+    installUpstream([question, reply, end]);
+    expect(ids((await readLatestMessages(SESSION, target)).newMessages)).toEqual(["1001", "1002", "1003"]);
+    installUpstream([question, end]);
+    expect(ids((await read()).newMessages)).toEqual(["1001", "1003"]);
+    expect(countMessages(receiver.accountId, KEY)).toBe(2);
+    expect(searchMessages(receiver, { query: reply.content, conversationKey: KEY, count: 1 })).toEqual([]);
+    storeGlobals().lastFetchMs.clear();
+    installUpstream([question, reply, end]);
+    expect((await read()).newMessages[1]).toMatchObject({ id: reply.id, quote: { id: question.id } });
+    expect(countMessages(receiver.accountId, KEY)).toBe(3);
+  });
+
+  it("bounds poll recovery by raw local rows even when the boundary row is hidden", async () => {
+    const history = makeHistory(125);
+    seed(history.map(row => row.id));
+    seed(["1101"], { rawJson: JSON.stringify({ ...history[100], type: 12 }) });
+    mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1125), reachedStart: false });
+    const upstream = installUpstream(history);
+    const poll = (after: string) => readLatestMessages(SESSION, { id: "101", isGroup: true, after });
+    const first = await poll("1001");
+    expect(first.backfill?.resumeAfter).toBe("1101");
+    expect(ids(first.backfill!.messages)).toEqual(ids(history.slice(1, 100)));
+    const second = await poll(first.backfill!.resumeAfter!);
+    expect(second.backfill?.resumeAfter).toBeNull();
+    expect(ids(second.backfill!.messages)).toEqual(ids(history.slice(101, 105)));
+    expect(ids(second.newMessages)).toEqual(ids(history.slice(105)));
+    expect((await poll("1125")).backfill).toBeUndefined();
+    expect(upstream.calls).toHaveLength(1);
+    expect(upstream.calls[0].searchParams.has("after")).toBe(false);
+  });
+
   it("stores the upstream page, serves it oldest first, and honours the 2 second TTL", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const upstream = installUpstream(makeHistory(3));
 
     const first = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
@@ -268,11 +306,21 @@ describe("latest page read-through", () => {
     expect(first.nextCursor).toBe("1001");
     expect(first.upstream.status).toBe("ok");
     expect(typeof first.upstream.fetchedAt).toBe("number");
+    expect(first.upstream.cacheOnly).toBeUndefined();
     expect(upstream.messageCalls()).toHaveLength(1);
 
     const second = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
     expect(ids(second.messages)).toEqual(["1001", "1002", "1003"]);
+    expect(second.upstream).toEqual({ ...first.upstream, cacheOnly: true });
+    const cached = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+    expect(cached.upstream).toEqual(second.upstream);
     expect(upstream.messageCalls()).toHaveLength(1);
+
+    clock.mockReturnValue(Date.now() + 2000);
+    const refreshed = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+    expect(refreshed.upstream.cacheOnly).toBeUndefined();
+    expect(ids(refreshed.newMessages)).toEqual(ids(cached.newMessages));
+    expect(upstream.messageCalls()).toHaveLength(2);
   });
 
   it("shares one upstream call and one backfill between concurrent readers of the same page", async () => {
@@ -403,6 +451,57 @@ describe("stored attachment rehydration", () => {
 });
 
 describe("older page coverage", () => {
+  it("admits a late group reply between cached anchors on refresh and keeps its source exactly once", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(5);
+      const reply = { ...history[2], group_chat_xinfo: { source_mid: "1002" },
+        content: "「@Sam:message-1002」\n- - - - - - - - - - - - - - -\nlate reply" };
+      const params = { id: "101", isGroup: true, before: "1005", count: 3 };
+      installUpstream(history.filter(m => m.id !== reply.id));
+      await readLatestMessages(SESSION, params);
+      const hits = () => searchMessages(SESSION, { query: "late reply", conversationKey: KEY, count: 5 });
+      expect(hits()).toEqual([]);
+      expect(ids((await readMessages(SESSION, params)).messages)).toEqual(["1001", "1002", "1004"]);
+      const ranges = listRanges(SESSION.accountId, KEY);
+      advanceClock(301_000);
+      const upstream = installUpstream([...history.filter(m => m.id !== reply.id), reply]);
+      const refreshed = await readMessages(SESSION, params);
+      expect(ids(refreshed.messages)).toEqual(["1002", "1003", "1004"]);
+      expect(refreshed.nextCursor).toBe("1002");
+      expect(refreshed.messages[1]).toMatchObject({ content: "late reply", quote: { id: "1002" } });
+      expect(ids((await readMessages(SESSION, params)).messages)).toEqual(ids(refreshed.messages));
+      expect(upstream.messageCalls()).toHaveLength(1);
+      expect(hits().map(hit => hit.message.id)).toEqual(["1003"]);
+      expect(listRanges(SESSION.accountId, KEY)).toEqual(ranges);
+      advanceClock(301_000);
+      installUpstream([...history.filter(m => m.id !== reply.id), { ...reply, recall_status: 1, content: "撤回" }]);
+      const recalled = await readMessages(SESSION, params);
+      expect(recalled.messages[1]).toMatchObject({ id: reply.id, isRecalled: true, content: "late reply" });
+      expect(countMessages(SESSION.accountId, KEY)).toBe(5);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retains the completed refresh page if the next page fails, without widening its interval", async () => {
+    useFrozenClock();
+    try {
+      const history = makeHistory(55);
+      seed(ids(history.filter(row => row.id !== "1050")));
+      const range = { minOrd: BigInt(1001), maxOrd: BigInt(1055), reachedStart: false };
+      mergeRange(SESSION.accountId, KEY, range);
+      advanceClock(301_000);
+      installUpstream([]);
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ messages: history.slice(-50).reverse() }))
+        .mockRejectedValueOnce(new Error("offline"));
+      const page = await readMessages(SESSION, { id: "101", isGroup: true, before: "1055", count: 53 });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(page.upstream.status).toBe("unreachable");
+      expect(ids(page.messages).sort()).toEqual(ids(history.slice(1, -1)));
+      expect(page.nextCursor).toBe("1002");
+      expect(listRanges(SESSION.accountId, KEY)).toEqual([range]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("refreshes mutable reactions across the whole stale page without moving its cursor", async () => {
     useFrozenClock();
     try {

@@ -226,9 +226,9 @@ test.describe("automatic older-message pagination", () => {
     await page.goto("/");
     await expect(page.getByTestId("message-260")).toBeAttached();
     await expect(page.getByTestId("show-older-window")).toHaveCount(0);
-    await expect(page.getByText("已到达最早历史消息起点")).toHaveCount(0);
+    await expect(page.getByText("暂未加载到更早消息")).toHaveCount(0);
     await scrollIntoHistoryThreshold(page);
-    await expect(page.getByText("已到达最早历史消息起点")).toBeAttached();
+    await expect(page.getByText("暂未加载到更早消息")).toBeAttached();
   });
 
   test("keeps an unverified direct conversation header distinct from a verified account", async ({ page }) => {
@@ -486,7 +486,10 @@ test.describe("automatic older-message pagination", () => {
     await page.goto("/");
     await expect(page.getByTestId("message-1015")).toBeVisible();
     await page.waitForTimeout(500);
-    await expect(stream(page)).toHaveCSS("overflow-anchor", "none");
+    // WebKit builds without overflow-anchor have no native anchoring to disable.
+    if (await page.evaluate(() => CSS.supports("overflow-anchor", "none"))) {
+      await expect(stream(page)).toHaveCSS("overflow-anchor", "none");
+    }
 
     await scrollIntoHistoryThreshold(page);
     await expect.poll(() => historyRequests).toBe(1);
@@ -624,7 +627,7 @@ test.describe("automatic older-message pagination", () => {
       (element as HTMLElement).dispatchEvent(new Event("scroll"));
     });
     await expect.poll(() => historyRequests).toBe(1);
-    await expect(page.getByText("已到达最早历史消息起点")).toBeVisible();
+    await expect(page.getByText("暂未加载到更早消息")).toBeVisible();
   });
 
   test("does not hammer a failed top request and retries after the reader leaves and re-enters the threshold", async ({ page }) => {
@@ -806,6 +809,95 @@ for (const navigation of ["unread", "search"] as const) {
   });
 }
 
+for (const [surface, count, delayed] of [
+  ["settings", 1], ["settings", 36], ["menu", 1], ["shortcuts", 36],
+  ["settings", 1, "same"], ["settings", 36, "new"], ["settings", 36, "scroll away"],
+] as const) {
+  const scenario = delayed ? `during a delayed poll (${delayed})` : "without scrolling";
+  test(`closing ${surface} rechecks the covered latest body ${scenario} (${count} initial)`, async ({ page }) => {
+    const role = surface === "settings" ? "dialog" : surface === "menu" ? "menu" : "listbox";
+    if (surface !== "settings") await page.setViewportSize({ width: 1000, height: 720 });
+    await page.clock.install();
+    const poll = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
+      newMessages: [] as ReturnType<typeof messagePage>["messages"] };
+    const { getRecordedReads } = await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
+      messagesMap: { "101": messagePage(1004 - count, count, false, null) },
+      pollResponseMap: { "101": poll },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1003")).toBeInViewport();
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+    const sound = page.getByRole("switch", { name: "新消息提示音" });
+    if (await sound.isChecked()) await sound.click();
+    await expect(sound).not.toBeChecked();
+    if (surface !== "settings") {
+      await page.getByRole("button", { name: "完成", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      if (surface === "menu") {
+        await page.getByTestId("message-1003").locator('[data-slot="message-text"]')
+          .click({ button: "right", position: { x: 8, y: 17 } });
+      } else {
+        await page.getByLabel("发送快捷键", { exact: true }).click();
+      }
+    }
+    await expect(page.getByRole(role)).toBeVisible();
+
+    poll.newMessages = messagePage(1004, 1, false, null).messages;
+    await page.clock.runFor(4100);
+    const body = page.getByTestId("message-1004").locator('[data-slot="message-text"]');
+    await expect(body).toBeInViewport();
+    await expect.poll(() => body.evaluate((element, role) => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      // The select's backdrop intercepts hits outside the listbox itself.
+      return role === "listbox" ? !!hit && !element.contains(hit) : !!hit?.closest(`[role="${role}"]`);
+    }, role)).toBe(true);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    if (delayed) {
+      if (delayed !== "same") poll.newMessages = messagePage(1004, 2, false, null).messages;
+      await page.route("**/api/weibo/poll*", async route => {
+        await pending;
+        await route.fallback();
+      }, { times: 1 });
+    }
+    const request = page.waitForRequest("**/api/weibo/poll*");
+    await page.clock.runFor(4100);
+    await request;
+    expect(getRecordedReads()).toHaveLength(0);
+
+    if (surface !== "settings") await page.keyboard.press("Escape");
+    else await page.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(page.getByRole(role)).toHaveCount(0);
+    if (delayed) {
+      await expect(page.locator('[data-slot="dialog-portal"]')).toHaveCount(0);
+      await page.clock.runFor(200);
+      expect(getRecordedReads()).toHaveLength(0);
+      await expect(page.getByTestId("mark-read")).toBeEnabled();
+      if (delayed === "scroll away") {
+        await stream(page).hover();
+        await page.mouse.wheel(0, -460);
+        await expect(body).not.toBeInViewport();
+      }
+      release();
+      const latest = page.getByTestId("message-1005");
+      if (delayed === "scroll away") {
+        await expect(latest).toBeAttached();
+        await expect(latest).not.toBeInViewport();
+        await page.clock.runFor(4100);
+        expect(getRecordedReads()).toHaveLength(0);
+        await page.getByTitle("回到最新消息").click();
+      }
+      if (delayed !== "same") await expect(latest).toBeInViewport();
+    }
+    await expect(page.getByTestId("mark-read")).toHaveCount(0);
+    await page.clock.runFor(4100);
+    expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
+  });
+}
+
 test("a poll append cannot consume an in-flight history anchor", async ({ page }) => {
   await page.clock.install();
   let releaseHistory: () => void = () => {};
@@ -836,4 +928,150 @@ test("a poll append cannot consume an in-flight history anchor", async ({ page }
   releaseHistory();
   await expect(page.getByTestId("message-937")).toBeAttached();
   expect(Math.abs(await anchorOffset(page, "1001") - before)).toBeLessThan(3);
+});
+
+async function openBurst(page: Page, initialCount: number, head: number) {
+  await page.clock.install();
+  const { getRecordedReads } = await setupDeterministicMocks(page, {
+    contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+      contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
+    messagesMap: { "101": messagePage(1, initialCount, false, "1") },
+  });
+  const older: string[] = [];
+  await page.route("**/api/weibo/messages*", async route => {
+    const cursor = new URL(route.request().url()).searchParams.get("maxMid");
+    if (!cursor || cursor === "0") return route.fallback();
+    older.push(cursor);
+    await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...messagePage(1, 1, false, "1") } });
+  });
+  let edge = head;
+  let firstPoll = true;
+  await page.route("**/api/weibo/poll*", async route => {
+    const first = firstPoll ? head : Math.max(initialCount + 1, edge - 100);
+    const messages = messagePage(first, edge - first, false, null).messages;
+    for (const row of messages) {
+      if (+row.id % 3 === 0) row.text = row.content = "不同高度的消息\n".repeat(4);
+      if (+row.id === 3) Object.assign(row, { group_chat_xinfo: { at: 1 } });
+      if (+row.id === 10) Object.assign(row, { imageUrl: "https://wx1.sinaimg.cn/large/history-delayed-10.jpg" });
+    }
+    firstPoll = false;
+    edge = first;
+    const gap = { before: String(first), head: String(head + 19), stalled: first === initialCount + 1 };
+    const backfill = older.length ? undefined : { messages, resumeAfter: String(initialCount), gap };
+    await route.fulfill({ json: { ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
+      upstream: SYNTHETIC_UPSTREAM_OK, newMessages: messagePage(head, 20, true, String(head)).messages, backfill } });
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("message-1")).toBeAttached();
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("poll-gap")).toContainText("正在补拉");
+  await expect(page.getByTestId(`message-${head + 19}`)).toBeInViewport();
+  return { older, getRecordedReads };
+}
+
+async function readAt(page: Page, id: string) {
+  await stream(page).evaluate((log, id) => {
+    const row = log.querySelector(`[data-testid="message-${id}"]`)!;
+    log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - 30;
+    log.dispatchEvent(new Event("scroll"));
+  }, id);
+  return anchorOffset(page, id);
+}
+
+test("poll backfill preserves the reader through mixed heights and retries only the stalled edge", async ({ page }) => {
+  const { older } = await openBurst(page, 1, 27);
+  const before = await readAt(page, "28");
+  const paint = await paintedMessageScreenshot(page, "28");
+  await page.clock.runFor(4100);
+  const retry = page.getByRole("button", { name: "重试补拉" });
+  await expect(retry).toBeVisible();
+  await expect(page.getByText("暂未加载到更早消息")).toHaveCount(0);
+  await expect(page.getByTestId("message-10")).toBeAttached();
+  await expect(page.getByTestId("message-3")).toContainText("@提到你");
+  await expect(page.getByTestId("message-28")).toBeInViewport();
+  expect(Math.abs(await anchorOffset(page, "28") - before)).toBeLessThan(2);
+  expectPaintPreserved(paint, await paintedMessageScreenshot(page, "28"));
+  // A delayed size change above the viewport must not take ownership away from the reader.
+  await page.getByTestId("message-10").evaluate(row => { row.style.minHeight = "550px"; });
+  await expect.poll(async () => Math.abs(await anchorOffset(page, "28") - before)).toBeLessThan(2);
+  expect(older).toEqual([]);
+  const screenTop = () => page.getByTestId("message-28").evaluate(row => row.getBoundingClientRect().top);
+  const beforeRetry = await screenTop();
+  await retry.click();
+  await expect.poll(() => older).toEqual(["2"]);
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("poll-gap")).toHaveCount(0);
+  expect(Math.abs(await screenTop() - beforeRetry)).toBeLessThan(2);
+  await expect(stream(page).locator("[data-message-kind]")).toHaveCount(46);
+  expect(older).toEqual(["2"]);
+});
+
+test("poll backfill keeps the reader when two batches exceed the render window", async ({ page }) => {
+  const { older } = await openBurst(page, 160, 361);
+  const before = await readAt(page, "32");
+  for (const status of ["正在补拉", "尚未补齐"]) {
+    await page.clock.runFor(4100);
+    await expect(page.getByTestId("poll-gap")).toContainText(status);
+    await expect(page.getByTestId("message-32")).toBeInViewport();
+    await expect.poll(async () => Math.abs(await anchorOffset(page, "32") - before)).toBeLessThan(2);
+  }
+  await expect(page.getByRole("button", { name: /回到最新/ }).last()).toBeVisible();
+  expect(older).toEqual([]);
+});
+
+test("poll backfill preserves a search result selected while the response is in flight", async ({ page }) => {
+  await openBurst(page, 1, 27);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const request = page.waitForRequest("**/api/weibo/poll*");
+  await page.route("**/api/weibo/poll*", async route => {
+    await pending;
+    await route.fallback();
+  }, { times: 1 });
+  await page.clock.runFor(4100);
+  await request;
+  await page.getByTestId("message-search-toggle").click();
+  await page.getByTestId("message-search-input").fill("历史消息 28");
+  await page.clock.runFor(100);
+  const result = page.getByTestId("message-search-result");
+  await result.click();
+  await expect(page.getByTestId("message-28")).toBeInViewport();
+  const before = await anchorOffset(page, "28");
+  release();
+  await expect(page.getByTestId("message-3")).toBeAttached();
+  expect(Math.abs(await anchorOffset(page, "28") - before)).toBeLessThan(2);
+  await expect(page.getByTestId("message-28")).toBeInViewport();
+  await expect(result).toBeFocused();
+});
+
+test("poll backfill keeps pinned arrivals clear of the retry control and reads only visible bodies", async ({ page }) => {
+  const { getRecordedReads } = await openBurst(page, 1, 27);
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-3")).toBeAttached();
+  await expect.poll(() => stream(page).evaluate(log =>
+    Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop))).toBeLessThan(2);
+  await expect.poll(getRecordedReads).toHaveLength(1);
+  const unobstructed = (id: string) => page.getByTestId("message-" + id).locator('[data-slot="message-text"]').evaluate(body => {
+    const rect = body.getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="poll-gap"]')!.getBoundingClientRect();
+    return (bar.bottom <= rect.top || bar.top >= rect.bottom) &&
+      body.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
+  expect(await unobstructed("46")).toBe(true);
+  await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+    ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", upstream: SYNTHETIC_UPSTREAM_OK,
+    newMessages: messagePage(28, 20, true, "28").messages,
+    backfill: { messages: [], resumeAfter: "1", gap: { before: "2", head: "47", stalled: true } },
+  } }));
+  const cover = await page.addStyleTag({ content: 'body::after { content:"";position:fixed;inset:0;background:white;z-index:9999 }' });
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-47")).toBeAttached();
+  await page.clock.runFor(100);
+  expect(getRecordedReads()).toHaveLength(1);
+  await cover.evaluate(style => { style.parentNode?.removeChild(style); });
+  await stream(page).evaluate(log => { log.scrollTop = 0; });
+  await expect(page.getByTestId("message-47")).not.toBeInViewport();
+  await stream(page).evaluate(log => { log.scrollTop = log.scrollHeight; });
+  await expect.poll(() => unobstructed("47")).toBe(true);
+  await expect.poll(getRecordedReads).toHaveLength(2);
 });

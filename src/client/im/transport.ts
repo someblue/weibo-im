@@ -3,6 +3,7 @@ import type {
   ContactsResponse,
   MessagesResponse,
   PollResponse,
+  PollGap,
   ReadResponse,
   UpstreamStatus,
 } from "@/types/api";
@@ -281,9 +282,8 @@ export async function fetchMessages(params: {
       !(payload.nextCursor === null || typeof payload.nextCursor === "string")) {
     throw new ImTransportError("Invalid pagination response", 502, "PROTOCOL_ERROR");
   }
-  if (params.maxMid && String(params.maxMid) !== "0" && upstream.status === "unreachable" &&
-      payload.hasMore && payload.nextCursor === null) {
-    // Keep the current cursor in chat, search and the photo viewer so reconnecting can fill the gap.
+  if (params.maxMid && String(params.maxMid) !== "0" && payload.hasMore && payload.nextCursor === null) {
+    // A successful upstream read can also stall on the same anchor above a known gap.
     throw new ImTransportError("暂时无法读取更早的历史，请重试", 503, "HISTORY_UNAVAILABLE");
   }
   const messagesList = Array.isArray(payload.messages) ? payload.messages : [];
@@ -312,6 +312,8 @@ export async function fetchMessages(params: {
 export async function fetchPoll(params: {
   activeId: string | number;
   isGroup: boolean;
+  after?: string;
+  gap?: PollGap;
   sinceTime?: number;
   signal?: AbortSignal;
   expectedAccountId?: string;
@@ -321,6 +323,11 @@ export async function fetchPoll(params: {
   searchParameters.set("activeId", String(params.activeId));
   searchParameters.set("isGroup", String(params.isGroup));
   searchParameters.set("sinceTime", String(params.sinceTime || 0));
+  if (params.after) searchParameters.set("after", params.after);
+  if (params.gap) {
+    searchParameters.set("gapBefore", params.gap.before);
+    searchParameters.set("gapHead", params.gap.head);
+  }
 
   const requestUrl = "/api/weibo/poll?" + searchParameters.toString();
   const response = await fetch(requestUrl, {
@@ -337,6 +344,22 @@ export async function fetchPoll(params: {
   assertIdentity(payload, params.expectedAccountId, expectedConversationKey);
   const upstream = assertEnvelope(payload);
   assertMessageList(payload.newMessages);
+  if (payload.leadingPreview !== undefined) assertMessageList([payload.leadingPreview]);
+  if (payload.backfill !== undefined) {
+    assertMessageList(payload.backfill?.messages);
+    const cursor = payload.backfill.resumeAfter;
+    if (cursor !== null && (typeof cursor !== "string" || !/^[1-9]\d*$/.test(cursor))) {
+      throw new ImTransportError("Invalid backfill cursor", 502, "PROTOCOL_ERROR");
+    }
+    const gap = payload.backfill.gap;
+    if (gap !== undefined && (typeof gap?.stalled !== "boolean" || typeof gap.before !== "string" ||
+        typeof gap.head !== "string" || !/^[1-9]\d*$/.test(gap.before) || !/^[1-9]\d*$/.test(gap.head))) {
+      throw new ImTransportError("Invalid backfill boundary", 502, "PROTOCOL_ERROR");
+    }
+  }
+  if (payload.olderCursor !== undefined && (typeof payload.olderCursor !== "string" || !/^[1-9]\d*$/.test(payload.olderCursor))) {
+    throw new ImTransportError("Invalid history cursor", 502, "PROTOCOL_ERROR");
+  }
 
   const accountId = payload.accountId;
   const conversationKey = payload.conversationKey;
@@ -354,6 +377,11 @@ export async function fetchPoll(params: {
     accountId,
     conversationKey,
     newMessages: Array.isArray(payload.newMessages) ? payload.newMessages : [],
+    readMid: params.isGroup && typeof payload.readMid === "string" && /^[1-9]\d{0,18}$/.test(payload.readMid)
+      ? payload.readMid : undefined,
+    leadingPreview: params.isGroup ? payload.leadingPreview : undefined,
+    backfill: payload.backfill,
+    olderCursor: payload.olderCursor,
     upstream,
   };
 }

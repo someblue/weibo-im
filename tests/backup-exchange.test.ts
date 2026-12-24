@@ -100,7 +100,7 @@ it.each(["", "fixture-password"])("exchanges portable snapshots (%s)", async (pa
     mkdirSync(path.join(root, name), { recursive: true });
     resetStoreForTests();
   }
-  const folder = exchange ? path.resolve("backup-exchange") : root;
+  const folder = exchange ? path.resolve(process.env.BACKUP_EXCHANGE_DIR || "backup-exchange") : root;
   const zip = path.join(folder, password ? "encrypted.zip" : "plain.zip");
   try {
     if (exchange !== "import") {

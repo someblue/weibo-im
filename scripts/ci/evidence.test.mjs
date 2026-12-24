@@ -50,7 +50,7 @@ function fixture(t) {
     const consume = ["Restore from Mac", "Restore from Windows"];
     const native = app ? [] : mode === "light" ? ["windows", "mac", "restore-windows", "windows-self"].map(n =>
       job(n, ubuntu, ["Exempt native exchange"])) : [
-      job("windows", windows, produce), job("mac", "macos-latest", [...produce, ...consume]),
+      job("windows", windows, produce), job("mac", "macos-latest", [...produce, consume[1], "Verify Mac download", consume[0]]),
       job("restore-windows", windows, [consume[0]]), job("windows-self", windows, [consume[1]]),
     ];
     jobs.set(id, app ? [job("app", ubuntu, ["Check " + (pr?.merge_commit_sha ?? head)])] : [
@@ -125,7 +125,12 @@ test("reject missing history, workflow substitution and partial or mixed-directi
   replace(mac, "labels", ["ubuntu-latest"]);
   replace(restore, "name", "mac");
   replace(producer, "head_sha", last.head_sha);
-  replace(mac.steps.at(-1), "conclusion", "skipped");
+  for (const name of ["Verify Mac download", "Restore from Mac", "Restore from Windows"]) {
+    replace(mac, "steps", mac.steps.filter(s => s.name !== name));
+    const step = mac.steps.find(s => s.name === name);
+    replace(step, "conclusion", "failure");
+    replace(step, "conclusion", "skipped");
+  }
   replace(restore, "steps", restore.steps.slice(1));
   replace(restore, "run_id", 1);
   replace(self, "steps", []);

@@ -68,6 +68,15 @@ export function collect(api = github()) {
   const discussions = unique(list("/issues/comments"), "id");
   const prs = unique(list("/pulls?state=all"), "number");
   const { ci, pull, verify } = evidence(api, project, main);
+  const checked = new Map();
+  function checkRuns(sha) {
+    const pages = api("/commits/" + sha + "/check-runs?per_page=100", true);
+    const checks = unique(pages.flatMap(p => p.check_runs), "id");
+    assert(checks.length === pages[0].total_count && checks.every(c => c.head_sha === sha));
+    return checks;
+  }
+  const identity = checks => checks.map(c => [c.id, c.name, c.app?.id, c.check_suite?.id, c.status, c.conclusion])
+    .sort((a, b) => a[0] - b[0]);
   const comments = new Map(records.map(row => [row.number, []]));
   for (const row of discussions) {
     assert(typeof row.body === "string" && Number.isFinite(Date.parse(row.updated_at)));
@@ -86,10 +95,10 @@ export function collect(api = github()) {
     pr.docsOnly = docsOnly(pr);
     if (pr.state === "open") {
       const reviews = unique(list("/pulls/" + pr.number + "/reviews"), "id");
-      const pages = api("/commits/" + pr.head.sha + "/check-runs?per_page=100", true);
-      const checks = unique(pages.flatMap(p => p.check_runs), "id");
-      assert.equal(checks.length, pages[0].total_count);
-      assert(checks.every(c => c.head_sha === pr.head.sha));
+      const checks = checkRuns(pr.head.sha);
+      const snapshot = identity(checks);
+      if (checked.has(pr.head.sha)) assert.deepEqual(snapshot, checked.get(pr.head.sha));
+      checked.set(pr.head.sha, snapshot);
       pr.followup = {
         number: pr.number, head: pr.head.sha, draft: !!pr.draft,
         ci: pull(pr, checks),
@@ -113,10 +122,13 @@ export function collect(api = github()) {
   assert.equal(fingerprint(records), fingerprint(index()));
   if (prs.some(p => p.followup?.ci.length)) {
     const heads = rows => rows.filter(p => p.state === "open")
-      .map(p => [p.number, p.head.sha, p.base.sha, p.merge_commit_sha]).sort((a, b) => a[0] - b[0]);
+      .map(p => [p.number, p.head.sha, p.base.sha, p.merge_commit_sha, p.head.repo?.id, p.head.ref,
+        p.base.repo?.id, p.base.ref]).sort((a, b) => a[0] - b[0]);
     assert.deepEqual(heads(list("/pulls?state=open")), heads(prs));
   }
   verify();
+  // A manual workflow or another app on the same head may have changed too.
+  for (const [sha, before] of checked) assert.deepEqual(identity(checkRuns(sha)), before);
   assert.equal(head(), main);
   return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
 }

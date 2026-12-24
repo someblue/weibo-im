@@ -43,7 +43,7 @@ jobs:
             echo "mode=full" >> "$GITHUB_OUTPUT"
           fi
 
-  # Manager checks every PR job for success. Report light decisions on Linux instead of skipping jobs.
+  # Risky changes also need private two-host evidence in Manager. Never run PRs on personal machines automatically.
   windows:
     needs: scope
     runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
@@ -52,7 +52,7 @@ jobs:
       archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
     steps:
       - &light
-        name: Exempt native exchange
+        name: Exempt Windows exchange
         if: needs.scope.outputs.mode == 'light'
         run: echo "No native backup test required for these paths."
       - &checkout
@@ -72,24 +72,23 @@ jobs:
         id: install
         if: needs.scope.outputs.mode != 'light'
         run: pnpm --config.node-linker=hoisted install --frozen-lockfile
-      - &migration
-        name: Test migrations
+      - name: Test migrations (Windows x64)
         if: needs.scope.outputs.mode != 'light'
-        run: pnpm exec vitest run tests/backup-migration.test.ts
-      - &export
-        name: Export archive
+        shell: bash
+        run: |
+          node -e "if (process.platform !== 'win32' || process.arch !== 'x64') process.exit(1)"
+          pnpm exec vitest run tests/backup-migration.test.ts
+      - name: Export archive
         if: needs.scope.outputs.mode != 'light'
         run: pnpm exec vitest run tests/backup-exchange.test.ts
         env:
           BACKUP_EXCHANGE: export
           BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/outgoing
-      - &identity
-        id: identity
+      - id: identity
         if: needs.scope.outputs.mode != 'light'
         shell: bash
         run: echo "archive=backup-$GITHUB_RUN_ID-$GITHUB_SHA-$RUNNER_OS-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - &upload
-        id: upload
+      - id: upload
         name: Upload archive
         if: needs.scope.outputs.mode != 'light'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -98,80 +97,6 @@ jobs:
           path: ${{ runner.temp }}/outgoing/*.zip
           if-no-files-found: error
           retention-days: 2
-
-  mac:
-    needs: [scope, windows]
-    # A failed Windows export must not suppress the Mac export or its own restore.
-    if: ${{ !cancelled() && needs.scope.result == 'success' }}
-    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'macos-latest' }}
-    timeout-minutes: 30
-    outputs:
-      archive: ${{ steps.upload.outcome == 'success' && steps.identity.outputs.archive || '' }}
-    steps:
-      - *light
-      - *checkout
-      - *node
-      - *pnpm
-      - *install
-      - *migration
-      - *export
-      - *identity
-      - *upload
-      # Test the older Windows upload first. Neither restore depends on the other's success.
-      - &require-windows
-        name: Require Windows archive output
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive == '' }}
-        run: exit 1
-      - &download-windows
-        id: download_windows
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ needs.windows.outputs.archive }}
-          path: ${{ runner.temp }}/from-windows
-      - &from-windows
-        name: Restore from Windows
-        if: ${{ !cancelled() && steps.download_windows.outcome == 'success' }}
-        run: pnpm exec vitest run tests/backup-exchange.test.ts
-        env:
-          BACKUP_EXCHANGE: import
-          BACKUP_SOURCE: win32
-          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-windows
-      - name: Verify Mac download
-        id: download_mac
-        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
-        uses: ./.github/actions/download-mac
-        with:
-          archive: ${{ steps.identity.outputs.archive }}
-          artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      - &from-mac
-        name: Restore from Mac
-        if: ${{ !cancelled() && steps.download_mac.outcome == 'success' }}
-        run: pnpm exec vitest run tests/backup-exchange.test.ts
-        env:
-          BACKUP_EXCHANGE: import
-          BACKUP_SOURCE: darwin
-          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-mac
-
-  restore-windows:
-    needs: [scope, mac]
-    # Once published, the Mac archive remains testable after either local restore fails.
-    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.mac.result == 'success' || needs.mac.outputs.archive != '') }}
-    runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
-    timeout-minutes: 20
-    steps:
-      - *light
-      - *checkout
-      - *node
-      - *pnpm
-      - *install
-      - id: download_mac
-        if: needs.scope.outputs.mode != 'light'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ needs.mac.outputs.archive || 'missing-mac-archive' }}
-          path: ${{ runner.temp }}/from-mac
-      - *from-mac
 
   windows-self:
     needs: [scope, windows]
@@ -185,6 +110,20 @@ jobs:
       - *node
       - *pnpm
       - *install
-      - *require-windows
-      - *download-windows
-      - *from-windows
+      - name: Require Windows archive output
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive == '' }}
+        run: exit 1
+      - id: download_windows
+        name: Download Windows archive
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.windows.outputs.archive }}
+          path: ${{ runner.temp }}/from-windows
+      - name: Restore from Windows
+        if: ${{ !cancelled() && steps.download_windows.outcome == 'success' }}
+        run: pnpm exec vitest run tests/backup-exchange.test.ts
+        env:
+          BACKUP_EXCHANGE: import
+          BACKUP_SOURCE: win32
+          BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-windows

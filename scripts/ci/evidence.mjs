@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { lightPR, lightPush } from "./backup-scope.mjs";
+import { proof } from "./local-exchange.mjs";
 
 // Repository workflow IDs, not display names. Re-registration requires review.
 const workflows = { ci: 437099187, "backup-exchange": 454912425 };
@@ -8,6 +10,26 @@ const passed = row => row?.status === "completed" && row.conclusion === "success
 const sha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 const native = ["windows", "mac", "restore-windows", "windows-self"];
 const ubuntu = "ubuntu-latest";
+
+// A PR can retain every job/step name while changing what the steps do.
+// Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
+const approved = { ci: "e047749b618a964f7aa549d0126cd6fa6518e5cf",
+  "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
+const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
+function trustedWorkflow(name, tested, legacy) {
+  const git = (...args) => execFileSync("git", args, {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000,
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
+  }).trim();
+  const path = ".github/workflows/" + name + ".yml";
+  const blob = legacy ? "b1abde86a7e50e8e0a85aafd2f0098e0aab814fa" : approved[name];
+  try {
+    return git("ls-tree", tested, "--", path) === "100644 blob " + blob + "\t" + path &&
+      (!legacy || git("rev-list", "--first-parent", previous).split("\n").includes(tested));
+  } catch {
+    return false;
+  }
+}
 
 function on(job, platform) {
   return job?.labels?.length === 1 && job.labels[0] === platform;
@@ -18,15 +40,40 @@ function completed(job, step) {
   return matches?.length === 1 && passed(matches[0]);
 }
 
-function exchange(jobs, tested) {
+// A partial rerun may list an earlier success with a new id and run_attempt.
+// Without original-attempt evidence it cannot attest a new Windows round.
+function executed(job, run) {
+  const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
+  return positive(job.runner_id) && Date.parse(run.run_started_at) <= start &&
+    Date.parse(job.created_at) <= start && start <= end && end <= Date.parse(run.updated_at) &&
+    job.steps?.every(s => passed(s) || (s.status === "completed" && s.conclusion === "skipped")) &&
+    job.steps?.filter(passed).every(s => start <= Date.parse(s.started_at) &&
+      Date.parse(s.started_at) <= Date.parse(s.completed_at) && Date.parse(s.completed_at) <= end);
+}
+
+// Check the job matrix only. The caller must separately verify the source.
+export function exchangeSteps(jobs, tested, run) {
   const scope = jobs.get("scope");
-  if (!on(scope, ubuntu) || jobs.size !== native.length + 1) return null;
+  if (!on(scope, ubuntu)) return null;
   const markers = scope.steps?.filter(s => passed(s) && s.name?.startsWith("Scope "));
   if (markers?.length !== 1) return null;
   const [, before, revision] = /^Scope ([a-f0-9]{40}) ([a-f0-9]{40})$/.exec(markers[0].name) ?? [];
   if (revision !== tested) return null;
   const targets = native.map(name => jobs.get(name));
   const [windows, mac, restore, self] = targets;
+  if (jobs.size === 3) {
+    if (![...jobs.values()].every(job => executed(job, run))) return null;
+    if ([windows, self].every(j => on(j, ubuntu) && completed(j, "Exempt Windows exchange"))) {
+      return { mode: "light", before };
+    }
+    if (![windows, self].every(j => on(j, "windows-2022")) ||
+        !["Test migrations (Windows x64)", "Export archive", "Upload archive"].every(s => completed(windows, s)) ||
+        !completed(self, "Download Windows archive") || !completed(self, "Restore from Windows")) return null;
+    return { mode: "local", before };
+  }
+  // Preserve the historical five-job contract. Missing native legs never
+  // qualify for the new three-job contract just because the count changed.
+  if (jobs.size !== native.length + 1) return null;
   if (targets.every(j => on(j, ubuntu) && completed(j, "Exempt native exchange"))) {
     return { mode: "light", before };
   }
@@ -36,6 +83,33 @@ function exchange(jobs, tested) {
       ![mac, restore].every(j => completed(j, "Restore from Mac")) ||
       ![mac, self].every(j => completed(j, "Restore from Windows"))) return null;
   return { mode: "full", before };
+}
+
+const round = row => row.id + "." + row.attempt;
+
+function localExchange(row, app, pr, project) {
+  if (row.mode !== "local") return;
+  row.ok = false;
+  if (!app.ok || row.head !== app.head || row.merge !== app.merge ||
+      (pr && pr.head.repo.id !== project)) return;
+  try {
+    const target = { tested: row.merge ?? row.head, app: round(app), backup: round(row) };
+    const result = proof(process.env.IM_BACKUP_EVIDENCE, target, pr && [row.before, row.head]);
+    row.local = { ...target, ...result };
+    row.ok = true;
+  } catch {
+    // No private evidence, stale batch, missing Git objects or an incomplete
+    // exchange leaves this exact revision pending, even with green cloud jobs.
+  }
+}
+
+function anchor(row) {
+  if (!row?.ok) return false;
+  if (row.mode === "full") return !row.merge;
+  const local = row.local;
+  return row.mode === "local" && local?.tested === (row.merge ?? row.head) &&
+    local.backup === round(row) && /^[1-9]\d*\.[1-9]\d*$/.test(local.app) &&
+    sha(local.tree) && /^[a-f0-9]{64}$/.test(local.digest) && local.until > Date.now();
 }
 
 function readJobs(api, r, checks) {
@@ -85,11 +159,15 @@ export function evidence(api, project, main) {
     } else if (r.head_repository?.id !== project) return row;
     const jobs = readJobs(api, r, checks);
     if (!jobs) return row;
+    const legacy = workflow === "backup-exchange" && jobs.size === native.length + 1;
+    if ((legacy && pr) || !trustedWorkflow(workflow, row.merge ?? head, legacy)) return row;
     row.jobs = [...jobs.values()].map(j => j.id).sort((a, b) => a - b);
-    if (workflow === "ci") row.ok = jobs.size === 1 && on(jobs.get("app"), ubuntu) &&
-      completed(jobs.get("app"), "Check " + (row.merge ?? head));
-    else {
-      const result = exchange(jobs, row.merge ?? head);
+    if (workflow === "ci") {
+      const job = jobs.get("app");
+      row.ok = jobs.size === 1 && on(job, ubuntu) && executed(job, r) && job.steps.every(passed) &&
+        ["Check " + (row.merge ?? head), "Run pnpm test", "Run pnpm test:e2e"].every(s => completed(job, s));
+    } else {
+      const result = exchangeSteps(jobs, row.merge ?? head, r);
       if (result && (!pr || result.before === main)) Object.assign(row, result, { ok: true });
     }
     if (row.ok) observed.add(head);
@@ -108,19 +186,24 @@ export function evidence(api, project, main) {
   for (const run of backups) {
     if (run.head_sha !== expected) break;
     const row = inspect("backup-exchange", run);
+    if (row.ok) {
+      const matching = expected === main ? app : inspect("ci", current("ci").find(r => r.head_sha === expected));
+      if (row.mode === "local") localExchange(row, matching, null, project);
+      else row.ok = matching.ok;
+    }
     chain.push(row);
-    if (!row.ok || row.mode === "full" || !lightPush(row.before, expected)) break;
+    if (!row.ok || row.mode !== "light" || !lightPush(row.before, expected)) break;
     expected = row.before;
   }
   const backup = { ...chain[0], workflow: "backup-exchange", head: main,
-    ok: chain.at(-1)?.mode === "full", inherited: chain.slice(1) };
+    ok: anchor(chain.at(-1)), inherited: chain.slice(1) };
   const ci = [app, backup];
 
   function pull(pr, checks) {
     if (pr.base.ref !== "main" || pr.base.repo?.id !== project || pr.base.sha !== main ||
         !checks.length || !checks.every(passed)) return [];
     const candidates = runs.filter(r => r.event === "pull_request" && r.head_sha === pr.head.sha);
-    return Object.keys(workflows).map(workflow => {
+    const rows = Object.keys(workflows).map(workflow => {
       const run = candidates.find(r => r.workflow_id === workflows[workflow] ||
         r.path === ".github/workflows/" + workflow + ".yml");
       const row = inspect(workflow, run, pr, checks);
@@ -130,14 +213,16 @@ export function evidence(api, project, main) {
       }
       return row;
     });
+    localExchange(rows[1], rows[0], pr, project);
+    return rows;
   }
 
   function verify() {
     if (!runs.length) return;
     // A rerun can replace an attempt while reading its jobs without moving HEAD.
-    const snapshot = rows => rows.filter(r => observed.has(r.head_sha) &&
-      (r.event === "push" || r.event === "pull_request")).map(r => [r.id, r.run_attempt, r.workflow_id,
-      r.check_suite_id, r.status, r.conclusion, r.head_sha, r.path, r.event, r.head_branch]);
+    const snapshot = rows => rows.filter(r => observed.has(r.head_sha)).map(r => [r.id, r.run_attempt, r.workflow_id,
+      r.check_suite_id, r.status, r.conclusion, r.head_sha, r.path, r.event, r.head_branch,
+      r.repository?.id, r.head_repository?.id]);
     assert.deepEqual(snapshot(index(api)), snapshot(runs));
   }
   return { ci, pull, verify };
@@ -148,7 +233,8 @@ export function verifiedCI(ci, head) {
   const valid = row => row.ok === true && positive(row.id) && positive(row.attempt) && sha(row.head);
   if (ci.length !== 2 || app.workflow !== "ci" || backup.workflow !== "backup-exchange" ||
       !ci.every(c => c.head === head && valid(c)) || app.id === backup.id) return false;
+  if (backup.mode === "local" && (backup.local?.app !== round(app) || backup.merge !== app.merge)) return false;
   const chain = [backup, ...(backup.inherited ?? [])];
   return chain.every((r, i) => r.workflow === "backup-exchange" && valid(r) &&
-    (i === chain.length - 1 ? r.mode === "full" : r.mode === "light" && r.before === chain[i + 1].head));
+    (i === chain.length - 1 ? anchor(r) : r.mode === "light" && r.before === chain[i + 1].head));
 }

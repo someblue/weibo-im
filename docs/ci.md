@@ -23,9 +23,11 @@
 
 [主干首轮](https://github.com/someblue/weibo-im/actions/runs/51515677053/job/159208071078)上传成功约 0.425 秒后按原名下载报缺失。随后 Windows 下载同一产物并核对摘要成功。该轮缺 Mac 自恢复，保持失败。仅凭日志无法确定服务端原因，不按容量重排。
 
-Mac 先恢复 Windows 包，再独立[取回本轮 Mac 包](../.github/actions/download-mac/action.yml)。检查上传回执、完整名称和全新目录。前两次用完整名称作无通配符的 `pattern`。[固定版本](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/src/download-artifact.ts)列举成功且零匹配时不创建目录，仅此时分别等待 2 秒和 6 秒。最后一次严格按 `name` 下载。列举、下载、解压、摘要或恢复失败均不重试，取消后不再取包。重新固定动作版本时须复核零匹配与单匹配的目录行为。
+Mac 先恢复 Windows 包，再独立[取回本轮 Mac 包](../.github/actions/download-mac/action.yml)。每个子步骤要求复合动作此前成功且作业未取消。Windows 恢复失败时仍可验证 Mac 包，原失败保留。子步骤开始前若已知作业取消，就不再启动该步。在途请求无法保证瞬时停止。
 
-`Verify Mac download` 逐字节比较下载的明文和加密包与导出文件。只从下载目录恢复。Manager 要求该步骤和四个恢复步骤均成功。一次作业内重取不改变生产轮次，也不重排其他作业。
+复合动作最多调用下载动作三次。前两次用完整名称作无通配符的 `pattern`。[固定版本](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/src/download-artifact.ts)列举成功且零匹配时不创建目标目录，仅此时分别等待 2 秒和 6 秒。最后一次严格按 `name` 下载。下载动作返回失败后，复合动作不再发起下一轮。[下载动作内部](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/dist/index.js)另有暂态重试，三次调用和 8 秒显式等待不限制网络请求总数或总耗时。更新版本时复核零匹配与单匹配的目录行为。
+
+`Verify Mac download` 只检查上传 ID 为正整数并记录，上传和下载 ID 是否一致须另核日志。实际按同一 run 的完整生产名称取包，目标目录须全新，明文和加密两包均须与导出文件逐字节相同。只从下载目录恢复。Manager 要求该步骤和四个恢复步骤均成功。作业内重取不改变生产轮次，也不重排其他作业。
 
 ## Manager 如何核实互通
 

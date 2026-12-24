@@ -69,3 +69,25 @@ test("permanent absence cannot fall back to the export directory", t => {
   assert.equal(check("wait 6"), "wait=6\nretry=true");
   check("verify", false);
 });
+
+test("a cancelled job stops a still-successful composite between wait and download", t => {
+  const { check } = fixture(t);
+  const yaml = readFileSync(new URL("../../.github/actions/download-mac/action.yml", import.meta.url), "utf8");
+  const guards = yaml.split(/^    - /m).slice(1).map(block => block.match(/^ *if: (.+)$/m)?.[1] ?? "success()");
+  // In a composite main step success() reads action_status, cancelled() reads the job.
+  const retry = {};
+  function enabled(job, action) {
+    const terms = { "success()": action === "success", "!cancelled()": job !== "cancelled",
+      "steps.first.outputs.retry == 'true'": retry.first, "steps.second.outputs.retry == 'true'": retry.second };
+    return guards.map(guard => guard.split(" && ").every(term => terms[term]));
+  }
+  const none = Array(7).fill(false);
+  assert.deepEqual(enabled("success", "success"), [true, true, true, false, false, false, true]);
+  retry.first = check("wait 2").includes("retry=true");
+  assert.deepEqual(enabled("cancelled", "success"), none);
+  assert.deepEqual(enabled("failure", "success"), [true, true, true, true, true, false, true]);
+  retry.second = check("wait 6").includes("retry=true");
+  assert.deepEqual(enabled("cancelled", "success"), none);
+  assert.deepEqual(enabled("failure", "success"), Array(7).fill(true));
+  assert.deepEqual(enabled("failure", "failure"), none);
+});

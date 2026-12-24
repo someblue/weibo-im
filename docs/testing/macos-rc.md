@@ -21,7 +21,9 @@
 
 ## 从干净工具分支复验
 
-在包含上述提交对象的工具分支根目录使用 Bash 和 Node 22.20.0。先核对工具提交与产品 SHA。下列[测试](../../scripts/prepare-macos-rc.test.mjs)无需项目依赖，覆盖双向补丁、实例错连、身份和路径拒绝、协议白名单。测试只操作合成身份。工具基线已含回归清单，需执行原审计和测试。独立补丁测试不计作双服务实测。
+在已核对工具提交的独立临时克隆根目录使用 Bash 和 Node 22.20.0。使用无凭据、无替换引用的干净环境。只取主线或浅克隆时可能缺少上表中的产品对象。按完整 SHA 从公开仓库匿名补取，来源被改写、取不到或提交与树不符就停止，不能改用 [PR 70](https://github.com/someblue/weibo-im/pull/70) 当前头。
+
+下列[测试](../../scripts/prepare-macos-rc.test.mjs)无需项目依赖，覆盖双向补丁、实例错连、身份和路径拒绝、协议白名单。测试只操作合成身份。工具基线已含回归清单，需执行原审计和测试。独立补丁测试不计作双服务实测。
 
 ```bash
 set -euo pipefail
@@ -33,7 +35,20 @@ test "$(stat -f '%Lp' "$work")" = 700
 base=d378eebaec0e0a524afdbb6d7f0276570d064bb5
 previous=463bfad0da3ecff9308122a999368a85f84596db
 rc=b9a65ccbb0ac7e6814d8a83878bb154639eb04ae
-git rev-parse HEAD "$rc^{tree}"
+git rev-parse HEAD
+check_product() {
+  local sha=$1 tree=$2 url=https://github.com/someblue/weibo-im.git
+  if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+    test "$(git ls-remote --get-url "$url")" = "$url"
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false git -c credential.helper= -c http.extraHeader= -c http.followRedirects=false \
+      fetch --no-tags --no-write-fetch-head --no-recurse-submodules "$url" "$sha"
+  fi
+  test "$(git rev-parse --verify "$sha^{commit}")" = "$sha"
+  test "$(git rev-parse --verify "$sha^{tree}")" = "$tree"
+}
+check_product "$base" b01a1361e5ab092efe4e725762980e56db2021c5
+check_product "$previous" b0f1a98a58e778ad438e189799cd7993fc0211ea
+check_product "$rc" 5fa62f1dd2eef69c581088863baad4bfb9c21746
 for sha in "$base" "$previous" "$rc"; do
   RC_PRODUCT_SHA="$sha" node --test scripts/prepare-macos-rc.test.mjs
 done

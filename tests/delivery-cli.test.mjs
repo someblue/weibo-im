@@ -74,6 +74,22 @@ esac
   return { cli, result, home, revision, summary };
 }
 
+function assertNoDailyDecision(text) {
+  // The UTC hour in the heading looks like a T label. Keep checking the rest of the line.
+  const timestamp = /^研发短报 · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z · /;
+  assert.doesNotMatch(text.replace(timestamp, ""), /批准|待本人批复|可回复|未送|事项变化|[PT]\d+/);
+}
+
+test("daily timestamps never hide proposal labels in the heading or body", () => {
+  for (let hour = 0; hour < 24; hour++) {
+    const heading = `研发短报 · 2026-12-24T${String(hour).padStart(2, "0")}:05:54.030Z · main cccccccccccc`;
+    assertNoDailyDecision(heading);
+    for (const leak of [" P2", "\n待核　T1", "\n同意P1–P5", "\nT2", " T10"]) {
+      assert.throws(() => assertNoDailyDecision(heading + leak), { operator: "doesNotMatch" });
+    }
+  }
+});
+
 test("daily is a live, non-actionable view even after research merges or a proposal disappears", t => {
   const { cli, result, revision, summary } = fixture(t, true);
   assert.equal(cli("init").status, 0);
@@ -94,7 +110,7 @@ test("daily is a live, non-actionable view even after research merges or a propo
   const after = summary(merged);
   assert.equal(after.status, 0);
   assert.match(after.stdout, /仅限原基线.*研究版本变化或关闭/);
-  assert.doesNotMatch(after.stdout, /批准|待本人批复|可回复|未送|事项变化|P2|T1/);
+  assertNoDailyDecision(after.stdout);
   assert.equal(cli("prepare", input).status, 1);
   assert.equal(cli("decide", { ...event, event: digest("other"), reply: "同意 P1、T2" }, merged).status, 1);
   assert.deepEqual(result("decide", event, merged).result, partial.result);

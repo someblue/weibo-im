@@ -53,7 +53,7 @@
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
 | inbox.list | ab | ui:ConversationList ui:WeiboAvatar ui:WorkspacePanels api:weibo/contacts test:controller | B 发 T，A 在全部、未读、群聊、私信间筛选，搜昵称、摘要和无结果词再清空，右键打开。拖动两侧分栏，1080×720 与 840×560 重开 | 顺序、头像、时间、摘要、@ 标记和未读对应 B，空态可退，窄窗控件可用，恢复布局 | 列表对照及两种宽度 |
-| inbox.read | ab | ui:MessagePane api:weibo/read api:weibo/poll test:im-read-through test:e2e/weibo-im-p0 | B 在 A 切到后台时发 D、G，A 回前台点未读定位、滚到末条。下一轮旧位置手动标为已读，断网失败再点重试 | 分界与打开时计数相符，后台不误清，末条可见或手动成功后同账号重开同步，失败可见。B 消息无重复 | 前后台及重开计数、重试状态 |
+| inbox.read | ab | ui:MessagePane api:weibo/read api:weibo/poll test:im-read-through test:e2e/weibo-im-p0 +test:e2e/history-pagination | B 在 A 切到后台时发 D、G，A 回前台点未读定位、滚到末条。按手册「遮挡与已读」复核短会话和长会话底部，另测文字右键菜单。下一轮旧位置手动标为已读，断网失败再点重试 | 分界与打开时计数相符，后台、遮挡中或末条仍离屏时不自动确认。最后一层移除且末条可见后静置，自动确认一次，同头不重复，切换不串读。菜单撤后漏报仍判失败。自动或手动成功后同账号重开同步，失败可见。B 消息无重复 | 前后台及重开计数、各层撤除与末条可见顺序、确认目标和次数、重试状态 |
 | inbox.race | ab | test:e2e/astro-acceptance +api:weibo/read | A 在慢网下快速从 D 切到 G，在旧确认返回前 B 连发两条 T，再切回 D | 迟到回包不覆盖 G，旧确认不清新未读，未显示消息不代读，同秒不同消息均保留且不重复 | 双端顺序、切换时刻、前后未读 |
 | inbox.body | ab | ui:MessageBubble ui:MessageInlineText ui:MessageSegments ui:message-presentation api:avatar test:domain-im test:message-kind test:message-presentation test:message-emoticon test:time-format test:emoticon-image-proxy test:e2e/message-classification test:e2e/message-density | 对照 B 的跨天长文本、表情、头像、@、媒体附文、撤回、群公告与未知类型，展开收起公告 | 收发方向、时间、昵称、换行和类型准确，无重复占位词，撤回状态明确，未知项不阻断其他行 | 类型逐项对照和窄窗溢出结果 |
 | inbox.menu | ab | ui:MessageActionMenu ui:TextActionMenu test:e2e/context-menus test:e2e/shared-post-card | 对 B 的链接、微博卡片、普通正文右键，复制选区、全文、地址，打开已批准的安全链接 | 剪贴板各自精确，卡片标题封面或降级可辨，外部链接不替换聊天页，B 无新消息 | 复制比对及目标域一致性 |

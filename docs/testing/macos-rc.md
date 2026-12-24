@@ -1,11 +1,14 @@
 # Mac 单一私聊验收工具
 
-这份[工具](../../scripts/prepare-macos-rc.mjs)只生成临时补丁。用独立 Git 索引读取固定提交，写入本地 Git 对象，标准输出为补丁，标准错误给出产品与隔离树标识。无需旧版外置补丁。仅接受下列两个产品输入。工具、补丁、测试包均不得混入正式版。
+这份[工具](../../scripts/prepare-macos-rc.mjs)只生成临时补丁。用独立 Git 索引读取固定提交，写入本地 Git 对象，标准输出为补丁，标准错误给出产品与隔离树标识。无需旧版外置补丁。[固定清单](../../scripts/macos-rc/products.mjs)仅接受以下三个产品提交。工具、补丁、测试包均不得混入正式版。
 
-| 产品 | 完整提交 |
-| --- | --- |
-| v0.4.2 | `d378eebaec0e0a524afdbb6d7f0276570d064bb5` |
-| 0.4.3 待发布候选 | `463bfad0da3ecff9308122a999368a85f84596db` |
+| 版本 | 完整提交 | 未打补丁的产品树 |
+| --- | --- | --- |
+| 0.4.2 | `d378eebaec0e0a524afdbb6d7f0276570d064bb5` | `b01a1361e5ab092efe4e725762980e56db2021c5` |
+| 0.4.3 | `463bfad0da3ecff9308122a999368a85f84596db` | `b0f1a98a58e778ad438e189799cd7993fc0211ea` |
+| 0.4.3 | `b9a65ccbb0ac7e6814d8a83878bb154639eb04ae` | `5fa62f1dd2eef69c581088863baad4bfb9c21746` |
+
+两个 0.4.3 均为待发布候选。同一版本号不能互换构建或沿用旧镜像的签名证据。最后一行含 #83 的两笔引用修复。生成器检查提交、树和版本，验包和隐藏宿主核对同一清单中的完整提交、版本和运行时文件。不得传入移动分支、缩写或中间提交。
 
 ## 验证范围
 
@@ -18,7 +21,7 @@
 
 ## 从干净工具分支复验
 
-在包含上述提交对象的工具分支根目录使用 Bash 和 Node 22.20.0。先核对工具提交与产品 SHA。下列[测试](../../scripts/prepare-macos-rc.test.mjs)无需项目依赖，覆盖双向补丁、实例错连、身份和路径拒绝、协议白名单。测试只操作合成身份。合入回归清单的后续版本若有 `scripts/qa/run.mjs`，额外执行原审计和测试，独立补丁测试不计作双服务实测。
+在包含上述提交对象的工具分支根目录使用 Bash 和 Node 22.20.0。先核对工具提交与产品 SHA。下列[测试](../../scripts/prepare-macos-rc.test.mjs)无需项目依赖，覆盖双向补丁、实例错连、身份和路径拒绝、协议白名单。测试只操作合成身份。工具基线已含回归清单，需执行原审计和测试。独立补丁测试不计作双服务实测。
 
 ```bash
 set -euo pipefail
@@ -28,15 +31,14 @@ repo=$(git rev-parse --show-toplevel)
 work=$(cd "$(mktemp -d)" && pwd -P)
 test "$(stat -f '%Lp' "$work")" = 700
 base=d378eebaec0e0a524afdbb6d7f0276570d064bb5
-rc=463bfad0da3ecff9308122a999368a85f84596db
+previous=463bfad0da3ecff9308122a999368a85f84596db
+rc=b9a65ccbb0ac7e6814d8a83878bb154639eb04ae
 git rev-parse HEAD "$rc^{tree}"
-for sha in "$base" "$rc"; do
+for sha in "$base" "$previous" "$rc"; do
   RC_PRODUCT_SHA="$sha" node --test scripts/prepare-macos-rc.test.mjs
 done
-if test -f scripts/qa/run.mjs; then
-  node scripts/qa/run.mjs audit
-  node --test scripts/qa/*.test.mjs
-fi
+node scripts/qa/run.mjs audit
+node --test scripts/qa/*.test.mjs
 node scripts/prepare-macos-rc.mjs "$rc" > "$work/dm.patch" 2> "$work/dm.identity"
 cat "$work/dm.identity"
 shasum -a 256 "$work/dm.patch"
@@ -49,11 +51,12 @@ git apply --index --check "$work/dm.patch"
 git apply --index "$work/dm.patch"
 git diff --cached --check
 git diff --cached --stat
+git diff --exit-code "$rc" -- src/client/im/controller.ts src/client/im/quote-navigation.ts
 isolated=$(git write-tree)
 grep -Fx "Isolated tree $isolated" "$work/dm.identity"
 ```
 
-在独立临时检出叠加回归清单复核时，先用 `git diff --binary "$base" "$toolSHA" | git apply --index` 叠加工具分支相对基线的净差异。运行同样的测试和 `audit`。不要修改入口发现范围或把工具分支当作产品 SHA。
+在另一份独立临时检出复核时，检出同一个工具提交并确认三个产品提交对象均存在。不要修改入口发现范围或把工具分支当作产品 SHA。
 
 ## 构建和合成验证
 
@@ -102,15 +105,26 @@ mkdir "$work/mount"
 
 [生命周期测试](../../scripts/macos-rc/lifecycle-fixture.mjs)只接受已套本版工具补丁的 0.4.3 构建副本。它另建随机应用标识、随机高端口和临时合成身份，移除原身份目录探测，禁止可见窗口和抢焦点。测试进程加载随包服务并阻断外连，在模拟历史请求后自行结束服务。验证程序先核对测试标识和二进制中的测试标记，仅执行这份独立测试宿主。关闭前应依次看到隐藏页面就绪、模拟服务退出且端口仍保留、窗口销毁、宿主退出四项标记。本项只覆盖合成场景，未验证带登录的原生包。
 
-在上述产品副本构建后，使用私有临时目录。以下复制命令只适用于支持克隆的 APFS 卷，仅复用本轮编译缓存。若不支持克隆，跳过该行，有充足空间后再独立编译。
+在上述产品副本构建后，使用私有临时目录。两次调用都传入同一个完整提交。旧的双路径调用仅指向旧候选。0.4.2 可复验生成器和随包服务，不运行隐藏宿主。以下复制命令只适用于支持克隆的 APFS 卷，仅复用本轮编译缓存。若不支持克隆，跳过该行，有充足空间后再独立编译。
 
 ```bash
 host="$work/lifecycle"
-node "$repo/scripts/macos-rc/lifecycle-fixture.mjs" "$work/product" "$host"
+node "$repo/scripts/macos-rc/lifecycle-fixture.mjs" "$work/product" "$host" "$rc"
 cp -cR "$work/product/src-tauri/target" "$host/target"
 (cd "$host" && cargo build --release --offline --locked --jobs 2 --features tauri/custom-protocol --bin weibo-im)
-node "$repo/scripts/macos-rc/lifecycle-fixture.mjs" "$work/product" "$host" --verify
+node "$repo/scripts/macos-rc/lifecycle-fixture.mjs" "$work/product" "$host" "$rc" --verify
 ```
+
+### #83 离线单私聊对照
+
+选择含 #83 的提交时，不附加浏览器参数的随包验证还会走两次只读私聊查回。隐藏宿主随后按[程序化检查](../../scripts/macos-rc/quote-journey.mjs)执行六次独立测试。每次从空内存库开始，只用合成私聊。上游夹具返回原协议的私聊行和引用标识，实际读穿、区间、控制器和消息窗格使用随包代码。引用测试未开启发送、群聊、真实账号或系统输入权限。
+
+1. 初始 19 行中缺少两个引用目标和两个邻居。点击 23 所引用的 14，再点击 14 所引用的 9。第一种情况下 9 已在 14 的区间，第二种情况必须另查 9。服务验证会核对实际查回序列。
+2. 两种情况下各做一次逐层返回和一次直接回到最新。核对目标进入视口、返回后起点和中间行的相对位置误差不超过一个 CSS 像素、直接回到最新时已到底。
+3. 定位前和返回后都核普通列表和已加载正文搜索，搜索完成再判断。两级用例最终 21 行顺序正确，每个目标从零条变为一条。另有两次只点到 14 就返回或回到最新，最终 20 行，区间里已显示的 9 仍为零条。未点击的邻项 12 始终不进入普通列表或搜索结果。
+4. 对照隐藏宿主每次实际触发的上游调用，除身份检查和最新页轮询外，只允许按序查 14 及必要时查 9。每次结束核对隐藏窗口销毁、宿主退出和监听端口释放。
+
+以上仅验证合成私聊，不能代替真实交互、群消息、正式包、线上收发或持久库测试。隐藏宿主的 DOM 点击与输入事件均由测试脚本在窗口内产生，不驱动桌面。保留测试输出，不记录窗口口令和原始页面。
 
 ## 带登录切换与回退的边界
 

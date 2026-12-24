@@ -1,14 +1,14 @@
 import { parser } from "./macos-rc/overlay.mjs";
+import { base, previous, quotes, reviewedProduct, checkedRuntime } from "./macos-rc/products.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-const base = "d378eebaec0e0a524afdbb6d7f0276570d064bb5";
 const script = "scripts/prepare-macos-rc.mjs";
 const product = process.env.RC_PRODUCT_SHA || base;
 const template = name => fs.readFileSync(new URL("./macos-rc/" + name + ".in", import.meta.url), "utf8");
@@ -20,13 +20,91 @@ function sandbox(t) {
   return dir;
 }
 
+test("pins the same complete products, versions and trees as the manual", () => {
+  const doc = fs.readFileSync("docs/testing/macos-rc.md", "utf8");
+  const table = [...doc.matchAll(/^\| (0\.4\.[23]) \| `([0-9a-f]{40})` \| `([0-9a-f]{40})` \|$/gm)];
+  assert.deepEqual(table.map(row => row[2]), [base, previous, quotes]);
+  for (const [, version, sha, tree] of table) {
+    assert.deepEqual(reviewedProduct(sha), { version, tree });
+    assert.equal(execFileSync("git", ["rev-parse", sha + "^{tree}"], { encoding: "utf8" }).trim(), tree);
+  }
+});
+
 test("rejects moving refs and unreviewed products without emitting a partial patch", () => {
-  for (const ref of ["HEAD", execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()]) {
-    if (ref === base || ref === "463bfad0da3ecff9308122a999368a85f84596db") continue;
+  for (const ref of ["HEAD", quotes.slice(0, 7), previous.slice(0, -1) + "c", quotes.toUpperCase(),
+    "11ff045d4ce6030fb41856c39812861bf6903001", // Intermediate #83 change, never a candidate.
+    execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()]) {
+    if ([base, previous, quotes].includes(ref)) continue;
+    assert.throws(() => reviewedProduct(ref), /Unreviewed product/);
     const run = spawnSync(process.execPath, [script, ref]);
     assert.notEqual(run.status, 0);
     assert.equal(run.stdout.length, 0);
   }
+});
+
+test("rejects cross-candidate substitution before running the payload or hidden host", t => {
+  const dir = sandbox(t);
+  const runtime = "scripts/macos-rc/verify-package.mjs";
+  const life = "scripts/macos-rc/lifecycle-fixture.mjs";
+  const rejected = (args, message) => {
+    const run = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, message);
+    assert.equal(run.stdout, "");
+  };
+  const wrong = quotes.slice(0, -1) + "d";
+  rejected([runtime, dir, wrong], /Unreviewed product/);
+  rejected([life, dir, dir, wrong], /Unreviewed product/);
+  rejected([life, dir, dir, base], /0\.4\.2/);
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ revision: previous }));
+  rejected([runtime, dir, quotes], /strictly equal/);
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.4.2" }));
+  rejected([life, dir, dir, quotes], /0\.4\.2/);
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.4.3" }));
+  fs.mkdirSync(path.join(dir, "src-tauri/src"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ identifier: "com.someblue.weibo-im.rc2.local" }));
+  fs.writeFileSync(path.join(dir, "src-tauri/src/lib.rs"), template("lib.rs").replace("__PRODUCT_SHA__", previous));
+  rejected([life, dir, dir, quotes, "--verify"], /strictly equal/);
+});
+
+test("binds both 0.4.3 runtimes to their own revision, inventory, build ID and version", t => {
+  const dir = sandbox(t);
+  const manifest = { revision: quotes, platform: "darwin-arm64", dirty: true, buildId: "offline", files: {} };
+  const save = () => fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
+  const put = (name, data) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), data);
+    manifest.files[name] = createHash("sha256").update(data).digest("hex");
+  };
+  for (const name of ["node", "launcher.cjs", "cli/weibo-im", "cli/cli.cjs", "server/.next/BUILD_ID"]) put(name, "offline");
+  put("server/package.json", JSON.stringify({ version: "0.4.3" }));
+  for (const revision of [previous, quotes]) {
+    manifest.revision = revision;
+    save();
+    assert.equal(checkedRuntime(dir, revision).version, "0.4.3");
+    assert.throws(() => checkedRuntime(dir, revision === quotes ? previous : quotes));
+  }
+  put("server/package.json", JSON.stringify({ version: "0.4.2" }));
+  save();
+  assert.throws(() => checkedRuntime(dir, quotes), /0\.4\.2/);
+  put("server/package.json", JSON.stringify({ version: "0.4.3" }));
+  manifest.buildId = "other";
+  save();
+  assert.throws(() => checkedRuntime(dir, quotes), /other/);
+  manifest.buildId = "offline";
+  save();
+  fs.writeFileSync(path.join(dir, "extra"), "not inventoried");
+  assert.throws(() => checkedRuntime(dir, quotes), /extra/);
+  fs.unlinkSync(path.join(dir, "extra"));
+  fs.unlinkSync(path.join(dir, "launcher.cjs"));
+  assert.throws(() => checkedRuntime(dir, quotes));
+  delete manifest.files["launcher.cjs"];
+  save();
+  assert.throws(() => checkedRuntime(dir, quotes), /Missing runtime entry/);
+  put("launcher.cjs", "offline");
+  save();
+  fs.writeFileSync(path.join(dir, "node"), "changed");
+  assert.throws(() => checkedRuntime(dir, quotes), /node/);
 });
 
 test("replays both directions without editing the checkout or starting a service", t => {
@@ -76,7 +154,7 @@ test("replays both directions without editing the checkout or starting a service
     }
   }
   for (const file of ["src/server/im/read-through.ts", "src/server/store/ranges.ts", "src/server/weibo/protocol.ts",
-    "src/client/im/controller.ts", "src/client/im/useImController.ts", "src/components/im/MessagePane.tsx"]) {
+    "src/client/im/controller.ts", "src/client/im/quote-navigation.ts", "src/client/im/useImController.ts", "src/components/im/MessagePane.tsx"]) {
     assert.equal(show(file), git(["show", product + ":" + file]));
   }
   const pack = show("scripts/package-macos.sh");

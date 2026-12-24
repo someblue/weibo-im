@@ -809,8 +809,12 @@ for (const navigation of ["unread", "search"] as const) {
   });
 }
 
-for (const count of [1, 36]) {
-  test(`closing settings rechecks the covered latest body without scrolling (${count} initial)`, async ({ page }) => {
+for (const [surface, count] of [
+  ["settings", 1], ["settings", 36], ["menu", 1], ["shortcuts", 36],
+] as const) {
+  test(`closing ${surface} rechecks the covered latest body without scrolling (${count} initial)`, async ({ page }) => {
+    const role = surface === "settings" ? "dialog" : surface === "menu" ? "menu" : "listbox";
+    if (surface !== "settings") await page.setViewportSize({ width: 1000, height: 720 });
     await page.clock.install();
     const poll = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
       newMessages: [] as ReturnType<typeof messagePage>["messages"] };
@@ -826,20 +830,34 @@ for (const count of [1, 36]) {
     const sound = page.getByRole("switch", { name: "新消息提示音" });
     if (await sound.isChecked()) await sound.click();
     await expect(sound).not.toBeChecked();
+    if (surface !== "settings") {
+      await page.getByRole("button", { name: "完成", exact: true }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      if (surface === "menu") {
+        await page.getByTestId("message-1003").locator('[data-slot="message-text"]')
+          .click({ button: "right", position: { x: 8, y: 17 } });
+      } else {
+        await page.getByLabel("发送快捷键", { exact: true }).click();
+      }
+    }
+    await expect(page.getByRole(role)).toBeVisible();
 
     poll.newMessages = messagePage(1004, 1, false, null).messages;
     await page.clock.runFor(4100);
     const body = page.getByTestId("message-1004").locator('[data-slot="message-text"]');
     await expect(body).toBeInViewport();
-    await expect.poll(() => body.evaluate(element => {
+    await expect.poll(() => body.evaluate((element, role) => {
       const rect = element.getBoundingClientRect();
-      return !!document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('[role="dialog"]');
-    })).toBe(true);
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      // The select's backdrop intercepts hits outside the listbox itself.
+      return role === "listbox" ? !!hit && !element.contains(hit) : !!hit?.closest(`[role="${role}"]`);
+    }, role)).toBe(true);
     await page.clock.runFor(4100);
     expect(getRecordedReads()).toHaveLength(0);
 
-    await page.getByRole("button", { name: "完成", exact: true }).click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    if (surface !== "settings") await page.keyboard.press("Escape");
+    else await page.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(page.getByRole(role)).toHaveCount(0);
     await expect(page.getByTestId("mark-read")).toHaveCount(0);
     await page.clock.runFor(4100);
     expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);

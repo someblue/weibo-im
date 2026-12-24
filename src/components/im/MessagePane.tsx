@@ -430,17 +430,19 @@ export const MessagePane = React.memo(function MessagePane({
         const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
         if (body.contains(hit)) return onMarkRead(false);
 
-        // A dialog can leave the body fully intersecting throughout its exit animation.
-        // Once its portal is gone, request a fresh intersection and hit test (another dialog may remain).
-        const portal = hit?.closest('[data-slot="dialog-portal"]');
+        // Base UI overlays can cover a body without changing its intersection.
+        // Recheck the actual hit after removal, since another layer may still be in front.
+        const portal = hit?.closest('[data-slot="dialog-portal"], [data-base-ui-portal]');
         if (!portal?.parentNode) return;
         uncover = new MutationObserver(() => {
-          if (portal.isConnected) return;
+          if (hit?.isConnected && !hit.closest("[hidden]")) return;
           uncover?.disconnect();
           observer.unobserve(body);
           observer.observe(body);
         });
         uncover.observe(portal.parentNode, { childList: true });
+        // Select keeps its portal but removes the backdrop and hides the listbox.
+        uncover.observe(portal, { childList: true });
       });
     }, { root: stream, threshold: [0, 0.000001] });
     observer.observe(body);

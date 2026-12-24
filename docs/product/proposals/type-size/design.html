@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>聊天字号提案 · 周末读书会</title>
+<style>
+* { box-sizing:border-box }
+:root {
+  --paper:#faf8f5; --rail:#f5f2ec; --ink:#1c1917; --soft:#78716c;
+  --line:1px solid #e5dfd5; --orange:#ea580c; --muted:#f0ebe2;
+  --body:14px; --minor:13px; --draft:16px;
+}
+body { margin:0; font:14px/22px system-ui,sans-serif; color:var(--ink); background:var(--paper) }
+svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.defs { position:absolute; width:0; height:0 }
+.flex, header, footer, .avatar, .pill, .tools, .date, .option, .send { display:flex; align-items:center }
+.fill { flex:1; min-width:0 }
+b, strong { font-weight:600 }
+.pill, .send { border:var(--line); padding:0 10px; border-radius:8px; gap:4px; height:28px; font-size:16px; font-weight:500; justify-content:center }
+.pill svg, .send svg, aside svg { width:14px; height:14px }
+.avatar { flex:none; width:32px; height:32px; border-radius:50%; font-weight:600; justify-content:center; box-shadow:inset 0 0 0 1px #1c191710,0 1px 2px #1c191709 }
+.group { color:white; background:linear-gradient(135deg,#ea580c,#d97706) }
+.group svg { width:16px; height:16px }
+.green { color:#047857; background:#0478571a }
+.rose { color:#e11d48; background:#e11d481a }
+.amber { color:#b45309; background:#fffbeb }
+.gray { color:#44403c; background:var(--muted) }
+.orange { color:var(--orange); background:#ea580c1a }
+time { color:var(--soft); font:12px/18px ui-monospace,monospace }
+#detail { display:grid; grid-template-columns:353px 1fr 40px; height:100vh }
+aside, nav { overflow:auto; background:var(--rail); border-right:var(--line) }
+aside header { gap:10px; padding:14px; border-bottom:var(--line) }
+aside header svg { color:var(--soft); margin:0 5px }
+aside header svg+svg { margin-left:9px }
+.find { background:white; border:var(--line); margin:10px; border-radius:10px; color:var(--soft); padding:0 10px; height:32px; gap:8px }
+.filters { gap:4px; border-block:var(--line); color:var(--soft); padding:6px 12px }
+.filters>* { padding:1px 10px }
+.filters b { background:white; border-radius:8px; color:var(--ink); box-shadow:0 1px 2px #0001 }
+.contact { padding:12px; gap:12px; border-left:3px solid transparent; align-items:start; border-bottom:var(--line) }
+.selected { background:white; border-left-color:var(--orange) }
+.contact .avatar { width:40px; height:40px; font-size:16px }
+.contact b svg { width:12px; height:12px; color:var(--soft); margin-right:4px }
+.summary { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; margin-top:4px; font-size:var(--minor); line-height:1.54; color:#44403c }
+nav { border-left:var(--line); border-right:none; text-align:center; padding-top:14px }
+main { min-height:0; display:flex; flex-direction:column; min-width:0 }
+main header { flex:none; height:56px; padding:0 20px; border-bottom:var(--line); gap:8px; font-size:16px; color:#44403c }
+main header b { color:var(--ink); margin-left:4px }
+main header .avatar { width:36px; height:36px }
+.search { width:28px; padding:0 }
+.stream { overflow:auto; padding:24px; flex:1 }
+.start { height:36px; text-align:center; color:var(--soft); font:13px/20px system-ui }
+.date { gap:12px; margin:12px 0 }
+.date:before,.date:after { content:""; height:1px; background:#e5dfd5; flex:1 }
+.date time { border:var(--line); padding:2px 10px; border-radius:20px; background:var(--rail) }
+.row { display:flex; gap:8px; max-width:88%; margin-top:10px }
+.row .avatar { margin-top:2px }
+.row b { display:block; font-size:13px; line-height:20px; padding:0 4px 2px }
+.bubble { display:flow-root; background:white; border:var(--line); border-radius:4px 18px 18px; box-shadow:0 1px 1px #0000000d; padding:6px 12px; font-size:var(--body); line-height:1.625; overflow-wrap:anywhere }
+.bubble time { float:right; margin:4px 0 0 8px; font-size:11px; line-height:16px }
+.mine { flex-direction:row-reverse; margin-left:auto }
+.mine .bubble { background:#fff7ed; border-color:#fdba74; border-radius:18px 4px 18px 18px }
+.quote { background:var(--muted); border-left:2px solid #e5dfd5; color:var(--soft); border-radius:8px; padding:4px 8px; font-size:var(--minor); line-height:1.54; margin-top:4px; max-width:384px }
+.compose { padding:8px 16px; border-top:var(--line) }
+.editor { border:var(--line); border-radius:14px }
+.draft { font-size:var(--draft); line-height:1.5; padding:8px 12px }
+.tools { padding:0 6px 6px; color:var(--soft); gap:4px }
+.tools>svg { width:32px; height:32px; padding:8px }
+.send,.primary { color:white; background:var(--orange); border:none }
+.send { margin-left:auto; padding-right:0 }
+.send span { margin-left:6px; width:24px; text-align:center; border-left:1px solid #ffffff60; line-height:28px }
+.send span svg { vertical-align:middle }
+.shade { position:fixed; inset:0; background:#1c191766; display:grid; place-items:center }
+section { width:448px; border-radius:14px; background:white; border:var(--line); box-shadow:0 10px 15px -3px #0002,0 4px 6px -4px #0002; display:flex; flex-direction:column; max-height:90vh; overflow:hidden }
+section header,footer { flex:none; padding:16px; gap:8px; background:var(--paper) }
+section header { border-bottom:var(--line); font-size:18px; font-weight:500; line-height:25px }
+section header svg:first-child { color:var(--orange) }
+section header svg:last-child { color:var(--soft) }
+.content { padding:20px; overflow:auto }
+.hint { font:13px/20px system-ui; color:var(--soft) }
+.choices { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:12px 0 18px }
+.option { position:relative; justify-content:center; height:50px; border:var(--line); border-radius:10px; font-weight:500; font-size:var(--sample); cursor:pointer }
+.option input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer }
+.option:has(:checked) { border-color:var(--orange); color:#c2410c; background:#fff7ed; box-shadow:inset 0 0 0 .5px var(--orange) }
+.option:has(:checked):after { content:""; position:absolute; right:8px; top:8px; width:4px; height:8px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg) }
+.option:focus-within { outline:2px solid #fb923c; outline-offset:2px }
+.sample { display:flex; flex-direction:column; min-height:312px; border-radius:14px; border:var(--line); padding:14px; background:var(--paper); margin-top:8px }
+.sample .row { max-width:100%; margin-top:0 }
+.sample .mine { margin-top:14px }
+.sample .editor { margin-top:auto; border-radius:10px }
+.sample .draft { padding:8px 10px }
+.sample .editor svg { margin-right:10px; color:var(--soft) }
+footer { padding:14px; border-top:var(--line) }
+.reset { margin-right:auto; color:#c2410c; font-weight:500; padding-left:4px; cursor:pointer }
+body:has(#small:checked) :is(.sample, #detail:target) { --body:13px; --minor:12px; --draft:14px }
+body:has(#large:checked) :is(.sample, #detail:target) { --body:16px; --minor:14px; --draft:18px }
+body:has(#xl:checked) :is(.sample, #detail:target) { --body:18px; --minor:16px; --draft:20px }
+#detail:target ~ .shade { display:none }
+@media (max-height:700px) {
+  section header, footer { padding:10px 14px }
+  .content { padding:12px 16px }
+  .choices { margin:8px 0 }
+  .option { height:40px }
+  .sample { padding:10px; min-height:0 }
+  .sample .mine { margin-block:8px }
+}
+</style>
+<svg class="defs" aria-hidden="true">
+  <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2q0-4 5-4h4q5 0 5 4v2M16 3a4 4 0 0 1 0 8m2 4q4 1 4 5v1"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M3 5h4m4 0h10M3 12h10m4 0h4M3 19h2m4 0h12M7 3v4m10 3v4M5 17v4"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 2-.6 2.4-2.6 1.5-2.4-.6-2 3.5L4 10.5v3l-1.6 1.7 2 3.5 2.4-.6 2.6 1.5L10 22h4l.6-2.4 2.6-1.5 2.4.6 2-3.5-1.6-1.7v-3l1.6-1.7-2-3.5-2.4.6-2.6-1.5L14 2z"/></symbol>
+  <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18m-5-12-3 3 3 3"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0q0 5 3 9H3q3-4 3-9m4 13q2 2 4 0"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="M22 2 2 10l8 4 4 8zM10 14 22 2"/></symbol>
+  <symbol id="smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14q4 5 8 0M9 9h.01M15 9h.01"/></symbol>
+  <symbol id="type" viewBox="0 0 24 24"><path d="M3 7V4h18v3M12 4v16m-4 0h8"/></symbol>
+</svg>
+<div id="detail">
+  <aside>
+    <header><span class="avatar green">许</span><b class="fill">许宁</b><svg><use href="#bell"/></svg><svg><use href="#settings"/></svg></header>
+    <div class="find flex"><svg><use href="#search"/></svg>搜索联系人、群聊或最近一条消息</div>
+    <div class="filters flex"><b>全部 (6)</b><span>未读</span><span>群聊</span><span>私信</span></div>
+    <div class="contact selected flex">
+      <span class="avatar group"><svg><use href="#people"/></svg></span>
+      <div class="fill"><div class="flex"><b class="fill"><svg><use href="#people"/></svg>周末读书会</b><time>14:28</time></div>
+        <div class="summary">陈雨：我还留了几张空白的，大家可以写下最喜欢的一句话。</div></div>
+    </div>
+    <div class="contact flex"><span class="avatar rose">林</span><div class="fill"><div class="flex"><b class="fill">林舟</b><time>13:40</time></div><div class="summary">你借我的那本书看完啦。</div></div></div>
+    <div class="contact flex"><span class="avatar rose">陈</span><div class="fill"><div class="flex"><b class="fill">陈雨</b><time>11:32</time></div><div class="summary">我把照片洗出来了，周六带给你。</div></div></div>
+    <div class="contact flex"><span class="avatar amber">夏</span><div class="fill"><div class="flex"><b class="fill">夏明</b><time>昨天</time></div><div class="summary">明早去江边跑一圈？</div></div></div>
+    <div class="contact flex"><span class="avatar gray">沈</span><div class="fill"><div class="flex"><b class="fill">沈溪</b><time>昨天</time></div><div class="summary">下次试试你说的那家面馆。</div></div></div>
+    <div class="contact flex"><span class="avatar orange">江</span><div class="fill"><div class="flex"><b class="fill">江月</b><time>昨天</time></div><div class="summary">路上慢点，到家说一声。</div></div></div>
+  </aside>
+  <main>
+    <header><span class="avatar group"><svg><use href="#people"/></svg></span><b class="fill">周末读书会</b>
+      <span class="pill search"><svg><use href="#search"/></svg></span><span class="pill"><svg><use href="#gear"/></svg>群设置</span>
+    </header>
+    <div class="stream">
+      <div class="start">已到达最早历史消息起点</div>
+      <div class="date"><time>今天</time></div>
+      <div class="row"><span class="avatar rose">陈</span><div><b>陈雨</b>
+        <div class="bubble">这次读到第三章就好。大家可以挑一段自己喜欢的文字，周六轮流念给大家听，再聊聊为什么选这一段。<time>14:20</time></div>
+      </div></div>
+      <div class="row"><span class="avatar rose">林</span><div><b>林舟</b>
+        <div class="bubble">周六下午两点见。我订了二楼靠窗的长桌，光线很好。<time>14:23</time></div>
+      </div></div>
+      <div class="row mine"><span class="avatar green">许</span><div>
+        <div class="bubble">@林舟 好，我带几张手绘书签。<time>14:25</time></div>
+        <div class="quote">林舟：周六下午两点见。我订了二楼靠窗的长桌，光线很好。</div>
+      </div></div>
+      <div class="row"><span class="avatar rose">陈</span><div><b>陈雨</b>
+        <div class="bubble">我还留了几张空白的，大家可以写下最喜欢的一句话。<time>14:28</time></div>
+      </div></div>
+    </div>
+    <div class="compose"><div class="editor">
+      <div class="draft">我再带几支彩笔吧。</div>
+      <div class="tools">
+        <svg><use href="#smile"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 5h6m-3-3v6M5 21l9-9 7 7"/><circle cx="8.5" cy="8.5" r="1.5"/></svg>
+        <svg viewBox="0 0 24 24"><path d="m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L15 6"/></svg>
+        <div class="send"><svg><use href="#send"/></svg>发送<span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></div>
+      </div>
+    </div></div>
+  </main>
+  <nav><svg><use href="#panel"/></svg></nav>
+</div>
+<div class="shade">
+  <section>
+    <header><svg><use href="#type"/></svg><span class="fill">聊天字号</span><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></header>
+    <div class="content">
+      <div class="flex"><strong class="fill">选择字号</strong><span class="hint">当前使用「默认」</span></div>
+      <div class="choices">
+        <label class="option" style="--sample:13px"><input type="radio" name="size" id="small">小</label>
+        <label class="option" style="--sample:14px"><input type="radio" name="size" id="normal">默认</label>
+        <label class="option" style="--sample:16px"><input type="radio" name="size" id="large">大</label>
+        <label class="option" style="--sample:18px"><input type="radio" name="size" id="xl" checked>特大</label>
+      </div>
+      <strong>聊天预览</strong><span class="hint">　示例消息</span>
+      <div class="sample">
+        <div class="row"><span class="avatar rose">林</span><div><b>林舟</b>
+          <div class="bubble">周六下午两点见。我订了二楼靠窗的长桌，光线很好。<time>14:23</time></div>
+        </div></div>
+        <div class="row mine"><span class="avatar green">许</span><div>
+          <div class="bubble">@林舟 好，我带几张手绘书签。<time>14:25</time></div>
+          <div class="quote">林舟：周六下午两点见。我订了二楼靠窗的长桌，光线很好。</div>
+        </div></div>
+        <div class="editor flex"><div class="draft fill">我再带几支彩笔吧。</div><svg><use href="#smile"/></svg></div>
+      </div>
+      <div class="hint" style="margin-top:12px">应用到本机所有账号的聊天、输入框和会话摘要。</div>
+    </div>
+    <footer><label class="reset" for="normal">恢复默认</label><span class="pill">取消</span><span class="pill primary">应用</span></footer>
+  </section>
+</div>
+</html>

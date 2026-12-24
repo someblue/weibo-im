@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>群消息快捷回应 · 静态提案（表情为概念示例）</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --paper: #faf8f5; --rail: #f5f2ec; --line: #e5dfd5; --ink: #1c1917; --muted: #78716c;
+  --primary: #ea580c; --accent: #fff7ed; --rust: #c2410c; --shadow: 0 1px 2px #0000000d;
+}
+body { margin: 0; width: 1280px; height: 840px; display: grid; grid-template-columns: 353px 1fr 40px;
+  background: var(--paper); color: var(--ink); font: 14px/22px "Geist", "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2 }
+b { font-weight: 600 }
+time { font: 12px/18px "Geist Mono", Menlo, monospace; color: var(--muted) }
+aside, .rail { background: var(--rail) }
+aside { border-right: 1px solid var(--line) }
+.rail { text-align: center; padding-top: 14px; border-left: 1px solid var(--line); color: #44403c }
+.account, .search, nav, .contact, .contact b, header, .actions, .option, .chip, .tools, .send, .day {
+  display: flex; align-items: center }
+.account, .searchbox, nav, header { border-bottom: 1px solid var(--line) }
+.account { padding: 14px; gap: 10px; color: var(--muted) }
+.account b, header b { margin-right: auto; color: var(--ink) }
+.account svg { width: 14px; margin: 0 5px }
+.avatar { display: grid; place-items: center; border-radius: 50%; width: 32px; height: 32px; font-weight: 600;
+  box-shadow: inset 0 0 0 1px #00000009, var(--shadow); font-style: normal }
+.group { background: linear-gradient(135deg, var(--primary), #d97706); color: white }
+.green { background: #dcece4; color: #047857 }
+.rose { background: #fae3e8; color: #e11d48 }
+.orange { background: #fae8db; color: var(--primary) }
+.sand { background: #fffbeb; color: #b45309 }
+.gray { background: #f0ebe2; color: #44403c }
+.searchbox { padding: 10px }
+.search { gap: 8px; background: white; border: 1px solid var(--line); height: 32px; padding: 0 10px;
+  color: var(--muted); border-radius: 10px; box-shadow: var(--shadow) }
+.search svg, header>span svg { width: 14px; height: 14px }
+nav { padding: 6px 12px; gap: 4px; color: var(--muted) }
+nav span { padding: 1px 11px; border-radius: 8px }
+nav span:first-child { color: var(--ink); background: white; font-weight: 600; box-shadow: var(--shadow) }
+.contact { padding: 12px; border-left: 3px solid transparent; gap: 12px; align-items: start }
+.contact + .contact { border-top: 1px solid var(--line) }
+.current { background: white; border-left-color: var(--primary) }
+.contact .avatar { width: 40px; height: 40px; font-size: 16px }
+.contact div { flex: 1; color: #44403c; font: 13px/20px "PingFang SC", sans-serif }
+.contact b { font-size: 14px; line-height: 22px; color: var(--ink); gap: 4px; margin-bottom: 4px }
+.contact b svg { width: 12px; color: var(--muted) }
+.contact time { margin-left: auto }
+main { display: grid; grid-template-rows: 56px 1fr auto }
+header { padding: 0 20px; gap: 8px; font-size: 16px }
+header .avatar { width: 36px; height: 36px; margin-right: 4px }
+header>span { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 8px; height: 28px; padding: 0 10px }
+header>span:first-of-type { padding: 0 6px }
+section { padding: 60px 24px 24px }
+.day { margin: 12px 0; gap: 12px; color: var(--muted); font: 12px/18px Menlo, "PingFang SC", monospace }
+.day:before, .day:after { content: ""; background: var(--line); height: 1px; flex: 1 }
+.day span { background: var(--rail); border: 1px solid var(--line); border-radius: 16px; padding: 2px 10px }
+article { margin-top: 10px; display: flex; gap: 8px; align-items: start }
+article .avatar { margin-top: 2px }
+article b { display: block; margin: 0 4px 2px; font-size: 13px; line-height: 20px }
+p { margin: 0; background: white; padding: 6px 12px; border-radius: 2px 18px 18px; line-height: 1.625;
+  border: 1px solid var(--line); box-shadow: var(--shadow) }
+p time { float: right; margin: 4px 0 0 8px; font-size: 11px; line-height: 16px }
+.mine { flex-direction: row-reverse }
+.mine p { border-radius: 18px 2px 18px 18px; background: var(--accent); border-color: #fdba74 }
+.actions { align-self: center; gap: 2px; color: var(--muted); position: relative }
+.actions>svg { width: 24px; height: 24px; padding: 5px }
+.trigger { display: flex; gap: 4px; align-items: center; border-radius: 8px; background: #f0ebe2;
+  color: var(--rust); padding: 3px 8px; font-size: 13px; font-weight: 600 }
+.picker { position: absolute; bottom: calc(100% + 8px); left: 30px; border: 1px solid var(--line); background: white;
+  border-radius: 14px; padding: 10px; box-shadow: 0 6px 18px #4430211a, 0 2px 4px #4430210a; color: var(--ink) }
+.picker b { margin: 0 0 7px 6px }
+.options { display: flex; gap: 4px }
+.option { flex-direction: column; justify-content: center; gap: 4px; width: 64px; height: 62px;
+  border-radius: 10px; font: 13px/20px "PingFang SC", sans-serif }
+.option:first-child { background: var(--accent); color: var(--rust); outline: 2px solid #fb923c }
+em { font: normal 24px/28px "Apple Color Emoji", "Segoe UI Emoji", sans-serif }
+.chip { position: relative; margin-top: 4px; gap: 5px; border: 1px solid var(--line); border-radius: 16px;
+  width: fit-content; padding: 2px 8px; font: 13px/20px "PingFang SC", sans-serif; color: #44403c; background: var(--rail) }
+.chip em { font-size: 16px; line-height: 18px }
+.chip svg { width: 14px }
+.after, #detail:target .before { display: none }
+#detail:target .after { display: flex }
+#detail:target .actions>svg:last-of-type { opacity: .4 }
+#detail:target .chip { border-color: #ea580c66; background: var(--accent); color: var(--rust); font-weight: 600 }
+.tip { background: var(--ink); color: white; position: absolute; left: calc(100% + 10px); padding: 4px 9px;
+  border-radius: 7px; white-space: nowrap; font-weight: 400; box-shadow: var(--shadow) }
+.tip:before { content: ""; position: absolute; left: -3px; width: 7px; height: 7px; background: inherit;
+  transform: rotate(45deg); top: 10px }
+footer { padding: 8px 16px; border-top: 1px solid var(--line) }
+.editor { border: 1px solid var(--line); border-radius: 14px; color: var(--muted); font-size: 16px; line-height: 24px }
+.editor>div:first-child { padding: 8px 12px }
+.tools { height: 38px; padding: 0 6px 6px 14px; gap: 20px }
+.send { margin-left: auto; gap: 4px; padding-left: 10px; background: var(--primary); color: white; opacity: .5; border-radius: 8px }
+.send svg { width: 14px }
+.send svg:last-child { margin-left: 6px; width: 24px; height: 28px; padding: 0 4px; border-left: 1px solid #fff6 }
+</style>
+<body id="detail">
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2q0-4 4-4h6q4 0 4 4v2m1-18c4 1 4 7 0 8m2 4q3 1 3 4v2"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14q4 5 8 0M9 9h.01M15 9h.01"/></symbol>
+</svg>
+<aside>
+  <div class="account"><i class="avatar green">许</i><b>许宁</b>
+    <svg viewBox="0 0 24 24"><path d="M10 21q2 2 4 0M4 17q-1 0 0-2 2-2 2-7a6 6 0 1 1 12 0q0 5 2 7 1 2 0 2Z"/></svg>
+    <svg viewBox="0 0 24 24"><path d="M3 5h5m4 0h9M3 12h11m4 0h3M3 19h3m4 0h11"/><circle cx="10" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>
+  </div>
+  <div class="searchbox"><div class="search"><svg><use href="#search"/></svg>搜索联系人、群聊或最近一条消息</div></div>
+  <nav><span>全部 (8)</span><span>未读</span><span>群聊</span><span>私信</span></nav>
+  <div class="contact current"><i class="avatar group"><svg><use href="#people"/></svg></i>
+    <div><b><svg><use href="#people"/></svg>周末读书会<time>14:32</time></b>陈雨：好，我在楼梯口等你们。</div></div>
+  <div class="contact"><i class="avatar rose">林</i><div><b>林舟<time>13:48</time></b>上次借的书我看完了</div></div>
+  <div class="contact"><i class="avatar sand">宋</i><div><b>宋时<time>11:30</time></b>午饭去吃面吧</div></div>
+  <div class="contact"><i class="avatar green">乔</i><div><b>乔安<time>09:22</time></b>明天出发前我再喊你</div></div>
+  <div class="contact"><i class="avatar rose">陈</i><div><b>陈雨<time>昨天</time></b>那本散文集找到了</div></div>
+  <div class="contact"><i class="avatar gray">沈</i><div><b>沈墨<time>昨天</time></b>照片都整理好了</div></div>
+  <div class="contact"><i class="avatar orange">夏</i><div><b>夏言<time>昨天</time></b>我也想去看这个展</div></div>
+  <div class="contact"><i class="avatar green">方</i><div><b>方禾<time>昨天</time></b>到家了，晚安</div></div>
+</aside>
+<main>
+  <header><i class="avatar group"><svg><use href="#people"/></svg></i><b>周末读书会</b>
+    <span><svg><use href="#search"/></svg></span>
+    <span><svg viewBox="0 0 24 24"><path d="M10 2h4l1 3 2 1 3-.5 2 4-2 2v2l2 2-2 4-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5-2-4 2-2v-2l-2-2 2-4L7 6l2-1Z"/><circle cx="12" cy="12.5" r="3"/></svg>群设置</span>
+  </header>
+  <section>
+    <div class="day"><span>今天</span></div>
+    <article><i class="avatar rose">林</i><div><b>林舟</b><p>这周六聊最后两章，大家想在哪儿碰面？<time>14:10</time></p></div></article>
+    <article class="mine"><i class="avatar green">许</i><p>上次那家书店挺安静的，二楼还有空位吗？<time>14:12</time></p></article>
+    <article><i class="avatar rose">陈</i><div><b>陈雨</b><p>我打电话问问，稍等。<time>14:13</time></p></div></article>
+    <article><i class="avatar rose">林</i><div><b>林舟</b><p>希望能订到靠窗的那张长桌，摊开地图正合适。<time>14:15</time></p></div></article>
+    <article>
+      <i class="avatar rose">陈</i>
+      <div><b>陈雨</b><p>订到靠窗的长桌了！周六下午两点，书店二楼见。<time>14:26</time></p>
+        <div class="chip"><em>👏</em><span class="before">1</span><span class="after">2</span>
+          <svg class="after" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg><span class="after">我</span>
+          <span class="tip after">取消我的鼓掌</span>
+        </div>
+      </div>
+      <div class="actions">
+        <svg viewBox="0 0 24 24"><path d="m9 5-7 7 7 7v-4c7 0 10 1 13 5q-1-11-13-11Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M7 10v11H3V10h4l5-8q4 0 2 7h6q2 0 1.5 3l-1.5 7q-.5 2-3 2H7"/></svg>
+        <span class="trigger before"><svg viewBox="0 0 24 24"><path d="M21.7 11a10 10 0 1 1-9-9M19 2v6m-3-3h6M8 14q4 5 8 0M9 9h.01M15 9h.01"/></svg>回应</span>
+        <div class="picker before"><b>快捷回应</b><div class="options">
+          <span class="option"><em>👏</em>鼓掌</span><span class="option"><em>😄</em>哈哈</span><span class="option"><em>🤗</em>抱一抱</span>
+        </div></div>
+      </div>
+    </article>
+    <article class="mine"><i class="avatar green">许</i><p>太好了！我把书里的路线图印几份带过去。<time>14:28</time></p></article>
+    <article><i class="avatar rose">林</i><div><b>林舟</b><p>我带彩笔，咱们边读边标。<time>14:30</time></p></div></article>
+    <article><i class="avatar rose">陈</i><div><b>陈雨</b><p>好，我在楼梯口等你们。<time>14:32</time></p></div></article>
+  </section>
+  <footer><div class="editor"><div>输入消息</div><div class="tools">
+    <svg><use href="#smile"/></svg>
+    <svg viewBox="0 0 24 24"><path d="M11 3H5q-2 0-2 2v14q0 2 2 2h14q2 0 2-2v-8M6 21l10-10 5 5M18 2v6m-3-3h6"/><circle cx="8" cy="8" r="1.5"/></svg>
+    <svg viewBox="0 0 24 24"><path d="M21 11 12 20a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8-8"/></svg>
+    <span class="send"><svg viewBox="0 0 24 24"><path d="M2 10 22 2 14 22l-3-9Zm9 3L22 2"/></svg>发送<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+  </div></div></footer>
+</main>
+<div class="rail"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18m-5-6-3-3 3-3"/></svg></div>
+</body>
+</html>

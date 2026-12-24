@@ -38,6 +38,8 @@ work=$(node scripts/qa/windows-native/generate.mjs "$source_sha") || exit 1
 
 ## 另行授权后的启动条件
 
+在已获准的 Windows 测试范围内可按需多次运行。每次独立核验启动条件，分别留存真实观测、回执或失败记录。现有工具按槽位去重，复查旧回执不计作新执行，不得重置记录。项目自有程序按[签名与验签规范](../releasing.md#桌面程序签名与验签)核对，无需因预期缺少发布者证书逐轮申请例外。
+
 [主机核对工具](../../scripts/qa/windows-native/receipt.mjs) 只比较本地文件和观测事实，不连接来宾或启动应用。它不能认证输入文件的来源。以下信息必须由可信构建记录和已批准的独立通道取得，不能从应用回执反填、凭推测填写或拿测试夹具作证。通道须支持不使用共享目录的私有传输、直接执行、只读观察与等待同一进程句柄，保留来源和保护标记。尚未验证具体虚拟化通道具备这些条件。
 
 1. 确认 Windows 11、原生 WebView2、普通非提权用户、控制台已解锁且无人输入。检查用户已知目录、祖先权限和每个实际路径组件。仅在固定本机 C 盘 NTFS 的用户专用 `%LOCALAPPDATA%\<slot.identifier>` 新建空目录，单独放 `<slot.binary>.exe`。拒绝重定向、共享、别名、重解析点、硬链接、已有槽位、额外条目、环境覆盖及 TMP、TEMP 或系统临时目录异常。禁止检查已登录应用的目录、端口、联接或窗口。
@@ -57,8 +59,8 @@ node scripts/qa/windows-native/receipt.mjs "$work/slot.json" "$expected" "$befor
 
 | 输入 | 来源和内容 |
 | --- | --- |
-| `expected` | 独审和构建记录给出 `source`、`branch`、`commit`、`build`、`port`、`arch`（arm64 或 x64）、内层 `sha256` 和 `signer`。摘要和证书指纹用小写 SHA-256。仅当预期无签名且明确获准运行该无签名工件时，才可记录 `unsigned`。无效签名、签名缺失或策略不明立即停止。 |
-| `before` | 独立实测 `local`、`root`、`image` 三个绝对路径、文件名数组 `entries`、`arch`、`session`、`sha256`、`signer`、`port`、空 `listeners`。确认 `ordinaryUser`、`unlockedIdle`、`privateNtfs`（含所有者及 ACL）、`unlinked`、`fresh`、`signatureApproved`、`policyAllowed` 均为 true。 |
+| `expected` | 独审和构建记录给出 `source`、`branch`、`commit`、`build`、`port`、`arch`（arm64 或 x64）、内层 `sha256` 和 `signer`。摘要和证书指纹用小写 SHA-256。自有程序预期无 Authenticode 签名时填 `unsigned`，须由独立观测确认。签名无效、与预期不符或策略不明立即停止。 |
+| `before` | 独立实测 `local`、`root`、`image` 三个绝对路径、文件名数组 `entries`、`arch`、`session`、`sha256`、`signer`、`port`、空 `listeners`。确认 `ordinaryUser`、`unlockedIdle`、`privateNtfs`（含所有者及 ACL）、`unlinked`、`fresh`、`signatureApproved`（实际签名状态经独立核对且符合预期）、`policyAllowed`（系统与组织策略允许）均为 true。`unsigned` 不能代替这两项核验。 |
 | `active` | 从活进程取得 `owner`（PID）、`created`（创建 FILETIME 的 16 位小写十六进制）、`image`、`session`。带时区的 StartTime 要保留小数点后七位，用整数换算成 UTC 的 100 纳秒计数，不能先转毫秒。 |
 | `observed` | 同一对象的上述四字段，加上独立观测的 `browser`（PID）、`browserSession`、`browserData`（槽位下 `state\webview` 的实际绝对路径）、`port` 和 `live`（唯一一条含 `address`、`port`、`owner` 的监听）。记录 `exited`、`exitCode`、`elapsedMs`（启动至退出耗时 5000–75000 毫秒）、退出后 `listeners`、`unlockedIdle`、`hidden`、核验后的 `freshPrivateFile` 绝对路径和来宾原件的 `proofSha256`（小写）。 |
 | `proof` | 只取应用最终回执。匹配本轮应用身份、构建、进程创建时间、浏览器、摘要和端口。必须有合法启动 UUID、私有配置、浏览器正常退出、Job 仅余自身和端口重绑成功。 |

@@ -296,6 +296,7 @@ describe("latest page read-through", () => {
   });
 
   it("stores the upstream page, serves it oldest first, and honours the 2 second TTL", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const upstream = installUpstream(makeHistory(3));
 
     const first = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
@@ -305,11 +306,21 @@ describe("latest page read-through", () => {
     expect(first.nextCursor).toBe("1001");
     expect(first.upstream.status).toBe("ok");
     expect(typeof first.upstream.fetchedAt).toBe("number");
+    expect(first.upstream.cacheOnly).toBeUndefined();
     expect(upstream.messageCalls()).toHaveLength(1);
 
     const second = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
     expect(ids(second.messages)).toEqual(["1001", "1002", "1003"]);
+    expect(second.upstream).toEqual({ ...first.upstream, cacheOnly: true });
+    const cached = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+    expect(cached.upstream).toEqual(second.upstream);
     expect(upstream.messageCalls()).toHaveLength(1);
+
+    clock.mockReturnValue(Date.now() + 2000);
+    const refreshed = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+    expect(refreshed.upstream.cacheOnly).toBeUndefined();
+    expect(ids(refreshed.newMessages)).toEqual(ids(cached.newMessages));
+    expect(upstream.messageCalls()).toHaveLength(2);
   });
 
   it("shares one upstream call and one backfill between concurrent readers of the same page", async () => {

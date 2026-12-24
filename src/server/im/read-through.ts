@@ -526,13 +526,15 @@ export async function readMessages(
     hasMore = range ? !range.reachedStart && !paused : !shortPageHint;
   }
 
+  const upstream = upstreamStatusFor(scope, failure);
+  if (beforeOrd === null && !fetchPage) upstream.cacheOnly = true;
   return {
     conversationKey,
     messages: projectWindow(session, conversationKey, window),
     hasMore,
     // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.
     nextCursor: windowMinId,
-    upstream: upstreamStatusFor(scope, failure),
+    upstream,
   };
 }
 

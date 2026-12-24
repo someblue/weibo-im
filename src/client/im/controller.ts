@@ -195,6 +195,10 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
     left?.error?.message === right.error?.message;
 }
 
+function verifiesLatestPage(upstream: UpstreamStatus) {
+  return upstream.status === "ok" && upstream.fetchedAt !== null && !upstream.cacheOnly;
+}
+
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", toastSession: null, readVerification: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
@@ -203,6 +207,8 @@ export class ImController {
   };
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
+  // Only the active load/poll verifies the head. History reads also update messagesUpstream.
+  private latestPageVerified = false;
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -338,6 +344,7 @@ export class ImController {
 
   private cancelSelection() {
     this.generation += 1;
+    this.latestPageVerified = false;
     this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
     this.requests.clear();
@@ -684,6 +691,7 @@ export class ImController {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
+      this.latestPageVerified = verifiesLatestPage(result.upstream);
       const headIds = new Set(result.messages.map(getMessageId));
       // A previous poll may have appended this head while its gap was still
       // open. Reopening must let the reader page from that head again.
@@ -847,6 +855,7 @@ export class ImController {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
+    this.latestPageVerified = false;
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
@@ -882,7 +891,8 @@ export class ImController {
       const olderCursor = !activeView.nextCursor && result.olderCursor;
       const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
       // Even an unchanged healthy poll must give the pane a fresh visibility check.
-      const recheckRead = this.recheckReadAfterPoll && result.upstream.status === "ok";
+      this.latestPageVerified = verifiesLatestPage(result.upstream);
+      const recheckRead = this.recheckReadAfterPoll && this.latestPageVerified;
       if (recheckRead) this.recheckReadAfterPoll = false;
       if (recheckRead || messages !== before || activeView.error !== null || upstreamChanged ||
           awaitingBodyId !== activeView.awaitingBodyId || unreadPreviewId !== activeView.unreadPreviewId ||
@@ -938,7 +948,7 @@ export class ImController {
         typeof document === "undefined" || document.visibilityState !== "visible") return;
     // Read receipts have no message ID. Recheck the rendered head after the
     // active poll settles instead of replaying this visibility result.
-    if (!manual && (this.requests.has("poll") || this.recheckReadAfterPoll)) {
+    if (!manual && !this.latestPageVerified) {
       this.recheckReadAfterPoll = true;
       return;
     }

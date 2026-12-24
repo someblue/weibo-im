@@ -491,6 +491,38 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["offline", upstreamOffline], ["cache-only", { ...upstreamOk, cacheOnly: true }],
+  ] as const)("waits even when the %s poll settles before uncovering the body", async (_, upstream) => {
+    const same = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      newMessages: [message("1013")], upstream: upstreamOk };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...same, upstream }).mockResolvedValue(same);
+    await vi.advanceTimersByTimeAsync(4000);
+    // Neither a successful older page nor the UI's reachability snapshot verifies the head.
+    await controller.loadHistory();
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    const blocked = controller.getSnapshot();
+    expect(blocked.contacts[0].unread_count).toBe(3);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).not.toBe(blocked);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it("allows only a manual read on reopening an unread conversation from cache", async () => {
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({
+      ...page("101"), upstream: { ...upstreamOk, cacheOnly: true },
+    });
+    await controller.selectConversation("group:101");
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
   it("keeps an explicit manual read available during an active poll", async () => {
     const pending = deferred<transport.PollResponse>();
     vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);

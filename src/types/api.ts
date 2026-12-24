@@ -19,6 +19,8 @@ export interface ApiErrorBody {
 
 export interface UpstreamStatus {
   status: "ok" | "unreachable";
+  /** Latest message page served within its TTL without checking the upstream head. */
+  cacheOnly?: true;
   /** Unix seconds of the last successful upstream fetch for this scope, or null if never. */
   fetchedAt: number | null;
   /** Present when status is "unreachable". */

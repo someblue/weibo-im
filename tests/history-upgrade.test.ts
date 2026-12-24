@@ -111,14 +111,17 @@ it("keeps a leading contact snapshot separate from the latest history window unt
 function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
   vi.useFakeTimers();
   vi.stubGlobal("document", { visibilityState: "visible" });
-  const source: { head: number; preview: number; unread?: number | string; read?: number | string } =
+  const source: { head: number; preview: number; unread?: number | string; read?: number | string; delayContacts?: boolean } =
     { head: 1, preview: 1, unread: 0, read: 1 };
   const reads = vi.fn();
   const alerts: number[] = [];
   const history = [1, 2, 3, 4, 5, 6].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
     ...(n === mentionAt ? { group_chat_xinfo: { at: 1 } } : {}) }));
   vi.stubGlobal("fetch", async (input: string) => {
-    if (input.startsWith("/api/weibo/contacts")) return contactsRoute();
+    if (input.startsWith("/api/weibo/contacts")) {
+      if (source.delayContacts) await new Promise(resolve => setTimeout(resolve, 20));
+      return contactsRoute();
+    }
     if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
     if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
     if (input === "/api/weibo/read") {
@@ -197,7 +200,38 @@ it.each([undefined, "bad"])("does not use an unread fallback as an explicit grou
   }
 });
 
-it.each(["lag", "partial", "advance", "advance-later", "opening"])(
+it.each([5, 6])("keeps an unread body across a stale contact and recovery to %i", async restore => {
+  const { source, reads, alerts, controller, contact } = groupStream(5);
+  try {
+    controller.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    Object.assign(source, { head: 4, preview: 5, unread: 1, read: 4 });
+    await vi.advanceTimersByTimeAsync(12000);
+    Object.assign(source, { head: 5, preview: 6, unread: 2 });
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(contact()).toMatchObject({ unread_count: 2, hasMention: true });
+    const mentions: boolean[] = [];
+    controller.subscribe(() => mentions.push(!!contact().hasMention));
+    // Only 6 is still a summary. History keeps returning body 5, read through 4.
+    Object.assign(source, { preview: 4, unread: 0 });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(contact()).toMatchObject({ unread_count: 1, hasMention: true, message: { id: "5" } });
+    await vi.advanceTimersByTimeAsync(8000);
+    Object.assign(source, { preview: restore, unread: restore - 4 });
+    await vi.advanceTimersByTimeAsync(4000);
+    source.head = restore;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(contact()).toMatchObject({ unread_count: restore - 4, hasMention: true });
+    expect(mentions).not.toContain(false);
+    expect(alerts).toEqual([5, 6]);
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["lag", "partial", "advance", "advance-later", "history-first", "opening"])(
   "hands off consecutive unread group previews once (%s)", async mode => {
     const { source, reads, alerts, controller, contact } = groupStream(5);
     try {
@@ -212,11 +246,12 @@ it.each(["lag", "partial", "advance", "advance-later", "opening"])(
         const next = contact().unread_count + "/" + !!contact().hasMention;
         if (next !== samples.at(-1)) samples.push(next);
       });
-      const advanced = mode === "advance" || mode === "advance-later";
+      const advanced = mode === "advance" || mode === "advance-later" || mode === "history-first";
       Object.assign(source, { head: advanced || mode === "partial" ? 5 : 4, preview: 6,
         unread: mode === "advance" ? 1 : 2, read: mode === "advance" ? 5 : 4 });
-      await vi.advanceTimersByTimeAsync(4000);
-      if (mode === "advance-later") Object.assign(source, { unread: 1, read: 5 });
+      source.delayContacts = mode === "history-first";
+      await vi.advanceTimersByTimeAsync(source.delayContacts ? 4025 : 4000);
+      if (mode === "advance-later" || mode === "history-first") Object.assign(source, { unread: 1, read: 5 });
       await vi.advanceTimersByTimeAsync(4000);
       const expected = { unread_count: advanced ? 1 : 2, hasMention: !advanced };
       const notifications = mode === "opening" ? [6] : [5, 6];
@@ -227,7 +262,7 @@ it.each(["lag", "partial", "advance", "advance-later", "opening"])(
       source.head = 6;
       await vi.advanceTimersByTimeAsync(8000);
       expect(contact()).toMatchObject(expected);
-      const changes = mode === "advance" ? ["1/false"] : mode === "advance-later" ? ["2/true", "1/false"] : ["2/true"];
+      const changes = mode === "advance-later" ? ["2/true", "1/false"] : advanced ? ["1/false"] : ["2/true"];
       expect(samples).toEqual(["1/true", ...changes]);
       expect(alerts).toEqual(notifications);
       await controller.acknowledge();

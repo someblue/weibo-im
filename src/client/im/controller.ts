@@ -203,6 +203,7 @@ export class ImController {
   };
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
+  private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private contactsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -337,6 +338,7 @@ export class ImController {
 
   private cancelSelection() {
     this.generation += 1;
+    this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
     this.requests.clear();
     if (this.pollTimer) clearTimeout(this.pollTimer);
@@ -879,8 +881,12 @@ export class ImController {
         gap?.stalled !== activeView.pollGap?.stalled;
       const olderCursor = !activeView.nextCursor && result.olderCursor;
       const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
-      if (messages !== before || activeView.error !== null || upstreamChanged || awaitingBodyId !== activeView.awaitingBodyId ||
-          unreadPreviewId !== activeView.unreadPreviewId || pollAfter !== activeView.pollAfter || gapChanged || olderCursor) {
+      // Even an unchanged healthy poll must give the pane a fresh visibility check.
+      const recheckRead = this.recheckReadAfterPoll && result.upstream.status === "ok";
+      if (recheckRead) this.recheckReadAfterPoll = false;
+      if (recheckRead || messages !== before || activeView.error !== null || upstreamChanged ||
+          awaitingBodyId !== activeView.awaitingBodyId || unreadPreviewId !== activeView.unreadPreviewId ||
+          pollAfter !== activeView.pollAfter || gapChanged || olderCursor) {
         this.publish({
           messagesUpstream: upstreamChanged ? result.upstream : this.snapshot.messagesUpstream,
           conversations: {
@@ -918,6 +924,7 @@ export class ImController {
       if (current()) this.patchView(key, { error: message });
     } finally {
       if (current()) this.schedulePoll();
+      if (this.requests.get("poll") === request) this.requests.delete("poll");
     }
   }
 
@@ -929,6 +936,12 @@ export class ImController {
     if (!key || !view?.messages.length || waitingForReadBody(view) || !contact || view.loading || view.error || view.readState === "pending" ||
         (!manual && view.readState === "error") || (!contact.unread_count && !contact.hasMention) ||
         typeof document === "undefined" || document.visibilityState !== "visible") return;
+    // Read receipts have no message ID. Recheck the rendered head after the
+    // active poll settles instead of replaying this visibility result.
+    if (!manual && (this.requests.has("poll") || this.recheckReadAfterPoll)) {
+      this.recheckReadAfterPoll = true;
+      return;
+    }
     const unreadSnapshot = contact.unread_count;
     const mentionSnapshot = this.mentionVersions.get(key) || 0;
     const latestId = getMessageId(contact.message);

@@ -469,6 +469,41 @@ describe("Astro state-machine acceptance", () => {
     expect(toasts).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for a healthy poll before rechecking visibility and never replays an old read", async () => {
+    const pending = deferred<transport.PollResponse>();
+    const same = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      newMessages: [message("1013")], upstream: upstreamOk };
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...same, upstream: upstreamOffline }).mockResolvedValue(same);
+    const before = controller.getSnapshot();
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(controller.getSnapshot()).toBe(before);
+    pending.resolve({ ...same, upstream: upstreamOffline });
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(3);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an explicit manual read available during an active poll", async () => {
+    const pending = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+    pending.resolve({ ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [message("1014", 11)], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(1);
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the snapshot, message array, and message objects stable for an unchanged poll", async () => {
     const beforeSnapshot = controller.getSnapshot();
     const beforeMessages = beforeSnapshot.conversations["group:101"].messages;

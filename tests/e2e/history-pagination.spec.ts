@@ -809,10 +809,12 @@ for (const navigation of ["unread", "search"] as const) {
   });
 }
 
-for (const [surface, count] of [
+for (const [surface, count, delayed] of [
   ["settings", 1], ["settings", 36], ["menu", 1], ["shortcuts", 36],
+  ["settings", 1, "same"], ["settings", 36, "new"], ["settings", 36, "scroll away"],
 ] as const) {
-  test(`closing ${surface} rechecks the covered latest body without scrolling (${count} initial)`, async ({ page }) => {
+  const scenario = delayed ? `during a delayed poll (${delayed})` : "without scrolling";
+  test(`closing ${surface} rechecks the covered latest body ${scenario} (${count} initial)`, async ({ page }) => {
     const role = surface === "settings" ? "dialog" : surface === "menu" ? "menu" : "listbox";
     if (surface !== "settings") await page.setViewportSize({ width: 1000, height: 720 });
     await page.clock.install();
@@ -852,12 +854,44 @@ for (const [surface, count] of [
       // The select's backdrop intercepts hits outside the listbox itself.
       return role === "listbox" ? !!hit && !element.contains(hit) : !!hit?.closest(`[role="${role}"]`);
     }, role)).toBe(true);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    if (delayed) {
+      if (delayed !== "same") poll.newMessages = messagePage(1004, 2, false, null).messages;
+      await page.route("**/api/weibo/poll*", async route => {
+        await pending;
+        await route.fallback();
+      }, { times: 1 });
+    }
+    const request = page.waitForRequest("**/api/weibo/poll*");
     await page.clock.runFor(4100);
+    await request;
     expect(getRecordedReads()).toHaveLength(0);
 
     if (surface !== "settings") await page.keyboard.press("Escape");
     else await page.getByRole("button", { name: "完成", exact: true }).click();
     await expect(page.getByRole(role)).toHaveCount(0);
+    if (delayed) {
+      await expect(page.locator('[data-slot="dialog-portal"]')).toHaveCount(0);
+      await page.clock.runFor(200);
+      expect(getRecordedReads()).toHaveLength(0);
+      await expect(page.getByTestId("mark-read")).toBeEnabled();
+      if (delayed === "scroll away") {
+        await stream(page).hover();
+        await page.mouse.wheel(0, -460);
+        await expect(body).not.toBeInViewport();
+      }
+      release();
+      const latest = page.getByTestId("message-1005");
+      if (delayed === "scroll away") {
+        await expect(latest).toBeAttached();
+        await expect(latest).not.toBeInViewport();
+        await page.clock.runFor(4100);
+        expect(getRecordedReads()).toHaveLength(0);
+        await page.getByTitle("回到最新消息").click();
+      }
+      if (delayed !== "same") await expect(latest).toBeInViewport();
+    }
     await expect(page.getByTestId("mark-read")).toHaveCount(0);
     await page.clock.runFor(4100);
     expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);

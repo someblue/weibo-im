@@ -30,12 +30,40 @@ case "$mode" in
   *) exit 2 ;;
 esac
 # Tauri rejects macOS executable paths with symlink components (including /var).
-stage=$(cd "$(mktemp -d)" && pwd -P)
+# Resolve the parent first. Bash can accept cd "" when a nested mktemp fails.
+temp_root=$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P) || exit 1
+stage=$(mktemp -d "$temp_root/weibo-im.XXXXXXXXXX") || exit 1
+[[ "${stage%/*}" == "$temp_root" && "${stage##*/}" == weibo-im.?????????? &&
+   -d "$stage" && -O "$stage" && ! -L "$stage" && ! "$stage" -ef . ]] || exit 1
+stage_id=$(stat -f '%d:%i' "$stage") || exit 1
+[[ -n "$stage_id" ]] || exit 1
 mount="$stage/mount"
 mounted=false
+mount_dir_id=
+volume_id=
+same_dir() {
+  local current_id
+  [[ -n "$2" && -d "$1" && ! -L "$1" ]] || return 1
+  current_id=$(stat -f '%d:%i' "$1") || return 1
+  [[ "$current_id" == "$2" ]]
+}
+owns_volume() {
+  same_dir "$stage" "$stage_id" && same_dir "$mount" "$volume_id"
+}
 cleanup() {
-  if $mounted; then hdiutil detach "$mount" || hdiutil detach -force "$mount" || return 1; fi
-  rm -rf "$stage"
+  if $mounted; then
+    owns_volume || return 1
+    if ! hdiutil detach "$mount"; then
+      owns_volume || return 1
+      hdiutil detach -force "$mount" || return 1
+    fi
+  fi
+  same_dir "$stage" "$stage_id" || return 1
+  # A detached mountpoint may disappear. If present, require the original bare directory.
+  if [[ -e "$mount" || -L "$mount" ]]; then
+    same_dir "$mount" "$mount_dir_id" || return 1
+  fi
+  rm -rf -- "$stage"
 }
 trap cleanup EXIT
 notarize() {
@@ -45,6 +73,9 @@ notarize() {
   xcrun stapler validate "$2"
 }
 mkdir -p "$stage/image" "$mount"
+bare_id=$(stat -f '%d:%i' "$mount") || exit 1
+[[ "${bare_id%:*}" == "${stage_id%:*}" ]] || exit 1
+mount_dir_id=$bare_id
 ditto "$app" "$stage/image/Weibo IM.app"
 candidate="$stage/image/Weibo IM.app"
 dmg="$out/Weibo-IM-macOS-$arch.dmg"
@@ -63,8 +94,12 @@ if [[ "$mode" == release ]]; then
   notarize "$dmg" "$dmg"
 fi
 hdiutil verify "$dmg" >/dev/null
+same_dir "$stage" "$stage_id" && same_dir "$mount" "$mount_dir_id" || exit 1
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg" >/dev/null
 mounted=true
+attached_id=$(stat -f '%d:%i' "$mount") || exit 1
+[[ -n "$attached_id" && "${attached_id%:*}" != "${stage_id%:*}" ]] || exit 1
+volume_id=$attached_id
 codesign --verify --deep --strict "$mount/Weibo IM.app"
 [[ $(readlink "$mount/Applications") == /Applications ]]
 if [[ "$mode" == release ]]; then

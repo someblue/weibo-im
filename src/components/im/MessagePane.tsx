@@ -411,8 +411,10 @@ export const MessagePane = React.memo(function MessagePane({
     const body = row.querySelector('[data-slot="message-bubble"] [data-slot="message-text"]') ??
       row.querySelector('[data-slot="message-bubble"]') ?? row;
     let frame = 0;
+    let uncover: MutationObserver | undefined;
     const observer = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
+      uncover?.disconnect();
       cancelAnimationFrame(frame);
       if (!entry?.isIntersecting || !entry.intersectionRect.height || !entry.intersectionRect.width) return;
       frame = requestAnimationFrame(() => {
@@ -424,12 +426,26 @@ export const MessagePane = React.memo(function MessagePane({
         const right = Math.min(rect.right, bounds.right, window.innerWidth);
         const top = Math.max(rect.top, bounds.top, 0);
         const bottom = Math.min(rect.bottom, bounds.bottom, window.innerHeight);
-        if (right > left && bottom > top &&
-            body.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) onMarkRead(false);
+        if (right <= left || bottom <= top) return;
+        const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        if (body.contains(hit)) return onMarkRead(false);
+
+        // A dialog can leave the body fully intersecting throughout its exit animation.
+        // Once its portal is gone, request a fresh intersection and hit test (another dialog may remain).
+        const portal = hit?.closest('[data-slot="dialog-portal"]');
+        if (!portal?.parentNode) return;
+        uncover = new MutationObserver(() => {
+          if (portal.isConnected) return;
+          uncover?.disconnect();
+          observer.unobserve(body);
+          observer.observe(body);
+        });
+        uncover.observe(portal.parentNode, { childList: true });
       });
     }, { root: stream, threshold: [0, 0.000001] });
     observer.observe(body);
     return () => {
+      uncover?.disconnect();
       observer.disconnect();
       cancelAnimationFrame(frame);
     };

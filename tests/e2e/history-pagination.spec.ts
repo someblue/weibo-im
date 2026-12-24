@@ -809,6 +809,43 @@ for (const navigation of ["unread", "search"] as const) {
   });
 }
 
+for (const count of [1, 36]) {
+  test(`closing settings rechecks the covered latest body without scrolling (${count} initial)`, async ({ page }) => {
+    await page.clock.install();
+    const poll = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
+      newMessages: [] as ReturnType<typeof messagePage>["messages"] };
+    const { getRecordedReads } = await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
+        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
+      messagesMap: { "101": messagePage(1004 - count, count, false, null) },
+      pollResponseMap: { "101": poll },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1003")).toBeInViewport();
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+    const sound = page.getByRole("switch", { name: "新消息提示音" });
+    if (await sound.isChecked()) await sound.click();
+    await expect(sound).not.toBeChecked();
+
+    poll.newMessages = messagePage(1004, 1, false, null).messages;
+    await page.clock.runFor(4100);
+    const body = page.getByTestId("message-1004").locator('[data-slot="message-text"]');
+    await expect(body).toBeInViewport();
+    await expect.poll(() => body.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return !!document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('[role="dialog"]');
+    })).toBe(true);
+    await page.clock.runFor(4100);
+    expect(getRecordedReads()).toHaveLength(0);
+
+    await page.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByTestId("mark-read")).toHaveCount(0);
+    await page.clock.runFor(4100);
+    expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
+  });
+}
+
 test("a poll append cannot consume an in-flight history anchor", async ({ page }) => {
   await page.clock.install();
   let releaseHistory: () => void = () => {};

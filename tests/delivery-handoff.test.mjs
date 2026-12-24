@@ -202,7 +202,10 @@ test("historical failed work is not duplicated and can only resume on the matchi
 test("a matching incident invalidates a cached candidate immediately and follows only the recorded repair", t => {
   const { state, data, candidate, fixed } = setup(t);
   data.main = candidate;
-  data.ci = [{ ok: true }, { ok: true }];
+  data.ci = [
+    { workflow: "ci", head: candidate, id: 1, attempt: 1, ok: true },
+    { workflow: "backup-exchange", mode: "full", head: candidate, id: 2, attempt: 1, ok: true },
+  ];
   data.comments.set(8, []);
   data.prs.push({ number: 8, body: "Closes #1", head: { sha: candidate }, base: { ref: "main" },
     state: "closed", merged_at: "2026-01-02T00:00:00Z", merge_commit_sha: candidate });

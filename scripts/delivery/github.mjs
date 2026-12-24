@@ -1,3 +1,4 @@
+import { evidence } from "../ci/evidence.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { strict as assert } from "node:assert";
@@ -66,6 +67,7 @@ export function collect(api = github()) {
   const records = index();
   const discussions = unique(list("/issues/comments"), "id");
   const prs = unique(list("/pulls?state=all"), "number");
+  const { ci, pull, verify } = evidence(api, project, main);
   const comments = new Map(records.map(row => [row.number, []]));
   for (const row of discussions) {
     assert(typeof row.body === "string" && Number.isFinite(Date.parse(row.updated_at)));
@@ -90,6 +92,7 @@ export function collect(api = github()) {
       assert(checks.every(c => c.head_sha === pr.head.sha));
       pr.followup = {
         number: pr.number, head: pr.head.sha, draft: !!pr.draft,
+        ci: pull(pr, checks),
         checks: checks.map(c => ({ id: c.id, ok: c.status === "completed" && c.conclusion === "success",
           pending: c.status !== "completed" })),
         reviews: reviews.map(r => ({ id: r.id, current: r.commit_id === pr.head.sha,
@@ -105,18 +108,15 @@ export function collect(api = github()) {
       checksums: r.assets.some(a => a.name === "SHA256SUMS") }))
     .sort((a, b) => b.published.localeCompare(a.published));
   assert(releases.every(r => r.sha === null || sha(r.sha)));
-  const pages = api("/actions/runs?head_sha=" + main + "&event=push&per_page=100", true);
-  const runs = pages.flatMap(page => page.workflow_runs);
-  assert.equal(runs.length, pages[0].total_count);
-  const ci = ["ci", "backup-exchange"].map(workflow => {
-    const run = runs.filter(r => r.path === ".github/workflows/" + workflow + ".yml" &&
-      r.head_sha === main && r.head_branch === "main" && r.event === "push")
-      .sort((a, b) => b.id - a.id)[0];
-    return { workflow, id: run?.id ?? null, ok: run?.conclusion === "success" && run.status === "completed" };
-  });
   const fingerprint = rows => digest(rows.map(r => [r.id, r.updated_at, r.title, r.body, r.comments, r.state,
     r.labels, r.assignees?.map(a => a.id)]));
   assert.equal(fingerprint(records), fingerprint(index()));
+  if (prs.some(p => p.followup?.ci.length)) {
+    const heads = rows => rows.filter(p => p.state === "open")
+      .map(p => [p.number, p.head.sha, p.base.sha, p.merge_commit_sha]).sort((a, b) => a[0] - b[0]);
+    assert.deepEqual(heads(list("/pulls?state=open")), heads(prs));
+  }
+  verify();
   assert.equal(head(), main);
   return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
 }

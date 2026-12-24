@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
 import { lightPR, lightPush } from "./backup-scope.mjs";
 import { proof } from "./local-exchange.mjs";
 
@@ -9,6 +10,26 @@ const passed = row => row?.status === "completed" && row.conclusion === "success
 const sha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 const native = ["windows", "mac", "restore-windows", "windows-self"];
 const ubuntu = "ubuntu-latest";
+
+// A PR can retain every job/step name while changing what the steps do.
+// Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
+const approved = { ci: "e047749b618a964f7aa549d0126cd6fa6518e5cf",
+  "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
+const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
+function trustedWorkflow(name, tested, legacy) {
+  const git = (...args) => execFileSync("git", args, {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000,
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
+  }).trim();
+  const path = ".github/workflows/" + name + ".yml";
+  const blob = legacy ? "b1abde86a7e50e8e0a85aafd2f0098e0aab814fa" : approved[name];
+  try {
+    return git("ls-tree", tested, "--", path) === "100644 blob " + blob + "\t" + path &&
+      (!legacy || git("rev-list", "--first-parent", previous).split("\n").includes(tested));
+  } catch {
+    return false;
+  }
+}
 
 function on(job, platform) {
   return job?.labels?.length === 1 && job.labels[0] === platform;
@@ -25,11 +46,13 @@ function executed(job, run) {
   const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
   return positive(job.runner_id) && Date.parse(run.run_started_at) <= start &&
     Date.parse(job.created_at) <= start && start <= end && end <= Date.parse(run.updated_at) &&
+    job.steps?.every(s => passed(s) || (s.status === "completed" && s.conclusion === "skipped")) &&
     job.steps?.filter(passed).every(s => start <= Date.parse(s.started_at) &&
       Date.parse(s.started_at) <= Date.parse(s.completed_at) && Date.parse(s.completed_at) <= end);
 }
 
-function exchange(jobs, tested, run) {
+// Check the job matrix only. The caller must separately verify the source.
+export function exchangeSteps(jobs, tested, run) {
   const scope = jobs.get("scope");
   if (!on(scope, ubuntu)) return null;
   const markers = scope.steps?.filter(s => passed(s) && s.name?.startsWith("Scope "));
@@ -82,7 +105,7 @@ function localExchange(row, app, pr, project) {
 
 function anchor(row) {
   if (!row?.ok) return false;
-  if (row.mode === "full") return true;
+  if (row.mode === "full") return !row.merge;
   const local = row.local;
   return row.mode === "local" && local?.tested === (row.merge ?? row.head) &&
     local.backup === round(row) && /^[1-9]\d*\.[1-9]\d*$/.test(local.app) &&
@@ -136,11 +159,15 @@ export function evidence(api, project, main) {
     } else if (r.head_repository?.id !== project) return row;
     const jobs = readJobs(api, r, checks);
     if (!jobs) return row;
+    const legacy = workflow === "backup-exchange" && jobs.size === native.length + 1;
+    if ((legacy && pr) || !trustedWorkflow(workflow, row.merge ?? head, legacy)) return row;
     row.jobs = [...jobs.values()].map(j => j.id).sort((a, b) => a - b);
-    if (workflow === "ci") row.ok = jobs.size === 1 && on(jobs.get("app"), ubuntu) && executed(jobs.get("app"), r) &&
-      completed(jobs.get("app"), "Check " + (row.merge ?? head));
-    else {
-      const result = exchange(jobs, row.merge ?? head, r);
+    if (workflow === "ci") {
+      const job = jobs.get("app");
+      row.ok = jobs.size === 1 && on(job, ubuntu) && executed(job, r) && job.steps.every(passed) &&
+        ["Check " + (row.merge ?? head), "Run pnpm test", "Run pnpm test:e2e"].every(s => completed(job, s));
+    } else {
+      const result = exchangeSteps(jobs, row.merge ?? head, r);
       if (result && (!pr || result.before === main)) Object.assign(row, result, { ok: true });
     }
     if (row.ok) observed.add(head);
@@ -159,9 +186,10 @@ export function evidence(api, project, main) {
   for (const run of backups) {
     if (run.head_sha !== expected) break;
     const row = inspect("backup-exchange", run);
-    if (row.mode === "local") {
+    if (row.ok) {
       const matching = expected === main ? app : inspect("ci", current("ci").find(r => r.head_sha === expected));
-      localExchange(row, matching, null, project);
+      if (row.mode === "local") localExchange(row, matching, null, project);
+      else row.ok = matching.ok;
     }
     chain.push(row);
     if (!row.ok || row.mode !== "light" || !lightPush(row.before, expected)) break;
@@ -192,9 +220,9 @@ export function evidence(api, project, main) {
   function verify() {
     if (!runs.length) return;
     // A rerun can replace an attempt while reading its jobs without moving HEAD.
-    const snapshot = rows => rows.filter(r => observed.has(r.head_sha) &&
-      (r.event === "push" || r.event === "pull_request")).map(r => [r.id, r.run_attempt, r.workflow_id,
-      r.check_suite_id, r.status, r.conclusion, r.head_sha, r.path, r.event, r.head_branch]);
+    const snapshot = rows => rows.filter(r => observed.has(r.head_sha)).map(r => [r.id, r.run_attempt, r.workflow_id,
+      r.check_suite_id, r.status, r.conclusion, r.head_sha, r.path, r.event, r.head_branch,
+      r.repository?.id, r.head_repository?.id]);
     assert.deepEqual(snapshot(index(api)), snapshot(runs));
   }
   return { ci, pull, verify };

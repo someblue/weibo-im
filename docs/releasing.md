@@ -2,7 +2,13 @@
 
 macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 x64 和 ARM64 的 EXE。应用内更新从同一份 `latest.json` 按架构选择已签名的更新包。
 
-第一次作为个人开发者发布，请先完成[会员申请、Developer ID 证书和公证配置](apple-signing.md)。
+## 桌面程序签名与验签
+
+本项目自有程序默认按无发布者签名交付，测试包和正式版均适用。Windows 不要求 Authenticode 发布者证书。macOS 不要求 Developer ID 身份签名或 Apple 公证。未用 Developer ID 时，App 仍须做本机 ad-hoc 签名并校验完整性。第三方程序不适用这项约定。
+
+测试记录和正式下载说明须按平台如实披露签名与公证状态。未经核实不得声称发布者已签名或 Apple 已公证。预期无发布者签名时，无需为缺少证书逐轮请示。仍须核对来源、提交、架构、SHA-256 和运行时清单，隔离测试账号，遵守系统保护和组织策略。签名与预期不符、校验失败或系统拦截时停止并留证。
+
+**自动更新包仍须签名和验签。** 用项目更新密钥为 macOS 更新压缩包和 Windows 更新包（复用安装 EXE）签名，用客户端内置公钥验签。文件摘要和本机 ad-hoc 签名不能替代更新签名。
 
 ## 日常开发与定版
 
@@ -27,9 +33,9 @@ macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 
 ## 标签发布
 
 1. 同步 `package.json`、Cargo 版本及锁文件，准备有日期的同版本 CHANGELOG。预发布也使用完整版本号，例如 `0.4.0-beta.1`。
-2. 配置项目更新密钥 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。使用 Developer ID 签名并公证 macOS 版本还需要 `APPLE_CERTIFICATE_P12`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD` 和 `APPLE_TEAM_ID`。[Apple 签名与公证](apple-signing.md)
+2. 配置项目更新密钥 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。现有工作流在 `APPLE_CERTIFICATE_P12` 为空时使用 ad-hoc。若已配置该证书，工作流会走 [Developer ID 签名与公证](apple-signing.md)流程，还须配置 `APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD` 和 `APPLE_TEAM_ID`。
 3. 可在 `main` 上手动运行 [Desktop release](../.github/workflows/release.yml) 预演四个架构的构建、签名和校验。预演按所选提交的 `package.json` 版本号生成校验用的标签名，同样要求更新日志已填写发布日期。成功后可从 Actions 下载各架构工件验收。预演不创建标签或 Release，也不核对稳定版的 ad-hoc 例外。
-4. **推送标签前完成验收和发布审批。** 按[集成与发布](delivery.md#集成与发布)核对标签指向的提交、验收记录、完整版本号和签名方式。有 Developer ID 时会签名并公证 App 和 DMG。缺少证书时仍构建四个安装包，macOS 使用 ad-hoc 签名。发布这类正式版需要维护者将仓库变量 `MACOS_ADHOC_RELEASE_TAG` 设为获准的完整标签，并在发布说明中披露签名状态。v0.3.0 获准以此方式发布。预发布可直接使用 ad-hoc 签名。
+4. **推送标签前完成验收和发布审批。** 按[集成与发布](delivery.md#集成与发布)核对标签指向的提交、验收记录、完整版本号和签名方式。在该版本的 CHANGELOG 写明签名和公证状态，供[发布说明](../scripts/release-notes.mjs)使用。macOS 用 ad-hoc 发布稳定版时，[现有工作流](../.github/workflows/release.yml)仍要求维护者将仓库变量 `MACOS_ADHOC_RELEASE_TAG` 设为获准的完整标签，否则停止发布。v0.3.0 获准以此方式发布。预发布不检查该变量，仍须获得发布授权。
 5. 将已验收提交的版本标签（`v` 加完整版本号）推到 GitHub，例如 `git push origin v0.3.0`。Actions 在原生 runner 上从标签指向的提交重新构建两个 macOS DMG（Apple 芯片、Intel）和两个 Windows EXE（x64、ARM64），不会复用预演工件。汇总任务用客户端内置公钥验证四份更新包签名，并逐项比对更新清单中的签名和下载地址。校验通过后直接创建 GitHub Release，没有草稿确认步骤。预发布版本标记为 GitHub 预发布，稳定客户端仍读取最新正式版。
 
    Release 附件包含四个安装包、两个 macOS 更新压缩包、`latest.json` 和 `SHA256SUMS`。Windows 更新复用 EXE，四份签名内嵌于更新清单。Release 正文顶部按芯片提供安装包直达链接，下方是该标签的 CHANGELOG。

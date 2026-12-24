@@ -365,6 +365,35 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.fetchPoll).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("retains each explicitly visited exact quote (second target in context: %s)", async inContext => {
+    const first = message("1", 1);
+    const target = { ...message("2", 2), group_chat_xinfo: { at: 1 } };
+    const middle = { ...message("3", 3), quote: { id: "2", text: "second", sender: "" } };
+    const reply = { ...message("4", 4), quote: { id: "3", text: "third", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [first, reply]), nextCursor: "1" });
+    await controller.selectConversation("group:202");
+    const view = () => controller.getSnapshot().conversations["group:202"];
+    const before = controller.getSnapshot().contacts;
+    const reading = inContext ? [first, target, middle, reply] : [first, middle, reply];
+    const probe = vi.spyOn(transport, "fetchQuoteRecord").mockImplementation(async (_, __, id, upstream) =>
+      ({ messages: !upstream ? [] : id === "3" ? reading.slice(0, -1) : [first, target] }));
+    const locate = (source: WeiboMessage, interval?: WeiboMessage[]) =>
+      controller.locateQuote(source, new AbortController().signal, vi.fn(), interval);
+
+    expect(await locate(reply)).toBe("3");
+    expect(view().messages).toEqual([first, middle, reply]);
+    expect(await locate(middle, reading)).toBe("2");
+    expect(view()).toMatchObject({ messages: [first, target, middle, reply], nextCursor: "1", pollAfter: "4" });
+    const recovered = view();
+    expect(await locate(middle)).toBe("2");
+    expect(view()).toBe(recovered);
+    expect(probe.mock.calls.map(([, , id, upstream]) => [id, upstream])).toEqual(inContext
+      ? [["3", false], ["3", true]] : [["3", false], ["3", true], ["2", false], ["2", true]]);
+    expect(controller.getSnapshot().contacts).toBe(before);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
   it("leaves an exact quote below the loaded history cursor on its separate timeline", async () => {
     const reply = { ...message("1013"), quote: { id: "98", text: "older", sender: "" } };
     vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValue({ messages: [message("98", 1)] });

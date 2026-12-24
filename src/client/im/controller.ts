@@ -625,7 +625,7 @@ export class ImController {
         // Leave separate intervals, both cursors and unread state alone.
         const view = this.snapshot.conversations[key];
         const id = getMessageId(target);
-        if (reading || target.summaryOnly || !view.nextCursor || !view.pollAfter ||
+        if (target.summaryOnly || !view.nextCursor || !view.pollAfter ||
             !newerThan(id, view.nextCursor) || !newerThan(view.pollAfter, id) ||
             view.messages.some(message => getMessageId(message) === id)) return;
         this.patchView(key, {

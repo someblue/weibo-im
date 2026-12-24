@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { machine, release } from "node:os";
 
@@ -168,7 +168,11 @@ function execute(command, batch, expected) {
   native(os, process.arch, machine(), windows);
   assert.equal(process.versions.node, "22.20.0");
   assert.equal(digest(plan), expected);
+  assert(!existsSync(join(batch, "verified.json")));
   assert.equal(inputs(process.cwd()), plan.inputs);
+  const modules = directory(join(process.cwd(), "node_modules"));
+  const vitest = directory(join(modules, "vitest"));
+  assert.equal(JSON.parse(readFileSync(join(vitest, "package.json"))).version, "5.0.0");
   const dir = join(batch, os);
   if (command === "export") {
     mkdir(dir);
@@ -177,16 +181,19 @@ function execute(command, batch, expected) {
     const before = archives(dir);
     const self = run(os, dir, "exchange", os, before);
     assert.deepEqual(archives(dir), before);
+    assert.equal(inputs(process.cwd()), plan.inputs);
     const out = { os, arch: process.arch, machine: machine(), windows, node: process.versions.node, release: release(),
       plan: expected, migration, export: output, files: before, self };
     save(join(dir, "export.json"), out);
     console.log(digest(out));
   } else {
+    assert(!existsSync(join(dir, "import.json")));
     const peer = platforms.find(p => p !== os);
     const receiver = digest(exported(batch, os, plan));
     const other = exported(batch, peer, plan);
     const sender = digest(other);
     const restore = run(os, dir, "exchange", peer, other.files);
+    assert.equal(inputs(process.cwd()), plan.inputs);
     save(join(dir, "import.json"), { source: peer, receiver, sender, restore });
     console.log(host(batch, plan, os));
   }
@@ -204,10 +211,10 @@ function verify(batch, peer) {
 
 // Only the operator's private directory is a trust source. Never import a file
 // from a PR, a workflow log, a repository path or an artifact automatically.
-export function proof(root, target) {
+export function proof(root, target, parents) {
   assert(root && process.getuid);
   const home = realpathSync(directory(root));
-  assert(!(home + sep).startsWith(realpathSync(".") + sep));
+  assert(!(home + sep).startsWith(realpathSync(git("rev-parse", "--show-toplevel").trim()) + sep));
   const batch = directory(join(home, key(target)));
   for (const path of [home, batch]) {
     const stat = lstatSync(path);
@@ -218,6 +225,7 @@ export function proof(root, target) {
   const { tested, app, backup, inputs, tree } = plan;
   assert.deepEqual({ tested, app, backup }, target);
   assert.deepEqual({ inputs, tree }, source(tested));
+  if (parents) assert.equal(git("show", "-s", "--format=%P", tested).trim(), parents.join(" "));
   const receipt = json(join(batch, "verified.json"));
   assert.deepEqual(receipt, { local: host(batch, plan, "darwin"), peer: host(batch, plan, "win32"), plan: digest(plan) });
   return { tree, until: plan.until, digest: digest(receipt) };

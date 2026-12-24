@@ -198,3 +198,16 @@ test("workflow runs the real CLI and refuses a self-exemption or failed checkout
   assert.equal(decide(docs, "failure"), "mode=full");
   assert.equal(decide(commit({ "scripts/ci/backup-scope.mjs": "console.log('light')" })), "mode=full");
 });
+
+test("daily backups keep Windows x64 and its own archive, without a hosted Mac or personal runner", () => {
+  const workflow = name => readFileSync(new URL("../../.github/workflows/" + name + ".yml", import.meta.url), "utf8");
+  const yaml = workflow("backup-exchange");
+  assert.doesNotMatch(yaml + workflow("ci"), /macos-|self-hosted|local-exchange\.mjs\s+(begin|export|import|verify)/i);
+  assert.deepEqual([...yaml.split("\njobs:\n")[1].matchAll(/^  ([\w-]+):$/gm)].map(m => m[1]),
+    ["scope", "windows", "windows-self"]);
+  const [producer, consumer] = yaml.split("\n  windows-self:");
+  assert.match(producer, /Test migrations \(Windows x64\)[\s\S]+backup-migration\.test\.ts/);
+  assert.match(producer, /BACKUP_EXCHANGE: export[\s\S]+Upload archive/);
+  assert.match(consumer, /name: \$\{\{ needs.windows.outputs.archive \}\}[\s\S]+Restore from Windows[\s\S]+BACKUP_SOURCE: win32/);
+  assert.match(workflow("release"), /runner: macos-/);
+});

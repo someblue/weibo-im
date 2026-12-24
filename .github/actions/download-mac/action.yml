@@ -1,0 +1,42 @@
+name: Verify Mac download
+description: Fetch this job's upload, allowing bounded retries only for an empty listing
+inputs:
+  archive:
+    description: Exact name used by the upload step
+    required: true
+  artifact-id:
+    description: Receipt from the successful upload
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ARCHIVE: ${{ inputs.archive }}
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" prepare
+    # A literal pattern with no matches succeeds without creating the destination.
+    # A failed lookup, transfer, extraction or digest check stops the composite.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - id: first
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" wait 2
+    - if: steps.first.outputs.retry == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - if: steps.first.outputs.retry == 'true'
+      id: second
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" wait 6
+    - if: steps.second.outputs.retry == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: ${{ inputs.archive }}
+        path: ${{ runner.temp }}/from-mac
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/archive.sh" verify

@@ -19,6 +19,14 @@
 2. 每路恢复启动独立 Vitest 进程，显式验证 `darwin` 或 `win32`。导出、两路下载分放 runner 临时目录，[原交换测试](../tests/backup-exchange.test.ts) 每例新建数据库和下载目录。第一路失败后仍尝试独立的第二路，保留作业失败。
 3. 产物名含 run ID、实际 checkout 的 GITHUB_SHA（PR 合并提交）、来源系统和**生产轮次**。按同一 run 的生产作业输出精确下载，保留两天。例如 Windows 第 1 轮成功、Mac 第 2 轮补跑时读取第 1 轮的 Windows 包。Mac→Windows 第 3 轮补跑读取第 2 轮的 Mac 包，Windows 自恢复仍用第 1 轮。输出缺失、过期或包不全应失败，禁止按最新名称、其他运行或旧工作目录补齐。参见 [GitHub 对部分重跑的说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)。
 
+### Mac 刚上传的包
+
+[主干首轮](https://github.com/someblue/weibo-im/actions/runs/51515677053/job/159208071078)上传成功约 0.425 秒后按原名下载报缺失。随后 Windows 下载同一产物并核对摘要成功。该轮缺 Mac 自恢复，保持失败。仅凭日志无法确定服务端原因，不按容量重排。
+
+Mac 先恢复 Windows 包，再独立[取回本轮 Mac 包](../.github/actions/download-mac/action.yml)。检查上传回执、完整名称和全新目录。前两次用完整名称作无通配符的 `pattern`。[固定版本](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/src/download-artifact.ts)列举成功且零匹配时不创建目录，仅此时分别等待 2 秒和 6 秒。最后一次严格按 `name` 下载。列举、下载、解压、摘要或恢复失败均不重试，取消后不再取包。重新固定动作版本时须复核零匹配与单匹配的目录行为。
+
+`Verify Mac download` 逐字节比较下载的明文和加密包与导出文件。只从下载目录恢复。Manager 要求该步骤和四个恢复步骤均成功。一次作业内重取不改变生产轮次，也不重排其他作业。
+
 ## Manager 如何核实互通
 
 [证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。复读索引防止取证期间重跑。检查名、作业 ID、实际平台和成功步骤必须齐全。范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。

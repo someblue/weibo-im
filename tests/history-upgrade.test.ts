@@ -8,6 +8,7 @@ import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
 import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { ImController } from "@/client/im/controller";
 import { fetchMessages } from "@/client/im/transport";
+import { saveBannerFilter } from "@/server/im/banner-filter";
 import { archiveGroupPage, cachedHistory, traceHistory } from "@/server/im/history";
 import { readContacts, readLatestMessages, readMessages, searchMessages, settleBackfillsForTests } from "@/server/im/read-through";
 import { getDatabase, mergeRange, resetStoreForTests, upsertMessages } from "@/server/store";
@@ -111,8 +112,10 @@ it("keeps a leading contact snapshot separate from the latest history window unt
 function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
   vi.useFakeTimers();
   vi.stubGlobal("document", { visibilityState: "visible" });
-  const source: { head: number; preview: number; unread?: number | string; read?: number | string; delayContacts?: boolean } =
-    { head: 1, preview: 1, unread: 0, read: 1 };
+  const source: {
+    head: number; preview: number; unread?: number | string; read?: number | string;
+    delayContacts?: boolean; filterHead?: number;
+  } = { head: 1, preview: 1, unread: 0, read: 1 };
   const reads = vi.fn();
   const alerts: number[] = [];
   const history = [1, 2, 3, 4, 5, 6].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
@@ -132,7 +135,8 @@ function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
       { user: { id: group.id, type: 2, name: "group" }, message: history[source.preview - 1],
         unread_count: reads.mock.calls.length ? 0 : source.unread },
     ] });
-    return Response.json({ messages: history.slice(0, source.head).reverse(), last_read_mid: source.read });
+    const head = new URL(input).searchParams.get("count") === "50" ? source.filterHead ?? source.head : source.head;
+    return Response.json({ messages: history.slice(0, head).reverse(), last_read_mid: source.read });
   });
   const controller = new ImController({
     settings: { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly },
@@ -194,6 +198,59 @@ it.each([undefined, "bad"])("does not use an unread fallback as an explicit grou
     expect(alerts).toEqual([2, 3, 4]);
     await controller.acknowledge();
     expect(reads).not.toHaveBeenCalled();
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["read", "next", "missing", "retry", "older", "split", "stale"])("hands the badge to a verified filtered contact once (%s)", async mode => {
+  const { source, reads, alerts, controller, contact } = groupStream(5);
+  try {
+    controller.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    Object.assign(source, { head: 4, preview: 5, unread: 1, read: 4 });
+    await vi.advanceTimersByTimeAsync(4000);
+    if (mode !== "missing" && mode !== "split") source.head = 5;
+    await vi.advanceTimersByTimeAsync(4000);
+    // Filter inspection and the active page can cover different heads.
+    if (mode === "split" || mode === "stale") Object.assign(source, { preview: 6, unread: 2 });
+    if (mode === "older") Object.assign(source, { preview: 4, unread: 0 });
+    source.filterHead = mode === "retry" ? 4 : source.preview;
+    const filter = saveBannerFilter(account, group.id, { enabled: true, keys: ["known:receipt"] }, { enabled: false, keys: [] });
+    const seen: string[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      const badge = contact().unread_count + "/" + !!contact().hasMention;
+      if (badge !== seen.at(-1)) seen.push(badge);
+    });
+    controller.bannerFilterSaved(account, group.id, filter);
+    await vi.advanceTimersByTimeAsync(4000);
+    if (mode === "split") source.head = 5;
+    await vi.advanceTimersByTimeAsync(4000);
+    if (mode === "missing" || mode === "split") {
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+      source.head = source.preview;
+    }
+    source.filterHead = undefined;
+    if (mode === "older") Object.assign(source, { preview: 5, unread: 1 });
+    if (mode === "read") Object.assign(source, { unread: 0, read: 5 });
+    if (mode === "next") Object.assign(source, { head: 6, preview: 6, unread: 2 });
+    if (mode === "stale") {
+      Object.assign(source, { preview: 4, unread: 0 });
+      await vi.advanceTimersByTimeAsync(8000);
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+      Object.assign(source, { head: 6, preview: 6, unread: 2 });
+    }
+    await vi.advanceTimersByTimeAsync(12000);
+    unsubscribe();
+    const expected = mode === "read" ? ["0/false"] : source.preview === 6 ? ["2/true"] : [];
+    expect(seen).toEqual(["1/true", ...expected]);
+    expect(contact()).toMatchObject({ unread_count: source.unread, hasMention: mode !== "read" });
+    expect(alerts).toEqual(source.preview === 6 ? [5, 6] : [5]);
+    await controller.acknowledge();
+    expect(reads).toHaveBeenCalledTimes(mode === "read" ? 0 : 1);
   } finally {
     controller.stop();
     vi.useRealTimers();

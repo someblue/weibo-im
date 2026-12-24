@@ -10,6 +10,7 @@ function exempt(file) {
   return /^[^/]+\.md$/.test(file) ||
     /^docs\/.+\.(md|png|jpg|gif|html|csv|tsv|txt)$/.test(file) ||
     /^docs\/delivery-\d{4}-\d{2}-\d{2}\.json$/.test(file) ||
+    file === "docs/delivery-proposals.json" ||
     file === ".github/ISSUE_TEMPLATE/bug_report.yml" ||
     file === "tests/e2e/group-notifications.spec.ts" ||
     file === "tests/e2e/screenshots.spec.ts" ||

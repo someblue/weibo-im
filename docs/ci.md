@@ -12,10 +12,10 @@
 
 [判定器](../scripts/ci/backup-scope.mjs) 在 Linux 全历史 checkout 上核对事件 SHA。同仓 PR 同时看唯一共同祖先到 head、base 到实际测试的合并树，校验合并双亲。main 按第一父链逐段比较 before 到 after，拒绝兄弟提交、回退和中间风险变更。额外用 Git 独立检查工作流和 `scripts/ci/` 变化。按 NUL 分隔读取普通文件，禁用重命名折叠，两侧及删除均检查。
 
-可豁免项限明确文档、已列出的文档素材、工单模板、delivery 管理文件，以及三个独立测试文件 `tests/e2e/group-notifications.spec.ts`、`tests/e2e/screenshots.spec.ts`、`scripts/qa/regression.test.mjs`。三个文件不参与交换。Playwright 保留原配置，截图仍需显式设置 SHOT_PREFIX。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../scripts/ci/scope.test.mjs)。
+可豁免项限明确文档、已列出的文档素材、工单模板、delivery 管理文件，以及三个独立测试文件 `tests/e2e/group-notifications.spec.ts`、`tests/e2e/screenshots.spec.ts`、`scripts/qa/regression.test.mjs`。三个文件不参与交换。管理提案数据只放行普通文件 `docs/delivery-proposals.json`，名称相似的未知 JSON 仍走全量。Playwright 保留原配置，截图仍需显式设置 SHOT_PREFIX。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../scripts/ci/scope.test.mjs)。
 
 1. 全量一次申请一个 Mac 和三个 Windows 作业。Windows 导出后，`windows-self` 独立验证 Windows→Windows，不等待 Mac。Mac 导出并验证 Mac→Mac、Windows→Mac。`restore-windows` 只依赖范围和 Mac，Mac 已上传即可验证 Mac→Windows，即便 Mac 本机恢复失败。两端均跑迁移和明文、加密包。
-   单端导出失败时，另一端仍导出并验证其包在两个可用目标上的恢复。Mac 未分配时 Windows 自恢复仍可运行。缺包、未完成或任何失败不能通过。Windows 两个方向分作业，一路失败可单独补验。
+   单端导出失败时，另一端仍导出并验证其包在两个可用目标上的恢复。Mac 未分配时 Windows 自恢复仍可运行。缺包、未完成或任何失败不能通过。Windows 上传后若清理步骤失败，仍按已发布的输出执行自恢复，原作业保持失败。缺少生产输出不猜包名，取消后不追加验证。
 2. 每路恢复启动独立 Vitest 进程，显式验证 `darwin` 或 `win32`。导出、两路下载分放 runner 临时目录，[原交换测试](../tests/backup-exchange.test.ts) 每例新建数据库和下载目录。第一路失败后仍尝试独立的第二路，保留作业失败。
 3. 产物名含 run ID、实际 checkout 的 GITHUB_SHA（PR 合并提交）、来源系统和**生产轮次**。按同一 run 的生产作业输出精确下载，保留两天。例如 Windows 第 1 轮成功、Mac 第 2 轮补跑时读取第 1 轮的 Windows 包。Mac→Windows 第 3 轮补跑读取第 2 轮的 Mac 包，Windows 自恢复仍用第 1 轮。输出缺失、过期或包不全应失败，禁止按最新名称、其他运行或旧工作目录补齐。参见 [GitHub 对部分重跑的说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)。
 
@@ -34,7 +34,8 @@
 1. 固定 workflow、run ID、attempt、事件、原提交、PR 当前 head 和作业 ID。先核对候选仍有效，已过期、有人正在处理、仍在排队或已有新轮次时不追加。用 `actions/runs/{id}/jobs?filter=all&per_page=100` 及 `check-runs/{job_id}/annotations` 只读分页检查所有作业和标注。
 2. 仅当目标 hosted 作业已终止、无 runner、零步骤，且失败标注明确为 `The job was not acquired by Runner of type hosted even after multiple attempts`，才按未分配处理。容量 notice、等待时长、零步骤或 workflow failure 单独均不足。人工取消、被新提交取代、权限、安装、产物及测试错误分别调查。混合失败先停下查明其他失败。
 3. 首次未分配后至少等 15 分钟，再次至少等 30 分钟。每次重读最新状态、依赖和产物有效期，只选择原运行中失败或确认未分配的具体作业，检查 GitHub 连带执行的下游均尚未执行。已成功作业不得重排。若取消项不可选、下游已成功、产物失效、证据不全或同候选同故障累计已补两次，停下记录并交接。不得通过新建 run 重置次数。
-4. 核对新 attempt 中实际执行的步骤、恢复方向、产物来源和总结果。沿用既有成功不计新申请。检查未完成或失败保持待验。
+4. 两个 Windows 恢复作业可分别补验。补 Mac 会带上 `restore-windows`，补 Windows 导出会带上 Mac 和两项 Windows 恢复。上传后清理失败须查原错误，不按容量重排。
+5. 核对新 attempt 中实际执行的步骤、恢复方向、产物来源和总结果。沿用既有成功不计新申请。检查未完成或失败保持待验。
 
 ## 历史核对与验收
 

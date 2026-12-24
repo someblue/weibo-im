@@ -190,7 +190,9 @@ node scripts/delivery.mjs once --json > /dev/null &&
 
 收到实际修复后，用可信 `receipt` 提交原 `work.id` 和 repair 派发号、原实施者摘要 `originalActor`、执行者 actor、证据与新事件，以及 `delivered` 和新候选。多次失败用 `previousActors` 数组按时间列出所有尚缺身份的历史交付者，替代 `originalActor`。工具检查后继关系，Manager 另核历史允许改动范围。转入独立审计，真实回归未完成前保留待验。导入记录不授予后续修复权限。
 
-## 数据契约 v4
+## 数据契约 v5
+
+旧快照仅供查阅。若 `schema` 低于 5 或出现 `upgradeRequired`，先在可信版本运行 `node scripts/delivery.mjs once --json` 重新对账。重新采集成功前，保留 CI 待验状态，不能沿用旧候选建议。
 
 `once|show|decide|confirm|verify-pr|handoff|receipt|observe|accept|review --json` 共用输出。时间为 UTC，提交为完整 SHA，摘要为 SHA-256。只输出结构化字段。产品卡来自指定提交，操作记录仅供本机复核，不可将本地 JSON 原样公开。Issue 原始标题、评论或附件不进入命令和快照。复核原文按当前仓库的 `issues/N#issuecomment-ID`、`pull/N`、`actions/runs/ID` 和 `releases/tag/TAG` 定位。
 
@@ -204,7 +206,10 @@ node scripts/delivery.mjs once --json > /dev/null &&
 | `directions[单号]`、`issues[].reply` | 方向与方案分别查 `status`、`reason` 及登记来源。`action` 保留原动作，历史待核时不能沿用 |
 | `tasks[], newDrafts` | 角色、稳定 id、issue、base、plan、receipt、prs、next、checks 和 dispatched。新增实施草案只列一次，重启查完整清单。已核实执行回执见 `work`，合入范围单列 `acceptance`，变更和复核历史见 `changes, round, reviewHistory`。`show` 标记 cached，不重发新增项 |
 | `acceptance[], previousScopes[]` | 当前范围按单号、PR、合并提交和 head 定位。讨论更新不重复建项。部分范围、类型或执行证据变化后重新核验。旧范围有回执时单列历史，不能替代当前轮次 |
-| `ci, commits, review, release, releases` | 主干两项 push 工作流、最新稳定标签至主干的提交集合、候选审计、版本建议和正式发布记录。标签与资产存在不证明安装或验签成功 |
+| `ci`、`followup[].ci` | 分别核对当前 main 的 push 和开放 PR 的两条工作流。按 `workflow, head, id, attempt, jobs` 查工作流、提交、运行 ID、最新轮次与作业 ID。PR 另核 `merge` 与当前合并基线。空缺或仅检查名相符均待验 |
+| `commits, review, release, releases` | 最新稳定标签至主干的提交集合、候选审计、版本建议和正式发布记录。标签与资产存在不证明安装或验签成功 |
+
+备份交换的 `mode=full` 且 `ok=true` 表示本次全量通过。`mode=light` 表示本次免跑，须按 `before` 逐段核对 `inherited` 中的主干运行，直到可信全量通过。链路中断、失败或仍在排队均待验。主干证据的运行或轮次改变后，须按新 `round` 复核。详见 [CI 维护说明](ci.md)。
 
 ## 集成与发布
 

@@ -68,6 +68,29 @@ test("unknown, backup fixture, dependency, packaging, CI and unusual paths stay 
   assert.equal(push(before, commit({})), false);
 });
 
+test("only the exact proposal JSON is exempt in a PR and on main", t => {
+  const { git, commit } = repo(t);
+  const file = "docs/delivery-proposals.json", other = "docs/delivery-proposals-next.json";
+  const base = commit({ "README.md": "base" });
+  git("switch", "-qc", "proposals");
+  const head = commit({ [file]: "{}", "scripts/delivery/proposals.mjs": "" });
+  git("switch", "-q", "main");
+  git("merge", "--no-ff", "-qm", "merge", head);
+  const merge = git("rev-parse", "HEAD");
+  const pr = { base: { sha: base, repo: { id: 1 } }, head: { sha: head, repo: { id: 1, fork: false } } };
+  assert.equal(lightChange("pull_request", { pull_request: pr }, merge), true);
+  assert.equal(push(base, merge), true);
+  renameSync(file, other);
+  const renamed = commit({});
+  assert.equal(push(merge, renamed), false);
+  renameSync(other, file);
+  const restored = commit({});
+  assert.equal(push(renamed, restored), false);
+  const neighbor = commit({ [other]: "{}" });
+  assert.equal(push(restored, neighbor), false);
+  assert.equal(push(neighbor, commit({ [file]: "[]", "docs/backup/example-v1.zip": "fixture" })), false);
+});
+
 test("delivery commands alone are light, other package edits are full", t => {
   const { commit } = repo(t);
   const manifest = scripts => JSON.stringify({ scripts }, null, 2) + "\n";

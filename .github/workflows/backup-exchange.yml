@@ -131,12 +131,16 @@ jobs:
           BACKUP_SOURCE: darwin
           BACKUP_EXCHANGE_DIR: ${{ runner.temp }}/from-mac
       # Preserve the first failure while testing the independent Windows archive.
+      - &require-windows
+        name: Require Windows archive output
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive == '' }}
+        run: exit 1
       - &download-windows
         id: download_windows
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.windows.outputs.archive != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: ${{ needs.windows.outputs.archive || 'missing-windows-archive' }}
+          name: ${{ needs.windows.outputs.archive }}
           path: ${{ runner.temp }}/from-windows
       - &from-windows
         name: Restore from Windows
@@ -168,6 +172,8 @@ jobs:
 
   windows-self:
     needs: [scope, windows]
+    # A post step can fail after upload. Only consume the producer's published archive.
+    if: ${{ !cancelled() && needs.scope.result == 'success' && (needs.windows.result == 'success' || (needs.windows.result == 'failure' && needs.windows.outputs.archive != '')) }}
     runs-on: ${{ needs.scope.outputs.mode == 'light' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 20
     steps:
@@ -176,5 +182,6 @@ jobs:
       - *node
       - *pnpm
       - *install
+      - *require-windows
       - *download-windows
       - *from-windows

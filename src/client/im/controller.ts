@@ -1129,9 +1129,10 @@ export class ImController {
     const index = this.snapshot.contacts.findIndex(candidate => getContactConversationKey(candidate) === key);
     const contact = this.snapshot.contacts[index];
     const displayed = this.displaySnapshot.contacts[index];
-    if (!key || key === this.refreshingFilterKey || !view?.messages.length || waitingForReadBody(view) ||
+    if (!key || !view?.messages.length || waitingForReadBody(view) ||
         !contact || view.loading || view.error || view.readState === "pending" ||
-        (!manual && view.readState === "error") || (!displayed.unread_count && !displayed.hasMention) ||
+        (!manual && (key === this.refreshingFilterKey || view.readState === "error")) ||
+        (!displayed.unread_count && !displayed.hasMention) ||
         typeof document === "undefined" || document.visibilityState !== "visible") return;
     // Read receipts have no message ID. Recheck the rendered head after the
     // active poll settles instead of replaying this visibility result.

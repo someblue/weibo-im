@@ -555,6 +555,36 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).toHaveBeenCalledOnce();
   });
 
+  it.each(["mark", "retry", "missing body"])("handles an explicit read during filter refresh (%s)", async mode => {
+    const bannerFilter = { enabled: true, keys: ["known:receipt"] };
+    const list = { ok: true as const, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], bannerFilter }, contacts[1]] };
+    if (mode === "retry") {
+      vi.mocked(transport.postRead).mockRejectedValueOnce(new Error("read failed"));
+      await controller.acknowledge();
+      expect(controller.getSnapshot().conversations["group:101"].readState).toBe("error");
+      vi.mocked(transport.postRead).mockClear();
+    } else if (mode === "missing body") {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ...list, contacts: [
+        { ...list.contacts[0], message: { id: "1014", summaryOnly: true }, unread_count: 0 }, contacts[1],
+      ] });
+      await controller.refreshContacts();
+    }
+
+    const pending = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+    controller.bannerFilterSaved("test-account", "101", bannerFilter);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.markCurrentConversationAsRead();
+    const expected = mode === "missing body" ? 0 : 1;
+    expect(transport.postRead).toHaveBeenCalledTimes(expected);
+    pending.resolve(list);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.postRead).toHaveBeenCalledTimes(expected);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(expected ? 0 : 3);
+  });
+
   it("keeps an explicit manual read available during an active poll", async () => {
     const pending = deferred<transport.PollResponse>();
     vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);

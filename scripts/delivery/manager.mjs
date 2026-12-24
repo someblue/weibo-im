@@ -12,7 +12,9 @@ export const schema = 5;
 
 function backupStatus(ci) {
   const backup = ci?.find(c => c.workflow === "backup-exchange");
-  if (!backup?.ok || !backup.mode) return backup?.mode === "light" ? "互通免跑，基线待验" : "互通待验";
+  if (backup?.mode === "local") return verifiedCI(ci, backup.head) ? "Windows 与本机四向通过" : "本机互通待验";
+  if (backup?.mode === "light" && !verifiedCI(ci, backup.head)) return "互通免跑，基线待验";
+  if (!backup?.ok || !backup.mode) return "互通待验";
   return backup.mode === "light" ? "互通免跑，沿用 " + backup.inherited.at(-1).head.slice(0, 12) : "互通全量通过";
 }
 

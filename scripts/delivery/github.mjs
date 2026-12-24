@@ -123,7 +123,7 @@ export function collect(api = github()) {
   if (prs.some(p => p.followup?.ci.length)) {
     const heads = rows => rows.filter(p => p.state === "open")
       .map(p => [p.number, p.head.sha, p.base.sha, p.merge_commit_sha, p.head.repo?.id, p.head.ref,
-        p.base.repo?.id, p.base.ref]).sort((a, b) => a[0] - b[0]);
+        p.head.repo?.fork, p.base.repo?.id, p.base.ref]).sort((a, b) => a[0] - b[0]);
     assert.deepEqual(heads(list("/pulls?state=open")), heads(prs));
   }
   verify();

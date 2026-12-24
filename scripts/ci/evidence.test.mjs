@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -13,11 +13,20 @@ import { exchangeSteps, verifiedCI } from "./evidence.mjs";
 import { proof } from "./local-exchange.mjs";
 
 const green = { status: "completed", conclusion: "success" };
-const repository = { id: project };
+const repository = { id: project, fork: false };
 const timing = { started_at: "2026-01-01T00:00:01Z", completed_at: "2026-01-01T00:01:00Z" };
 const step = name => ({ name, ...green, ...timing });
+const original = "old\n2\n3\n4\n5\n6\nend\n";
+const fixed = "new\n2\n3\n4\n5\n6\nchanged\n";
 
-function fixture(t) {
+function alreadyLanded() {
+  mkdirSync("scripts/ci", { recursive: true });
+  writeFileSync("scripts/ci/landed.test.mjs", "fixed");
+  writeFileSync("shared.sh", fixed);
+  chmodSync("shared.sh", 0o755);
+}
+
+function fixture(t, overlap = false) {
   const cwd = process.cwd(), root = mkdtempSync(join(tmpdir(), "ci-evidence-"));
   process.chdir(root);
   t.after(() => { process.chdir(cwd); rmSync(root, { recursive: true, force: true }); });
@@ -45,8 +54,10 @@ function fixture(t) {
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   };
+  if (overlap) writeFileSync("shared.sh", original);
   const base = commit("pnpm-lock.yaml", "v1");
   const middle = commit("README.md");
+  if (overlap) alreadyLanded();
   const tip = commit("AGENTS.md");
   let main = tip;
   const runs = [], checks = [], prs = [];
@@ -54,7 +65,8 @@ function fixture(t) {
   function run(head, mode, before, pr) {
     const id = ++serial, app = mode === "app";
     const r = { id, ...green, run_attempt: 1, run_started_at: timing.started_at, updated_at: timing.completed_at,
-      head_sha: head, head_branch: pr?.head.ref ?? "main",
+      head_sha: head, head_commit: { id: head }, head_branch: pr?.head.ref ?? "main",
+      name: app ? "Checks" : "Backup exchange",
       event: pr ? "pull_request" : "push", repository, head_repository: repository, pull_requests: pr ? [pr] : [],
       check_suite_id: 500 + id, workflow_id: app ? 437099187 : 454912425,
       path: ".github/workflows/" + (app ? "ci" : "backup-exchange") + ".yml" };
@@ -323,6 +335,161 @@ test("a local PR needs the tested merge with both current parents, matching suit
     obj[key] = old;
   }
 });
+
+// The event keeps the fork point. The tested commit was merged onto a newer main.
+function forkPointPR(t, change, mode = "local", compose) {
+  const f = fixture(t, true);
+  const { git, base, commit, prs, run } = f;
+  git("switch", "-qc", "candidate", base);
+  if (change) change(f);
+  else {
+    alreadyLanded();
+    commit("backup.ts");
+  }
+  const head = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  git("merge", "--no-ff", "-qm", "merge", head);
+  const tree = git("rev-parse", "HEAD^{tree}");
+  const tested = compose ? compose(f, head, tree) : git("rev-parse", "HEAD");
+  const pr = { number: 12, state: "open", merged_at: null, merge_commit_sha: tested,
+    head: { sha: head, repo: { ...repository }, ref: "candidate" }, base: { sha: base, ref: "main", repo: repository } };
+  prs.push(pr);
+  const app = run(head, "app", base, structuredClone(pr));
+  const backup = run(head, mode, base, structuredClone(pr));
+  const rows = () => f.read().followup[0].ci;
+  return { ...f, app, backup, head, pr, tested, tree, rows, ok: () => verifiedCI(rows(), head) };
+}
+
+test("fork point: only the exact two-host receipt for the actual merge and both attempts can pass", t => {
+  const { app, backup, base, tip, head, tested, tree, rows, ok, record, jobs, checks } = forkPointPR(t);
+  const pending = rows();
+  assert.equal(verifiedCI(pending, head), false);
+  assert.deepEqual(pending.map(r => [r.ok, r.jobs]), [app, backup].map(r =>
+    [r === app, jobs.get(r.id).map(j => j.id).sort((a, b) => a - b)]));
+  assert.equal(pending[1].mode, "local");
+  assert.equal(pending[1].before, base);
+  assert(!pending[1].local);
+  record(head, app, backup);
+  assert.equal(ok(), false);
+  const batch = record(tested, app, backup);
+  checks.push({ ...green, name: "package", id: 901, head_sha: head, app: { id: 15368 }, check_suite: { id: 902 } });
+  const full = rows();
+  assert.equal(verifiedCI(full, head), true);
+  for (const row of full) {
+    assert.deepEqual([row.recordedBase, row.verifiedBase, row.merge, row.mergeTree], [base, tip, tested, tree]);
+  }
+  for (const key of ["recordedBase", "verifiedBase", "mergeTree", "merge"]) {
+    const changed = structuredClone(full);
+    delete changed[0][key];
+    assert.equal(verifiedCI(changed, head), false, key);
+  }
+  for (const mutate of [r => r.local.until = 1, r => r.local.tree = head,
+    r => r.before = tip, r => r.jobs.pop(), r => r.local.tested = head, r => r.local.app += "0"]) {
+    const changed = structuredClone(full);
+    mutate(changed[1]);
+    assert.equal(verifiedCI(changed, head), false);
+  }
+  for (const run of [app, backup]) {
+    run.run_attempt++;
+    for (const j of jobs.get(run.id)) j.run_attempt++;
+    assert.equal(ok(), false);
+    run.run_attempt--;
+    for (const j of jobs.get(run.id)) j.run_attempt--;
+  }
+  writeFileSync(join(batch, "win32/import.json"), "{}");
+  assert.equal(ok(), false, "bad Windows receipt");
+  rmSync(join(batch, "win32/import.json"));
+  assert.equal(ok(), false);
+});
+
+test("fork point: reject ambiguous sources, mismatched markers, failed and substituted checks", t => {
+  const { app, backup, tip, head, pr, jobs, checks, ok, record, tested, middle, base, advance } = forkPointPR(t);
+  record(tested, app, backup);
+  const [scope, producer] = jobs.get(backup.id);
+  for (const [object, key, change] of [
+    [pr.head.repo, "fork", true], [pr.head.repo, "id", 1], [pr.base, "sha", middle],
+    [app.pull_requests[0].base, "sha", tip], [backup.pull_requests[0].base, "sha", tip],
+    [app.pull_requests[0].head, "ref", "other"], [app.head_commit, "id", tip],
+    [backup, "pull_requests", [pr, { ...pr, number: 31 }]], [scope.steps[0], "name", "Scope " + tip + " " + tested],
+    [scope.steps[0], "name", "Scope " + base + " " + head], [producer, "runner_id", 0],
+    [jobs.get(app.id)[0], "steps", [...jobs.get(app.id)[0].steps, step("Check " + head)]],
+    [app, "conclusion", "failure"], [backup, "status", "queued"], [app, "workflow_id", 1],
+    [checks[0].app, "id", 1], [checks[2].check_suite, "id", app.check_suite_id],
+  ]) {
+    const old = object[key];
+    object[key] = change;
+    assert.equal(ok(), false, key);
+    object[key] = old;
+  }
+  for (const extra of [{ conclusion: "failure" }, { status: "queued" }, { name: " APP " },
+    { check_suite: { id: app.check_suite_id } }]) {
+    checks.push({ ...green, name: "package", id: 901, head_sha: head, app: { id: 15368 }, check_suite: { id: 902 }, ...extra });
+    assert.equal(ok(), false);
+    checks.pop();
+  }
+  for (const p of [pr, app.pull_requests[0], backup.pull_requests[0]]) p.base.sha = middle;
+  scope.steps[0].name = "Scope " + middle + " " + tested;
+  assert.equal(ok(), false, "consistent metadata but not the unique merge base");
+  for (const p of [pr, app.pull_requests[0], backup.pull_requests[0]]) p.base.sha = base;
+  scope.steps[0].name = "Scope " + base + " " + tested;
+  assert.equal(ok(), true);
+  advance(middle);
+  assert.equal(ok(), false, "stale first parent");
+});
+
+test("fork point requires complete ancestry, even for a blob no longer in either tip", t => {
+  const { base, app, backup, record, tested, git, ok } = forkPointPR(t);
+  record(tested, app, backup);
+  const blob = git("rev-parse", base + ":shared.sh");
+  writeFileSync(".git/shallow", base + "\n");
+  assert.equal(ok(), false);
+  rmSync(".git/shallow");
+  assert.equal(ok(), true);
+  renameSync(join(".git/objects", blob.slice(0, 2), blob.slice(2)), ".git/omitted");
+  assert.equal(ok(), false);
+});
+
+test("fork point: closing read includes the PR identity and both run associations", t => {
+  const { app, backup, pr, api, tip } = forkPointPR(t);
+  for (const [obj, key, value] of [[pr.head.repo, "fork", true], [pr, "merge_commit_sha", tip],
+    [app.pull_requests[0].base, "sha", tip], [backup.pull_requests[0].head, "sha", tip],
+    [backup, "run_attempt", 2], [app.head_commit, "id", tip]]) {
+    const old = obj[key];
+    assert.throws(() => collect(path => {
+      if (path.startsWith("/tags")) obj[key] = value;
+      return api(path);
+    }), key);
+    obj[key] = old;
+  }
+});
+
+for (const [label, change, mode, compose] of [
+  ["light matrix", undefined, "docs"],
+  ["light paths with full jobs", f => f.commit("info.md")],
+  ["effective scope light", f => { alreadyLanded(); f.commit("info.md"); }],
+  ["active CI edit", f => f.commit(".github/other")],
+  ["active helper edit", f => { alreadyLanded(); f.commit("scripts/ci/other.mjs"); }],
+  ["already landed with a different mode", f => {
+    writeFileSync("shared.sh", fixed);
+    f.commit("backup.ts");
+  }],
+  ["already landed with different contents", f => {
+    writeFileSync("shared.sh", original.replace("old", "new"));
+    chmodSync("shared.sh", 0o755);
+    f.commit("backup.ts");
+  }],
+  ["reversed parents", undefined, "local", (f, h, tree) => f.git("commit-tree", tree, "-p", h, "-p", f.tip, "-m", "wrong")],
+  ["substituted blob at the right path", undefined, "local", (f, h) => {
+    f.commit("backup.ts", "substituted");
+    return f.git("commit-tree", "HEAD^{tree}", "-p", f.tip, "-p", h, "-m", "wrong");
+  }],
+]) {
+  test("fork point rejects " + label + " even with a receipt", t => {
+    const { tested, app, backup, record, ok } = forkPointPR(t, change, mode, compose);
+    record(tested, app, backup);
+    assert.equal(ok(), false);
+  });
+}
 
 test("after cutover a PR, push or later exemption cannot claim the legacy five jobs", t => {
   const { tip, git, commit, run, prs, read, advance } = fixture(t);

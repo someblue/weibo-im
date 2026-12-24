@@ -1,4 +1,5 @@
 import { parser } from "./macos-rc/overlay.mjs";
+import { checkedHostMarkers } from "./macos-rc/lifecycle-result.mjs";
 import { base, previous, quotes, reviewedProduct, checkedRuntime } from "./macos-rc/products.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -19,6 +20,23 @@ function sandbox(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("complete fixture markers cannot hide a host failure after teardown", () => {
+  for (const [scenario, action, outcome] of [
+    ["native-exit", "exit", "fixture mock exited, port still held"],
+    ["quote-context", "back", "fixture quotes passed"],
+  ]) {
+    const markers = ["fixture hidden page ready", outcome, "fixture destroyed", "fixture exited"];
+    const stderr = markers.join("\n") + "\n";
+    const check = result => checkedHostMarkers({ stderr, status: 0, signal: null, ...result }, scenario, action);
+    assert.deepEqual(check({}), markers);
+    for (const status of [1, 67, null, undefined]) assert.throws(() => check({ status }), /host status/);
+    assert.throws(() => check({ status: null, signal: "SIGABRT" }), /host signal/);
+    assert.throws(() => check({ signal: "SIGTERM" }), /host signal/);
+    assert.throws(() => check({ error: Error("timed out") }), /timed out/);
+    assert.throws(() => check({ stderr: markers.slice(0, -1).join("\n") }));
+  }
+});
 
 test("pins the same complete products, versions and trees as the manual", () => {
   const doc = fs.readFileSync("docs/testing/macos-rc.md", "utf8");

@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { checkedHostMarkers, exitMarkers } from "./lifecycle-result.mjs";
 import { checkedRuntime, previous, quotes, reviewedProduct } from "./products.mjs";
 import { quoteJourney } from "./quote-journey.mjs";
 
@@ -27,14 +28,13 @@ let lib = readFileSync(join(src, "src/lib.rs"), "utf8");
 assert.equal(lib, readFileSync(new URL("lib.rs.in", import.meta.url), "utf8").replace("__PRODUCT_SHA__", revision));
 if (verify) {
   const { runtime } = checkedRuntime(resolve(src, "target/release/bundle/macos/Weibo IM RC2.app/Contents/Resources/runtime"), revision);
-  const exit = ["fixture hidden page ready", "fixture mock exited, port still held", "fixture destroyed", "fixture exited"];
   const address = readFileSync(join(output, "src/lib.rs"), "utf8").match(/^const ADDRESS: &str = "(127\.0\.0\.1:(\d+))";$/m);
   assert.ok(address && Number(address[2]) > 49151 && Number(address[2]) <= 65535);
   const host = resolve(output, "target/release/weibo-im");
   const binary = readFileSync(host);
   const { identifier } = JSON.parse(readFileSync(join(output, "tauri.conf.json"), "utf8"));
   assert.match(identifier, /^com\.someblue\.weibo-im\.lifecycle-[0-9a-f-]{36}$/);
-  assert.ok([...exit, identifier, revision, address[1], "QA_SYNTHETIC_RUNTIME", "--require", "native-exit"].every(key => binary.includes(key)));
+  assert.ok([...exitMarkers, identifier, revision, address[1], "QA_SYNTHETIC_RUNTIME", "--require", "native-exit"].every(key => binary.includes(key)));
   assert.ok(!binary.includes("127.0.0.1:43183") && !binary.includes("127.0.0.1:43242"));
   assert.ok(readFileSync(join(output, "mock-upstream.cjs")).equals(readFileSync(new URL("mock-upstream.cjs", import.meta.url))));
   const cases = [["native-exit", ["exit"]]];
@@ -49,10 +49,7 @@ if (verify) {
           env: { HOME: home, CFFIXED_USER_HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin",
             QA_SYNTHETIC_RUNTIME: runtime, QA_MOCK_CASE: scenario, QA_ACTION: action },
         });
-        if (result.error) throw result.error;
-        const expected = action === "exit" ? exit : [exit[0], "fixture quotes passed", ...exit.slice(2)];
-        const markers = result.stderr.split("\n").filter(line => [...exit, "fixture quotes passed", "fixture quotes failed"].includes(line));
-        assert.deepEqual(markers, expected, scenario + " " + action);
+        const markers = checkedHostMarkers(result, scenario, action);
         const released = createServer().listen(Number(address[2]), "127.0.0.1");
         await once(released, "listening");
         released.close();

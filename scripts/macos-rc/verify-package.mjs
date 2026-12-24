@@ -1,31 +1,21 @@
 import { createServer as refusalServer } from "node:http";
 // Exercise only the signed runtime in a reviewed QA bundle. Never start the native application.
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { checkedRuntime, quotes } from "./products.mjs";
 
-const [input, revision, engine] = process.argv.slice(2);
-const runtime = realpathSync(input);
-const manifest = JSON.parse(readFileSync(join(runtime, "manifest.json"), "utf8"));
-assert.ok(["463bfad0da3ecff9308122a999368a85f84596db", "d378eebaec0e0a524afdbb6d7f0276570d064bb5"].includes(revision));
-assert.equal(manifest.revision, revision);
-assert.equal(manifest.dirty, true);
-assert.equal(manifest.platform, "darwin-arm64");
-assert.equal(manifest.buildId, readFileSync(join(runtime, "server/.next/BUILD_ID"), "utf8").trim());
-for (const [name, expected] of Object.entries(manifest.files)) {
-  const file = join(runtime, name);
-  assert.ok(realpathSync(file).startsWith(runtime + "/"));
-  assert.equal(lstatSync(file).isSymbolicLink() ? "symlink:" + readlinkSync(file)
-    : createHash("sha256").update(readFileSync(file)).digest("hex"), expected, name);
-}
+const [input, revision, engine, ...extra] = process.argv.slice(2);
+const { runtime, manifest, version } = checkedRuntime(input, revision);
+assert.ok(!extra.length && (engine === undefined || ["chromium", "webkit"].includes(engine)));
 const cli = join(runtime, "cli/weibo-im");
 for (const file of [cli, join(runtime, "cli/cli.cjs"), join(runtime, "node")]) {
   assert.equal(lstatSync(file).mode & 0o777, 0o755);
@@ -72,6 +62,7 @@ try {
   const modes = ["bad-gate", "bad-target", "bad-session", "bad-identity", "home-conflict", "home-duplicate",
     "history-duplicate", "history-alias", "history-recipient", "history-id", "history-group",
     "ack-only-id", "ack-accepted", "ack-duplicate", "ack-sender", "ack-reversed", "ack-group", "ack-timeout"];
+  if (revision === quotes && !engine) modes.push("quote-context", "quote-probe");
   for (const mode of [...(engine ? ["ack-only-id"] : modes), "positive"]) {
     try { await exercise(mode); } finally { await stopFixture(); }
   }
@@ -100,9 +91,9 @@ try {
     ].join("\n");
     child = spawn("/usr/bin/python3", ["-IB", "-c", bind, join(runtime, "node"), "--require", fixture, join(runtime, "launcher.cjs")], {
       cwd: home, stdio: "ignore", env: {
-        ...env, PORT: String(port), QA_MOCK_CASE: mode, WEIBO_QA_DEADLINE: String(deadline), WEIBO_DESKTOP_PARENT_PID: String(process.pid), WEIBO_SESSION_FILE: session,
+        ...env, PORT: String(port), QA_MOCK_CASE: mode, QA_FIXTURE_REVISION: revision, WEIBO_QA_DEADLINE: String(deadline), WEIBO_DESKTOP_PARENT_PID: String(process.pid), WEIBO_SESSION_FILE: session,
         WEIBO_IM_DATA_DIR: home, WEIBO_IM_DB: ":memory:", WEIBO_QA_OWNER: user, WEIBO_QA_PEER: peer,
-        WEIBO_QA_GATE: gate, WEIBO_QA_INSTANCE: instance, WEIBO_QA_SEND_TEXT: "1",
+        WEIBO_QA_GATE: gate, WEIBO_QA_INSTANCE: instance, WEIBO_QA_SEND_TEXT: mode.startsWith("quote-") ? "0" : "1",
       },
     });
     let health;
@@ -120,7 +111,7 @@ try {
     assert.equal(health.serverPid, child.pid);
     assert.equal(health.buildId, manifest.buildId);
     assert.equal(health.revision, revision);
-    assert.equal(health.version, revision.startsWith("463bfad") ? "0.4.3" : "0.4.2");
+    assert.equal(health.version, version);
     assert.equal(health.service, "weibo-im-desktop");
     // Match the native HTTP/1.0 probe exactly. A chunked response would not parse in the host.
     const socket = createConnection({ host: "127.0.0.1", port });
@@ -144,6 +135,31 @@ try {
     assert.deepEqual(calls(), []);
     const latest = "weibo/messages?id=" + peer + "&isGroup=false&count=20";
     const text = { ...scope, text: "fixture-text" };
+
+    if (mode.startsWith("quote-")) {
+      const ids = rows => rows.map(row => String(row.id));
+      const page = await request(latest, 200);
+      assert.equal(page.conversationKey, scope.conversationKey);
+      assert.equal(page.messages.length, 19);
+      assert.equal(page.messages.at(-1).quote.id, "14");
+      assert.ok(!ids(page.messages).some(id => ["9", "12", "14"].includes(id)));
+      for (const messageId of mode === "quote-context" ? ["14"] : ["14", "9"]) {
+        const query = new URLSearchParams({ ...scope, messageId });
+        const lookup = "weibo/quote-record?" + query + "&resolveReply=false&upstream=";
+        assert.deepEqual((await request(lookup + "false", 200)).messages, []);
+        const hit = (await request(lookup + "true", 200)).messages.find(row => String(row.id) === messageId);
+        assert.equal(hit.text, "offline-row-" + messageId + ".");
+        const timeline = await request("weibo/timeline?" + query + "&direction=around", 200);
+        const rows = timeline.page.messages;
+        assert.equal(rows.filter(row => String(row.id) === messageId).length, 1);
+        assert.ok(ids(rows).includes("12"));
+        assert.equal(ids(rows).includes("9"), mode === "quote-context" || messageId === "9");
+        if (messageId === "14") assert.equal(hit.quote.id, "9");
+      }
+      assert.deepEqual(calls(), ["verify", "latest", "lookup-14", ...(mode === "quote-probe" ? ["lookup-9"] : [])]);
+      console.log(mode, "read-only DM history and exact probes passed");
+      return;
+    }
 
     if (mode !== "positive" && !engine) {
       if (mode === "bad-session") record(peer);

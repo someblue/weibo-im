@@ -10,6 +10,31 @@ function forbidden() {
 net.Socket.prototype.connect = forbidden;
 const { WEIBO_QA_OWNER: owner, WEIBO_QA_PEER: peer } = process.env;
 const scenario = process.env.QA_MOCK_CASE;
+if (scenario) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[1]), "manifest.json"), "utf8"));
+  if (!process.env.QA_FIXTURE_REVISION || manifest.revision !== process.env.QA_FIXTURE_REVISION) forbidden();
+}
+
+// An incomplete initial DM page. The first probe also discovers an unvisited
+// neighbour, plus the next exact target only in the context case.
+function quoteHistory(cursor) {
+  let ids;
+  if (cursor === "0") {
+    log("latest");
+    ids = Array.from({ length: 23 }, (_, i) => 23 - i).filter(id => ![9, 12, 14, 16].includes(id));
+  } else if (cursor === "15") {
+    log("lookup-14");
+    ids = scenario === "quote-context" ? [14, 12, 9] : [14, 12];
+  } else if (cursor === "10" && scenario === "quote-probe") {
+    log("lookup-9");
+    ids = [9];
+  } else return forbidden();
+  return Response.json({ direct_messages: ids.map(n => ({
+    id: String(n), text: "offline-row-" + n + ".", time: 1700000000 + n,
+    sender_id: n % 2 ? owner : peer, recipient_id: n % 2 ? peer : owner,
+    ...(n === 23 && { source_msg_id: "14" }), ...(n === 14 && { source_msg_id: "9" }),
+  })) });
+}
 
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(input.url ?? input);
@@ -26,8 +51,11 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.origin !== "https://api.weibo.com") return forbidden();
   const prefix = "/webim/2/direct_messages/";
   const q = url.searchParams;
+  const quotes = scenario === "quote-context" || scenario === "quote-probe";
+  if (quotes && method !== "GET") return forbidden();
   if (url.pathname === prefix + "conversation.json" && method === "GET" &&
       q.getAll("uid").length === 1 && q.get("uid") === peer && q.get("is_include_group") === "0") {
+    if (quotes) return quoteHistory(q.get("max_id"));
     const before = Number(q.get("max_id")) || 81;
     log(before === 81 ? "latest" : "older");
     // Kill only this synthetic service after the hidden test window has reached the designated DM.

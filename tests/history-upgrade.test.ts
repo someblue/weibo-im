@@ -257,6 +257,52 @@ it.each(["read", "next", "missing", "retry", "older", "split", "stale"])("hands 
   }
 });
 
+it.each(["body", "rollback", "together", "same"])("waits for the filtered head without counting a fallback (%s)", async mode => {
+  const { source, reads, alerts, controller, contact } = groupStream(5);
+  try {
+    controller.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    Object.assign(source, { head: mode === "together" ? 5 : 4, preview: 5, unread: 1, read: 4 });
+    await vi.advanceTimersByTimeAsync(4000);
+    source.head = 5;
+    await vi.advanceTimersByTimeAsync(8000);
+    // Only the save-triggered refresh can see 6. Both histories still stop at 5.
+    if (mode !== "same") Object.assign(source, { preview: 6, unread: 2 });
+    source.delayContacts = true;
+    const filter = saveBannerFilter(account, group.id, { enabled: true, keys: ["known:receipt"] }, { enabled: false, keys: [] });
+    controller.bannerFilterSaved(account, group.id, filter);
+    if (mode === "same") {
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(contact()).toMatchObject({ unread_count: 1, hasMention: true });
+    expect(alerts).toEqual([5]);
+
+    if (mode !== "same") {
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+      if (mode === "rollback") {
+        // An older snapshot cannot release 6. A verified return to the visible 5 can.
+        Object.assign(source, { preview: 4, unread: 0 });
+        await vi.advanceTimersByTimeAsync(12000);
+        await controller.acknowledge();
+        expect(reads).not.toHaveBeenCalled();
+        Object.assign(source, { preview: 5, unread: 1 });
+      } else source.head = 6;
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(contact()).toMatchObject({ unread_count: source.unread, hasMention: true });
+      expect(alerts).toEqual(mode === "rollback" ? [5] : [5, 6]);
+    }
+    await controller.acknowledge();
+    await controller.acknowledge();
+    expect(reads).toHaveBeenCalledOnce();
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
 it.each([5, 6])("keeps an unread body across a stale contact and recovery to %i", async restore => {
   const { source, reads, alerts, controller, contact } = groupStream(5);
   try {

@@ -35,7 +35,7 @@ export interface ConversationViewState {
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
   awaitingBodyId: string | null;
-  /** A newer unread preview observed while polls own the active contact's counters. */
+  /** A leading contact head that a conversation-wide receipt must wait for. */
   unreadPreviewId: string | null;
   groupPreview?: { id: string; unread: boolean; sender: string | null };
   pendingPreviews?: readonly UnreadPreview[];
@@ -206,10 +206,31 @@ function verifiesLatestPage(upstream: UpstreamStatus) {
   return upstream.status === "ok" && upstream.fetchedAt !== null && !upstream.cacheOnly;
 }
 
-function knownUnreadHead(contact: WeiboContact) {
-  if (contact.unreadCountUnknown || !Number.isSafeInteger(contact.unread_count) || contact.unread_count < 0) return;
+function exactHead(contact: WeiboContact) {
   const id = getMessageId(contact.message);
   if (/^[1-9]\d*$/.test(id) && String(contact.message.mid ?? id) === id) return id;
+}
+
+function knownUnreadHead(contact: WeiboContact) {
+  if (contact.unreadCountUnknown || !Number.isSafeInteger(contact.unread_count) || contact.unread_count < 0) return;
+  return exactHead(contact);
+}
+
+function pendingContactBody(
+  active: ConversationViewState, preview: WeiboContact | undefined,
+  upstream: UpstreamStatus, messagesUpstream: UpstreamStatus | null,
+) {
+  if (!preview) return null;
+  // A failed filter inspection can still identify a newer message. Its fallback
+  // count, even zero, cannot authorize a receipt for the whole group.
+  if (preview.bannerFilter?.enabled && (!verifiesLatestPage(upstream) || upstream.error || !exactHead(preview))) {
+    return active.unreadPreviewId;
+  }
+  const unverified = preview.bannerFilter?.enabled && preview.message.summaryOnly;
+  if (!unverified && !preview.unread_count && !preview.hasMention && !preview.unreadCountUnknown) return null;
+  const id = getMessageId(preview.message);
+  const latest = active.messages.at(-1);
+  return id && (!latest || messagesUpstream?.status !== "ok" || newerThan(id, getMessageId(latest))) ? id : null;
 }
 
 function groupPreview(contact?: WeiboContact) {
@@ -274,6 +295,7 @@ export class ImController {
   private latestPageVerified = false;
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
+  private refreshingFilterKey: string | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private contactsTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
@@ -454,6 +476,7 @@ export class ImController {
     this.renewal = null;
     this.cancelSelection();
     this.contactVersions.clear();
+    this.refreshingFilterKey = null;
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
     this.notified.clear();
@@ -540,15 +563,13 @@ export class ImController {
       // A contact refresh can lead the active history. Keep its total separate
       // from the poll's counter until the actual body arrives.
       const selectedKey = this.snapshot.selectedKey;
+      const recheckFilter = this.refreshingFilterKey !== null && this.refreshingFilterKey === selectedKey;
+      this.refreshingFilterKey = null;
       let conversations = this.snapshot.conversations;
       const active = selectedKey && conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
-        const id = preview && (preview.unread_count || preview.hasMention || preview.unreadCountUnknown)
-          ? getMessageId(preview.message) : null;
-        const latest = active.messages.at(-1);
-        const unreadPreviewId = id && (!latest || this.snapshot.messagesUpstream?.status !== "ok" ||
-          newerThan(id, getMessageId(latest))) ? id : null;
+        const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
         const observed = groupPreview(preview);
         if (active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
             observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
@@ -580,18 +601,20 @@ export class ImController {
           /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
         const filtered = selected && contact.bannerFilter ? this.snapshot.conversations[key] : undefined;
         const held = filtered?.pendingPreviews;
-        const waiting = filtered?.unreadPreviewId === previousId && !previous.message.summaryOnly;
+        const waiting = !previous.message.summaryOnly && filtered?.unreadPreviewId;
         // Failed filter inspections return summaryOnly with a fallback total.
         // Keep the current owner until a verified contact covers the held IDs.
+        const fallback = selected && contact.bannerFilter?.enabled && contact.message.summaryOnly &&
+          !previous.message.summaryOnly && (previous.unread_count > 0 || previous.hasMention);
         const incomplete = (!!held?.length || waiting) && (filtered?.readState === "pending" ||
           !verifiesLatestPage(result.upstream) || !!result.upstream.error || contact.message.summaryOnly ||
           !knownUnreadHead(contact) || held?.some(item => newerThan(item.id, summaryId)));
-        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || incomplete ||
+        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || fallback || incomplete ||
           (selected && !contact.bannerFilter);
-        // Rejecting an older count must also preserve the unseen head it would clear.
-        if (protectRead && waiting && conversations[key].unreadPreviewId !== previousId &&
-            !newerThan(conversations[key].unreadPreviewId ?? "", previousId)) {
-          conversations = { ...conversations, [key]: { ...conversations[key], unreadPreviewId: previousId } };
+        // The unseen head may be ahead of the contact that still owns the badge.
+        if (protectRead && waiting && conversations[key].unreadPreviewId !== waiting &&
+            !newerThan(conversations[key].unreadPreviewId ?? "", waiting)) {
+          conversations = { ...conversations, [key]: { ...conversations[key], unreadPreviewId: waiting } };
         }
         if (held?.length && !protectRead) {
           // Transfer both badge and mention in this same snapshot. A body seen by
@@ -621,7 +644,7 @@ export class ImController {
       // Cached contacts can identify a list without verifying a resumed session.
       const readVerification = this.renewal ? "checking" :
         result.upstream.status !== "ok" && (this.snapshot.readVerification || !this.snapshot.accountId) ? "failed" : null;
-      if (conversations !== this.snapshot.conversations || this.snapshot.readVerification !== readVerification ||
+      if (recheckFilter || conversations !== this.snapshot.conversations || this.snapshot.readVerification !== readVerification ||
           this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
           (!this.snapshot.toastSession && result.upstream.status === "ok") ||
           this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
@@ -663,6 +686,7 @@ export class ImController {
       }
     } catch (error) {
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
+      this.refreshingFilterKey = null;
       const message = this.handleFailure(error);
       const code = error instanceof transport.ImTransportError ? error.code : null;
       // The renewal settles what the list shows; a prompt now would only flash.
@@ -1105,7 +1129,8 @@ export class ImController {
     const index = this.snapshot.contacts.findIndex(candidate => getContactConversationKey(candidate) === key);
     const contact = this.snapshot.contacts[index];
     const displayed = this.displaySnapshot.contacts[index];
-    if (!key || !view?.messages.length || waitingForReadBody(view) || !contact || view.loading || view.error || view.readState === "pending" ||
+    if (!key || key === this.refreshingFilterKey || !view?.messages.length || waitingForReadBody(view) ||
+        !contact || view.loading || view.error || view.readState === "pending" ||
         (!manual && view.readState === "error") || (!displayed.unread_count && !displayed.hasMention) ||
         typeof document === "undefined" || document.visibilityState !== "visible") return;
     // Read receipts have no message ID. Recheck the rendered head after the
@@ -1200,7 +1225,10 @@ export class ImController {
 
   bannerFilterSaved = (accountId: string, id: string, filter: BannerFilter) => {
     if (accountId !== this.snapshot.accountId) return;
-    this.updateContact("group:" + id, contact => ({ ...contact, bannerFilter: filter }));
+    const key = "group:" + id;
+    // Closing settings may expose the old tail before the filter refresh returns.
+    if (filter.enabled && key === this.snapshot.selectedKey) this.refreshingFilterKey = key;
+    this.updateContact(key, contact => ({ ...contact, bannerFilter: filter }));
     void this.refreshContacts();
   };
 

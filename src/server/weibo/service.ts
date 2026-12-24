@@ -273,8 +273,12 @@ export async function fetchRawMessagePage(
     latestGroup ? async response => parseMessageJson(await response.text(), () => { ambiguous = true; }, true) : readMessageJson,
     params.signal);
   const messages = extractMessages(payload, params.isGroup, params.id);
-  const readMid = latestGroup && !ambiguous
-    ? referenceId((payload as Record<string, unknown>).last_read_mid) : undefined;
+  // An ambiguous success flag does not invalidate readable rows, but it
+  // cannot authorize suppressing a notification.
+  const record = payload as Record<string, unknown>;
+  const readMid = latestGroup && !ambiguous && [record.result, record.ok].every(flag =>
+    flag === undefined || flag === true || flag === 1 || flag === "1" || flag === "true")
+    ? referenceId(record.last_read_mid) : undefined;
   return { messages, readMid };
 }
 

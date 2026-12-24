@@ -108,6 +108,36 @@ it("keeps a leading contact snapshot separate from the latest history window unt
   } finally { vi.useRealTimers(); }
 });
 
+function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const source: { head: number; preview: number; unread?: number | string; read?: number | string } =
+    { head: 1, preview: 1, unread: 0, read: 1 };
+  const reads = vi.fn();
+  const alerts: number[] = [];
+  const history = [1, 2, 3, 4, 5, 6].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
+    ...(n === mentionAt ? { group_chat_xinfo: { at: 1 } } : {}) }));
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.startsWith("/api/weibo/contacts")) return contactsRoute();
+    if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
+    if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
+    if (input === "/api/weibo/read") {
+      reads();
+      return Response.json({ ok: true, accountId: account, conversationKey: key });
+    }
+    if (input.includes("contacts.json")) return Response.json({ contacts: [
+      { user: { id: group.id, type: 2, name: "group" }, message: history[source.preview - 1],
+        unread_count: reads.mock.calls.length ? 0 : source.unread },
+    ] });
+    return Response.json({ messages: history.slice(0, source.head).reverse(), last_read_mid: source.read });
+  });
+  const controller = new ImController({
+    settings: { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly },
+    onToast: toast => alerts.push(Number(toast.body.split("body-").at(-1))),
+  });
+  return { source, reads, alerts, controller, contact: () => controller.getSnapshot().contacts[0] };
+}
+
 it.each([
   { boundary: 4, unread: 1, expected: [5] },
   { boundary: "3", unread: 2, expected: [4, 5] },
@@ -119,38 +149,13 @@ it.each([
 ])("separates recovered group bodies from arrivals ($boundary, @$mentionOnly)", async ({
   boundary, unread, expected, mentionOnly,
 }) => {
-  vi.useFakeTimers();
-  vi.stubGlobal("document", { visibilityState: "visible" });
-  let head = 1;
-  let reads = 0;
-  const alerts: number[] = [];
-  const history = [1, 2, 3, 4, 5].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
-    ...(n === (mentionOnly ?? 3) ? { group_chat_xinfo: { at: 1 } } : {}) }));
-  vi.stubGlobal("fetch", async (input: string) => {
-    if (input.startsWith("/api/weibo/contacts")) return contactsRoute();
-    if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
-    if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
-    if (input === "/api/weibo/read") {
-      reads++;
-      return Response.json({ ok: true, accountId: account, conversationKey: key });
-    }
-    if (input.includes("contacts.json")) return Response.json({ contacts: [
-      { user: { id: group.id, type: 2, name: "group" }, message: history[head === 1 ? 0 : 4],
-        unread_count: head === 1 || reads ? 0 : unread },
-    ] });
-    return Response.json({ messages: history.slice(0, head).reverse(), last_read_mid: head === 1 ? 1 : boundary });
-  });
-  const controller = new ImController({
-    settings: { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: !!mentionOnly },
-    onToast: toast => alerts.push(Number(toast.body.split("body-").at(-1))),
-  });
+  const { source, reads, alerts, controller, contact } = groupStream(mentionOnly ?? 3, !!mentionOnly);
   try {
     controller.start();
     const view = () => controller.getSnapshot().conversations[key];
-    const contact = () => controller.getSnapshot().contacts[0];
     await vi.advanceTimersByTimeAsync(8000);
     expect(view().messages.map(m => m.id)).toEqual(["1"]);
-    head = 4; // The 12s contacts refresh commits preview 5 before the active poll.
+    Object.assign(source, { head: 4, preview: 5, unread, read: boundary }); // The 12s contacts refresh commits preview 5 before the active poll.
     await vi.advanceTimersByTimeAsync(4000);
     expect(alerts).toEqual(expected);
     await vi.advanceTimersByTimeAsync(4000);
@@ -161,14 +166,14 @@ it.each([
     const count = boundary === undefined ? 4 : unread;
     expect(contact()).toMatchObject({ unread_count: count, hasMention: expected.includes(mentionOnly ?? 3) });
     await controller.acknowledge();
-    expect(reads).toBe(0);
-    head = 5;
+    expect(reads).toHaveBeenCalledTimes(0);
+    source.head = 5;
     await vi.advanceTimersByTimeAsync(8000);
     expect(alerts).toEqual(expected);
     expect(contact().unread_count).toBe(count);
     await controller.acknowledge();
     await controller.acknowledge();
-    expect(reads).toBe(unread ? 1 : 0);
+    expect(reads).toHaveBeenCalledTimes(unread ? 1 : 0);
     expect(contact().unread_count).toBe(0);
   } finally {
     controller.stop();
@@ -176,7 +181,68 @@ it.each([
   }
 });
 
+it.each([undefined, "bad"])("does not use an unread fallback as an explicit group zero (%s)", async unread => {
+  const { source, reads, alerts, controller } = groupStream(3);
+  try {
+    controller.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    Object.assign(source, { head: 4, preview: 5, unread, read: 5 });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(alerts).toEqual([2, 3, 4]);
+    await controller.acknowledge();
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["lag", "partial", "advance", "advance-later", "opening"])(
+  "hands off consecutive unread group previews once (%s)", async mode => {
+    const { source, reads, alerts, controller, contact } = groupStream(5);
+    try {
+      if (mode === "opening") Object.assign(source, { preview: 5, unread: 1 });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(8000);
+      Object.assign(source, { head: 4, preview: 5, unread: 1, read: 4 });
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(contact()).toMatchObject({ unread_count: 1, hasMention: true });
+      const samples = ["1/true"];
+      controller.subscribe(() => {
+        const next = contact().unread_count + "/" + !!contact().hasMention;
+        if (next !== samples.at(-1)) samples.push(next);
+      });
+      const advanced = mode === "advance" || mode === "advance-later";
+      Object.assign(source, { head: advanced || mode === "partial" ? 5 : 4, preview: 6,
+        unread: mode === "advance" ? 1 : 2, read: mode === "advance" ? 5 : 4 });
+      await vi.advanceTimersByTimeAsync(4000);
+      if (mode === "advance-later") Object.assign(source, { unread: 1, read: 5 });
+      await vi.advanceTimersByTimeAsync(4000);
+      const expected = { unread_count: advanced ? 1 : 2, hasMention: !advanced };
+      const notifications = mode === "opening" ? [6] : [5, 6];
+      expect(contact()).toMatchObject(expected);
+      expect(alerts).toEqual(notifications);
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+      source.head = 6;
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(contact()).toMatchObject(expected);
+      const changes = mode === "advance" ? ["1/false"] : mode === "advance-later" ? ["2/true", "1/false"] : ["2/true"];
+      expect(samples).toEqual(["1/true", ...changes]);
+      expect(alerts).toEqual(notifications);
+      await controller.acknowledge();
+      await controller.acknowledge();
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(contact()).toMatchObject({ unread_count: 0, hasMention: false });
+    } finally {
+      controller.stop();
+      vi.useRealTimers();
+    }
+  }
+);
+
 it.each([
+  [',"last_read_mid":9007199254740993,"result":0', undefined],
   ["", undefined], [',"last_read_mid":4.0', undefined], [',"last_read_mid":4e0', undefined],
   [',"last_read_mid":"04"', undefined], [',"last_read_mid":2,"last_read_mid":4', undefined],
   [',"last_read_mid":9007199254740993', "9007199254740993"],

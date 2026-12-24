@@ -5,16 +5,27 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: >-
+    checks-${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+    github.run_attempt == '1' && !startsWith(github.head_ref, 'release') && format('pr-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
+    github.event.action == 'synchronize' && github.run_attempt == '1' && !startsWith(github.head_ref, 'release') }}
 jobs:
   app:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.20.0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Check ${{ github.sha }}
+        run: node --test scripts/ci/*.test.mjs scripts/qa/regression.test.mjs
       - run: node scripts/release-notes.mjs > /dev/null
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec next typegen && pnpm exec tsc --noEmit

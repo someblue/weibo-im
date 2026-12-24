@@ -1,0 +1,55 @@
+{
+  "kind": "proposal",
+  "repository": "someblue/weibo-im",
+  "pr": 81,
+  "revision": "b8f84d671a87c06eadc22c37f51d996ee91fe336",
+  "path": "docs/product/proposals",
+  "tree": "216a5b005c35ce5f907b93784ca3d4b6f8b1d831",
+  "main": "e6efce2c6e623c58641535b3ba6cd909c0b27fa0",
+  "rows": [
+    {
+      "label": "P1", "number": 65, "name": "聊天字号", "dir": "type-size",
+      "recommended": "摘要随正文放大", "alternative": "摘要保持原大小",
+      "scope": "本机共用四档，允许预览与复原。",
+      "fingerprint": "1735d72e1ce882bfa960c8a07ca9197fde0d462f33dd51abf456003bca9b1388"
+    },
+    {
+      "label": "P2", "number": 62, "name": "日期搜索", "dir": "date-search",
+      "recommended": "点击后分批联网补查", "alternative": "只查本机",
+      "scope": "限当前微博会话，按本地日期先查缓存。原反馈的消息来源仍待核。",
+      "fingerprint": "0ef72ccab164d26333cea006e2b6160b7e51d7851bebc31171049e7ad2decfa9"
+    },
+    {
+      "label": "P3", "number": 64, "name": "群聊提及", "dir": "mentions",
+      "recommended": "先开放群内昵称唯一者", "alternative": "等同名也能区分",
+      "scope": "须先验证接收端指向，无法验证则不开放。",
+      "fingerprint": "a5c8999acfe60c14743973f7d05978332debbfb793c129b3874c7149b32a413d"
+    },
+    {
+      "label": "P4", "number": 57, "name": "群消息回应", "dir": "reactions",
+      "recommended": "回应与赞并排", "alternative": "仅放右键菜单",
+      "scope": "仅限同类群消息上已验证可添加和取消的回应。",
+      "fingerprint": "c0b567ad6412e8db283c05c57f7d16a6ee2ff83ecf06c529ce4c27d7a7d17d7f"
+    },
+    {
+      "label": "P5", "number": 67, "name": "CLI 多账号", "dir": "accounts",
+      "recommended": "首次多账号后新旧脚本强制 --as", "alternative": "无参绑定首个账号",
+      "scope": "单账号保留 --account 校验。建议首次成功添加第二个不同 UID 后停止无参监听，重启或仅剩一人也不恢复默认身份。",
+      "fingerprint": "d52a7409a336c67d74fcc2d8da3a6586bbd129c47b4353391b5b2f1e258918db"
+    },
+    {
+      "label": "T1", "number": 72, "name": "历史取回与补显", "dir": "history-progress",
+      "scope": "仅离线对照分开排队与原策略、候选。每轮上游请求上限不变，补显仅查本地。",
+      "comment": 8004802301, "plan": "da4555fd28043c9a48109bf163707b1ba4e2094dc62e2a1a22a758274698039a",
+      "scopeHash": "cd817e2048770e5cbc1764e09f74d49c9725a599cc8b6c7da0e243aa96f233d2",
+      "fingerprint": "9b1bbea30c85dbc36f69fb54f698f6d7867cbb21076ad6920e6c6bb9742f9ed4"
+    },
+    {
+      "label": "T2", "number": 73, "name": "单会话隔离", "dir": "session-scope",
+      "scope": "仅离线对照限定启动。目标缺失即停，其他会话正文请求、已读、归档、提醒和发送为零，普通启动保持原行为。",
+      "comment": 8004803142, "plan": "2d88f4c63d6e46ee09fa8b07458db6681591d9b48e98b4648eb0166ff7ad1242",
+      "scopeHash": "8b35070f1d98c9d1f958432ea7a72b9f3be7aea98383a25994d16124e3a1b5e7",
+      "fingerprint": "d7ba51d6e1bb5651c2ed5e0fac58d85729d90bd4c73b3275ab0a525e1dea62e8"
+    }
+  ]
+}

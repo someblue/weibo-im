@@ -26,6 +26,14 @@ RUN=$(node scripts/qa/run.mjs release)
 - dev 可给旅程、单项或 inventory 首列入口，例如 cli:watch。入口可关联多项，integration 先检查指定目标在该平台适用，再取所在旅程及双向一跳关联。默认本机，末尾可选 mac-arm64、mac-x64、win-arm64、win-x64。仅执行单项时先按所在旅程补起点状态。
 - release 按四架构展开全部适用行。两台 Mac 分别执行自己的服务项。将同一轮 run.json、模板和卡片私下交给同提交测试机，在另一台 Mac 运行 `node scripts/qa/run.mjs auto "$RUN" --offline`。各机只交回分配给它的 results 新文件，拒绝同名覆盖。跨机迁移按目标机记一行，同时记源平台。最终在同一提交汇总。临时目录可能被系统清理，长轮次先移至仓库外受保护目录。
 
+### 遮挡与已读
+
+`node scripts/qa/run.mjs dev test:e2e/history-pagination mac-arm64` 同选 `inbox.read` 和 `inbox.history`，按被测平台替换末参。以下用授权 A/B 分次验证，每次从未读为零开始，B 只发一条带新标记 T 的普通消息。
+
+1. 复核[设置面板（#87）](https://github.com/someblue/weibo-im/issues/87)时，先用无滚动空间的短会话，再用停在底部的长会话。A 打开「通知与系统偏好设置」后 B 发 T，确认面板盖住末条正文。分别用 Esc 和鼠标关闭。另从「群设置」打开「微博账号通知设置」，逐层关闭。只关内层或退出动画仍遮挡时，未读保留，自动确认零次。
+2. 最后一层消失且 T 正文可见后，A 不输入、不滚动，观察两轮末条不变的正常轮询。应自动确认一次，未读归零且不重报。请求只带账号和会话，按两端顺序核对请求时的末条是 T。另在搜索或引用定位的旧位置关层，末条仍离屏时不自动确认，回到最新才确认。切会话或账号后，旧回调不得代读。
+3. 单独复核[文字右键菜单（#90）](https://github.com/someblue/weibo-im/issues/90)。A 右击上一条文字，B 再发 T，确认菜单盖住 T 正文中心。按 Esc 后同样静置两轮。仍漏报则 `inbox.read` 记 `fail`，面板通过或手动标读恢复不能抵消。未能形成遮挡或无法核实请求时记 `blocked`，已确认的失败优先。
+
 ### 引用找回
 
 用 `node scripts/qa/run.mjs dev test:e2e/quote-jump mac-arm64` 一次选出 `inbox.history` 和 `quote.jump`。连同搜索、切号、未读和通知一起复核时，用 `node scripts/qa/run.mjs integration inbox.history mac-arm64`。按实际架构替换末参，发版时四端分别取证。换清单须新开一轮，旧记录留在原提交。

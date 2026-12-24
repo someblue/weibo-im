@@ -36,15 +36,18 @@ test("one anchor, bidirectional integration, and full non-overlapping platform m
   assert.throws(() => select(catalog, "dev", "unknown", "mac-arm64"));
 });
 
-test("quote recovery keeps both primary owners and selects the linked checks on every platform", () => {
+test("history, read and quote checks keep their primary owners and links on every platform", () => {
   assert.equal(catalog.owners.get("test:controller"), "inbox.list");
   assert.equal(catalog.owners.get("test:e2e/quote-jump"), "quote.jump");
+  assert.equal(catalog.owners.get("test:e2e/history-pagination"), "inbox.history");
   for (const platform of platforms) {
     const dev = anchor => select(catalog, "dev", anchor, platform).map(row => row.id);
     assert.deepEqual(dev("test:controller"), ["inbox.list", "quote.jump"]);
     assert.deepEqual(dev("test:e2e/quote-jump"), ["inbox.history", "quote.jump"]);
+    assert.deepEqual(dev("test:e2e/history-pagination"), ["inbox.read", "inbox.history"]);
+    assert.deepEqual(dev("ui:MessagePane"), ["inbox.read"]);
     const related = select(catalog, "integration", "inbox.history", platform);
-    for (const id of ["inbox.history", "inbox.search", "quote.jump", "login.switch", "notify.system"]) {
+    for (const id of ["inbox.read", "inbox.history", "inbox.search", "quote.jump", "login.switch", "notify.system"]) {
       assert.ok(related.some(row => row.key === platform + "." + id), platform + "." + id);
     }
   }

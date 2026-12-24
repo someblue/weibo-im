@@ -21,8 +21,8 @@ function exempt(file) {
 }
 
 // #74 and #80 added management commands without changing the install or build.
-function withoutManagementCommands(revision) {
-  const source = git("show", revision + ":package.json").toString();
+function withoutManagementCommands(revision, read) {
+  const source = read("show", revision + ":package.json").toString();
   const pkg = JSON.parse(source);
   // Avoid ambiguous normalization (including duplicate keys).
   if (JSON.stringify(pkg, null, 2) + "\n" !== source) throw new Error("noncanonical package");
@@ -33,8 +33,9 @@ function withoutManagementCommands(revision) {
   return JSON.stringify(pkg);
 }
 
-function lightDiff(from, to) {
-  const raw = git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
+// Evidence uses isolated Git and must see any read error before accepting full scope.
+export function lightDiff(from, to, read = git) {
+  const raw = read("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
     "--ignore-submodules=none", from, to, "--");
   const fields = new TextDecoder("utf-8", { fatal: true }).decode(raw).split("\0");
   if (fields.pop() !== "" || !fields.length || fields.length % 2) return false;
@@ -43,7 +44,7 @@ function lightDiff(from, to) {
     if (!/^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ [ADM]$/.test(fields[i])) return false;
     const file = fields[i + 1];
     if (file === "package.json") {
-      if (withoutManagementCommands(from) !== withoutManagementCommands(to)) return false;
+      if (withoutManagementCommands(from, read) !== withoutManagementCommands(to, read)) return false;
     } else if (/[\x00-\x1f\x7f\\]/u.test(file) || !exempt(file)) return false;
   }
   return true;

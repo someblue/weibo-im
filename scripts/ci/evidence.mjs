@@ -1,6 +1,9 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { lightPR, lightPush } from "./backup-scope.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { lightDiff, lightPR, lightPush } from "./backup-scope.mjs";
 import { proof } from "./local-exchange.mjs";
 
 // Repository workflow IDs, not display names. Re-registration requires review.
@@ -28,6 +31,68 @@ function trustedWorkflow(name, tested, legacy) {
       (!legacy || git("rev-list", "--first-parent", previous).split("\n").includes(tested));
   } catch {
     return false;
+  }
+}
+
+// Compare the PR delta with what the merge actually applies. A change absent
+// from the latter must already be the very same regular file on main.
+function matchingScope(git, base, head, main, merge) {
+  const changes = (from, to) => {
+    const fields = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", "--no-ext-diff",
+      "--no-textconv", "--ignore-submodules=none", from, to, "--").split("\0");
+    assert(fields.pop() === "" && fields.length > 0 && fields.length % 2 === 0);
+    const paths = new Map();
+    for (let i = 0; i < fields.length; i += 2) {
+      const path = fields[i + 1];
+      const [, before, after, blob, status] =
+        /^:(000000|100644|100755) (000000|100644|100755) [a-f0-9]{40} ([a-f0-9]{40}) ([ADM])$/.exec(fields[i]);
+      assert(path && !paths.has(path) && !/[\x00-\x1f\x7f\\]/.test(path));
+      paths.set(path, { change: before + after + status, entry: after + " blob " + blob + "\t" + path });
+    }
+    return paths;
+  };
+  const original = changes(base, head), applied = changes(main, merge);
+  for (const [path, row] of applied) {
+    if (/^(?:\.github|scripts\/ci)(?:\/|$)/.test(path) || original.get(path)?.change !== row.change) return false;
+    original.delete(path);
+  }
+  if (original.size) {
+    const present = new Set(git("ls-tree", "-rz", main).split("\0"));
+    for (const { entry } of original.values()) if (!present.has(entry)) return false;
+  }
+  return true;
+}
+
+// An event can identify the fork point even though Actions tested today's
+// main. Rebuild from objects only, without a checkout, hooks or merge drivers.
+function verifiedTree(base, head, main, merge) {
+  const ids = [base, head, main, merge];
+  if (!ids.every(sha) || new Set(ids).size !== ids.length) return null;
+  let dir;
+  try {
+    const env = { PATH: process.env.PATH, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: "1" };
+    const read = (...args) => execFileSync("git", args, {
+      env, cwd: dir, timeout: 30000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const git = (...args) => new TextDecoder("utf-8", { fatal: true }).decode(read(...args));
+    const [shallow, objects, ...extra] = git("rev-parse", "--is-shallow-repository",
+      "--path-format=absolute", "--git-path", "objects").trimEnd().split("\n");
+    if (shallow !== "false" || !objects || extra.length || objects.includes(delimiter)) return null;
+    dir = mkdtempSync(join(tmpdir(), "verified-merge-"));
+    git("init", "--bare", "--quiet", "--template=");
+    env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
+    const tree = git("rev-parse", merge + "^{tree}").trim();
+    if (!sha(tree) || git("show", "-s", "--format=%H %P", merge).trim() !== [merge, main, head].join(" ") ||
+        git("merge-base", "--all", main, head).trim() !== base ||
+        git("rev-list", "--objects", "--no-object-names", "--missing=print", merge).includes("?") ||
+        !matchingScope(git, base, head, main, merge) ||
+        lightDiff(base, head, read) || lightDiff(main, merge, read)) return null;
+    return git("merge-tree", "--write-tree", main, head).trim() === tree ? tree : null;
+  } catch {
+    return null;
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -94,7 +159,8 @@ function localExchange(row, app, pr, project) {
       (pr && pr.head.repo.id !== project)) return;
   try {
     const target = { tested: row.merge ?? row.head, app: round(app), backup: round(row) };
-    const result = proof(process.env.IM_BACKUP_EVIDENCE, target, pr && [row.before, row.head]);
+    const result = proof(process.env.IM_BACKUP_EVIDENCE, target, pr && [row.verifiedBase ?? row.before, row.head]);
+    if (row.mergeTree && row.mergeTree !== result.tree) return;
     row.local = { ...target, ...result };
     row.ok = true;
   } catch {
@@ -112,15 +178,20 @@ function anchor(row) {
     sha(local.tree) && /^[a-f0-9]{64}$/.test(local.digest) && local.until > Date.now();
 }
 
-function readJobs(api, r, checks) {
+function readJobs(api, r, checks, diverged) {
   const page = api(`/actions/runs/${r.id}/attempts/${r.run_attempt}/jobs?per_page=100`);
   const jobs = page.jobs;
   if (!Array.isArray(jobs) || jobs.length !== page.total_count || !jobs.length ||
+      (diverged && checks.filter(c => c.check_suite.id === r.check_suite_id).length !== jobs.length) ||
       new Set(jobs.map(j => j.id)).size !== jobs.length ||
       new Set(jobs.map(j => j.name)).size !== jobs.length) return null;
   for (const j of jobs) {
     if (!positive(j.id) || !passed(j) || j.run_id !== r.id ||
         j.run_attempt !== r.run_attempt || j.head_sha !== r.head_sha) return null;
+    if (diverged && (j.name === "app" || j.name === "scope")) {
+      const marker = j.name === "app" ? "Check " : "Scope ";
+      if (j.steps?.filter(s => s.name?.startsWith(marker)).length !== 1) return null;
+    }
     if (checks) {
       const match = checks.filter(c => c.name === j.name);
       if (match.length !== 1 || match[0].id !== j.id || match[0].app?.id !== 15368 ||
@@ -148,16 +219,19 @@ export function evidence(api, project, main) {
     if (!r || !passed(r) || !positive(r.run_attempt) || !positive(r.check_suite_id) ||
         r.workflow_id !== workflows[workflow] || r.repository?.id !== project ||
         r.path !== ".github/workflows/" + workflow + ".yml" || !sha(head) || r.head_sha !== head) return row;
+    const diverged = pr && pr.base.sha !== main;
     if (pr) {
       const links = r.pull_requests?.filter(p => p.number === pr.number);
       const link = links?.[0];
-      if (links?.length !== 1 || link.base?.sha !== main || link.base.ref !== "main" ||
+      if (links?.length !== 1 || link.base?.sha !== pr.base.sha || link.base.ref !== "main" ||
+          (diverged && (r.pull_requests.length !== 1 || link.head?.ref !== pr.head.ref ||
+            r.head_commit?.id !== head || r.name !== (workflow === "ci" ? "Checks" : "Backup exchange"))) ||
           link.base.repo?.id !== project || link.head?.sha !== head || link.head.repo?.id !== pr.head.repo?.id ||
           !positive(pr.head.repo?.id) || r.head_repository?.id !== pr.head.repo.id ||
           r.head_branch !== pr.head.ref || !sha(pr.merge_commit_sha)) return row;
       row.merge = pr.merge_commit_sha;
     } else if (r.head_repository?.id !== project) return row;
-    const jobs = readJobs(api, r, checks);
+    const jobs = readJobs(api, r, checks, diverged);
     if (!jobs) return row;
     const legacy = workflow === "backup-exchange" && jobs.size === native.length + 1;
     if ((legacy && pr) || !trustedWorkflow(workflow, row.merge ?? head, legacy)) return row;
@@ -168,7 +242,7 @@ export function evidence(api, project, main) {
         ["Check " + (row.merge ?? head), "Run pnpm test", "Run pnpm test:e2e"].every(s => completed(job, s));
     } else {
       const result = exchangeSteps(jobs, row.merge ?? head, r);
-      if (result && (!pr || result.before === main)) Object.assign(row, result, { ok: true });
+      if (result && (!pr || result.before === pr.base.sha)) Object.assign(row, result, { ok: true });
     }
     if (row.ok) observed.add(head);
     return row;
@@ -200,19 +274,30 @@ export function evidence(api, project, main) {
   const ci = [app, backup];
 
   function pull(pr, checks) {
-    if (pr.base.ref !== "main" || pr.base.repo?.id !== project || pr.base.sha !== main ||
+    if (pr.base.ref !== "main" || pr.base.repo?.id !== project || !sha(pr.base.sha) ||
         !checks.length || !checks.every(passed)) return [];
+    const diverged = pr.base.sha !== main;
+    if (diverged && (pr.head.repo?.id !== project || pr.head.repo.fork !== false ||
+        pr.state !== "open" || !positive(pr.number) || !pr.head.ref || pr.head.ref === pr.base.ref ||
+        !checks.every(c => positive(c.app?.id) && positive(c.check_suite?.id) && c.name?.trim()) ||
+        new Set(checks.map(c => c.name.trim().toLowerCase())).size !== checks.length)) return [];
     const candidates = runs.filter(r => r.event === "pull_request" && r.head_sha === pr.head.sha);
     const rows = Object.keys(workflows).map(workflow => {
       const run = candidates.find(r => r.workflow_id === workflows[workflow] ||
         r.path === ".github/workflows/" + workflow + ".yml");
       const row = inspect(workflow, run, pr, checks);
-      if (row.mode === "light") {
+      if (!diverged && row.mode === "light") {
         row.ok = pr.head.repo.id === project && backup.ok && lightPR(main, pr.head.sha);
         if (row.ok) row.inherited = chain;
       }
       return row;
     });
+    if (diverged) {
+      if (!rows.every(row => row.ok) || rows[1].mode !== "local") return [];
+      const tree = verifiedTree(pr.base.sha, pr.head.sha, main, pr.merge_commit_sha);
+      if (!tree) return [];
+      for (const row of rows) Object.assign(row, { recordedBase: pr.base.sha, verifiedBase: main, mergeTree: tree });
+    }
     localExchange(rows[1], rows[0], pr, project);
     return rows;
   }
@@ -222,7 +307,9 @@ export function evidence(api, project, main) {
     // A rerun can replace an attempt while reading its jobs without moving HEAD.
     const snapshot = rows => rows.filter(r => observed.has(r.head_sha)).map(r => [r.id, r.run_attempt, r.workflow_id,
       r.check_suite_id, r.status, r.conclusion, r.head_sha, r.path, r.event, r.head_branch,
-      r.repository?.id, r.head_repository?.id]);
+      r.repository?.id, r.head_repository?.id, r.name, r.head_commit?.id, r.run_started_at, r.updated_at,
+      r.pull_requests?.map(p => [p.number, p.base?.sha, p.base?.ref, p.base?.repo?.id,
+        p.head?.sha, p.head?.ref, p.head?.repo?.id])]);
     assert.deepEqual(snapshot(index(api)), snapshot(runs));
   }
   return { ci, pull, verify };
@@ -234,6 +321,14 @@ export function verifiedCI(ci, head) {
   if (ci.length !== 2 || app.workflow !== "ci" || backup.workflow !== "backup-exchange" ||
       !ci.every(c => c.head === head && valid(c)) || app.id === backup.id) return false;
   if (backup.mode === "local" && (backup.local?.app !== round(app) || backup.merge !== app.merge)) return false;
+  const fields = ["recordedBase", "verifiedBase", "mergeTree"];
+  if (ci.some(row => fields.some(key => key in row))) {
+    if (backup.mode !== "local" || backup.inherited || backup.before !== app.recordedBase ||
+        ![...fields, "merge"].every(key => sha(app[key]) && app[key] === backup[key]) ||
+        new Set([head, app.merge, app.recordedBase, app.verifiedBase]).size !== 4 ||
+        backup.local.tree !== app.mergeTree || !ci.every(r => Array.isArray(r.jobs) && r.jobs.every(positive)) ||
+        app.jobs.length !== 1 || backup.jobs.length !== 3 || new Set([...app.jobs, ...backup.jobs]).size !== 4) return false;
+  }
   const chain = [backup, ...(backup.inherited ?? [])];
   return chain.every((r, i) => r.workflow === "backup-exchange" && valid(r) &&
     (i === chain.length - 1 ? anchor(r) : r.mode === "light" && r.before === chain[i + 1].head));

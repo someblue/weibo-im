@@ -15,7 +15,14 @@ function fixture(t, combined = false) {
   const script = (cmd, body) => writeFileSync(join(home, cmd), "#!" + process.execPath + "\n" + body, { mode: 0o700 });
   const cards = [3, 2].map((n, j) =>
     `| ${j + 1} · [#${n} 方向${n}](https://github.com/example/test/issues/${n}) | 范围 | 取舍 | 验收 |`);
-  script("git", 'console.log(process.argv[2]==="show" ? ' + JSON.stringify(cards.join("\n")) + ' : "https://github.com/example/test.git")');
+  writeFileSync(join(home, "git"), `#!/bin/sh
+case "$1" in
+  rev-parse) echo false ;;
+  log) if test -n "$INHERITED"; then echo inherited; else echo "$4"; fi ;;
+  show) echo '${cards.join("\n")}' ;;
+  *) echo https://github.com/example/test.git ;;
+esac
+`, { mode: 0o700 });
   const scope = combined ? "在独立分支离线验证两种路径" : "客户端实施：替换内部选择逻辑";
   const plan = "IM-PLAN/1 refactor\n范围：" + scope + "\n非目标：乙\n验收：丙\n边界：丁\n迁移：戊\n回滚：己";
   const row = { id: 100, number: 5, state: "open", title: "[Refactor] 示例", labels: [], comments: 1 };
@@ -226,6 +233,8 @@ test("one combined event checks both entire originals, rolls back together and n
   const original = JSON.parse(cli("once", {}, readOnly).stdout).sheet;
   const technical = original.rows.toReversed().map(r => ({ number: r.number, plan: r.plan.hash, name: "验证" + r.number }));
   const input = { pr: 9, revision, technical };
+  assert.equal(cli("prepare", input, { INHERITED: "1" }).status, 1);
+  assert.equal(cli("prepare", { revision }, { INHERITED: "1" }).status, 1);
   const packet = JSON.parse(cli("prepare", input, readOnly).stdout);
   const { sheet, originals } = packet;
   assert.match(packet.brief, /仅限隔离离线验证/);

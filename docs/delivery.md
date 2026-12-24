@@ -10,13 +10,13 @@
 node scripts/delivery.mjs init
 node scripts/delivery.mjs doctor
 node --test 'tests/delivery*.test.mjs'
-node scripts/delivery.mjs once
+node scripts/delivery.mjs once --daily
 node scripts/delivery.mjs show --json
 ```
 
 - `init` 可重复，创建本机私有目录 `~/.weibo-im-delivery/` 和按仓库隔离的 SQLite 账本。不要把 HOME 放在仓库中。无需密钥。Node 22 可能提示 SQLite 仍是实验功能。
 - `doctor` 检查当前 Git、gh、远端身份可读性、gh 登录状态、账本与适配器绑定。匿名读取可能限流。缺少初始化或读取权限返回 2。由运行环境提供本机 gh 凭据，限读本仓库的元数据、内容、Issues、PR 和 Actions。无授权时单测仍可运行，`show` 只能看已有离线快照。诊断成功后仍以完整采集结果为准。
-- `once` 每调用一次做一次全量对账，默认打印中文简报，`--json` 返回机器清单。全量包含已关闭、重开、编辑、撤回与合并线索，避免仅按创建时间检索。若本地缺少提交，单独同步目标历史后复跑。入口不执行 fetch、GitHub 写入或外部投递。
+- `once` 每调用一次做一次全量盘点，包含已关闭、重开、编辑、撤回与合并线索。`--daily` 只打印本轮人工短报，默认输出逐单明细，`--json` 返回机器清单。若本地缺少提交，单独同步目标历史后复跑。入口不执行 fetch、GitHub 写入或外部投递。
 - 读取失败、可检测的分页缺失、采集途中索引变化、锁竞争或输入无效返回 1。停止消费本轮，保留旧快照待核实。检查并手动重跑。退出 0 只代表本次命令完成。SQLite 在采集前获取写锁，同一本机用户跨工作区串行对账。事务涵盖决策、草案收据与快照。进程崩溃后再次运行或用 `show` 复核清单，禁止按旧快照派工。
 
 ### 换机接管
@@ -29,7 +29,8 @@ node scripts/delivery.mjs show --json
 
 在受保护的 Manager 账号或沙箱中固定可信提交，按上面四条命令初始化、诊断、自测、读取。先只启动一个 Manager。已有本机密钥管理器将只读 GitHub 句柄交给 gh。需要登记私有事件时，再把既有 Manager 句柄映射到下文的单进程环境变量，重跑 `init`、`doctor` 核对绑定。没有句柄或无法独占环境时保持只读。临时实施、独审和验收按需分别开独立会话，只传已核对的单项交接与候选，不继承私密句柄。
 
-1. 将本次 `once --json` 与最后确认的对账点比对，按来源和事件 ID 去重，保留此前未决项和原范围。首次读取或缺少对照时标明全量盘点，不能凭 `changed=[]` 判断没有新反馈。
+1. 每次只运行一次 `node scripts/delivery.mjs once --daily`（等价于 `npm run --silent delivery:daily`）。按当前关注、已表态、交付进展、待核四栏复核，采集失败不出报。需要明细时用 `show --json` 核对同一时间和主干的快照，与最后确认的对账点比对，按来源和事件 ID 去重，保留此前未决项和原范围。缺少对照时只报全量，不能凭 `changed=[]` 判断没有新反馈。
+   短报不接收批复。无本机回执时回复与送达均未知。缺原表、方案撤回、研究合入或范围变化时查原件，资料合入不代表功能交付。只有确认来源与内容仍适用，才另用 `prepare` 核对开放研究 PR 和两张原表。不能把短报的单号顺序、旧表或两张单表拼成可混批的新表。
 2. 每天只合成一份“已推进／仍缺／待本人决定及权限”短报。例如“补查修复已提交，原单仍待真机复验。P1 只选方向，T1 仅限离线验证。”有待批项只附一张有效的[回复清单](#产品和技术合看一次)，没有则省略批复。私存快照时间、原文和清单 ID，核对完成再更新对账点。
 3. 按仓库 ID、约定时区的日期和接收方查原出站服务。**已送**留回执，不补送。**明确未送**且原件仍有效、已有投递授权，才可人工补送原件并记回执。**送达未知**先查原记录，未查清不重发。过期先复核，旧回复不得套新表。送达不代表批准。回原会话核对当时展示和本人回复，整批按同一来源事件查重、重试，不能凭新机空记录重派。工具不定时、不投递。
 
@@ -134,6 +135,8 @@ printf '{"id":"%s"}' "$SHEET" | node scripts/delivery.mjs sheet
 Manager 本人查原会话、本人身份、当时展示的简报和实际出站回执。Orca Item 只作查重线索。同权本机保持只读。仅在受信环境用上文 `decide` 一次提交合并表 ID、完整原话和唯一来源事件，禁止拆句造事件或改写附加条件。工具复核开放研究 PR 和两张完整原表，任一过期或歧义整句停止。中断后查合并表或原表的 `decisions`，沿用同一原事件重试。每条子回执带原表及原序号，不自动回写 GitHub。
 
 ### 复建 2026-12-23 七项清单
+
+`delivery:brief` 仅用于下列固定输入。研究 PR 合入后校验会拒绝制表，日常改用[单次短报](#手动启动与每日一份简报)。查已展示内容用原 ID 和受保护的原件。
 
 [首轮分流](delivery-first-run.md)之后，按[本轮公开输入](delivery-2026-12-23.json)核对[五项方向原卡](https://github.com/someblue/weibo-im/blob/25810f19fdb50ff8a5d93914c9e5b2f33030389d/docs/product/research/README.md)、[取回与补显](https://github.com/someblue/weibo-im/issues/72#issuecomment-8004802301)和[单会话隔离](https://github.com/someblue/weibo-im/issues/73#issuecomment-8004803142)。按上文初始化。若本地缺少研究提交，先执行 `git fetch --no-tags origin refs/pull/68/head` 并核对输入中的完整 SHA。
 

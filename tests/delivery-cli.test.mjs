@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { digest, project } from "../scripts/delivery/github.mjs";
 import { parseReply } from "../scripts/delivery/decisions.mjs";
+import { daily } from "../scripts/delivery/manager.mjs";
 
 function fixture(t, combined = false) {
   const home = mkdtempSync(join(tmpdir(), "delivery-cli-"));
@@ -42,6 +43,11 @@ function fixture(t, combined = false) {
     'const key=process.argv.at(-1).split("?")[0].slice("repos/example/test".length)',
     'if(process.env.OUTAGE && key==="/tags") process.exit(1)',
     'if(process.env.CHANGED_PR) data["/pulls"][0][0].head.sha="b".repeat(40)',
+    'if(process.env.MERGED) {',
+    '  const row=data["/issues"][0].at(-1), pr=data["/pulls"][0][0]',
+    '  row.state=pr.state="closed"; row.pull_request.merged_at=pr.merged_at="2026-01-02T00:00:00Z"',
+    '  pr.merge_commit_sha=data["/git/ref/heads/main"].object.sha',
+    '}',
     'if(process.env.NEW_MAIN) data["/git/ref/heads/main"].object.sha="c".repeat(40)',
     'if(process.env.CHANGED_T) data["/issues/comments"][0][1].body+="更新"',
     'if(process.env.CHANGED_P) data["/issues"][0][1].body="更新"',
@@ -56,8 +62,51 @@ function fixture(t, combined = false) {
     assert.equal(proc.status, 0, proc.stderr);
     return JSON.parse(proc.stdout);
   };
-  return { cli, result, home, revision };
+  const summary = (extra = {}) => spawnSync(process.execPath, ["scripts/delivery.mjs", "once", "--daily"],
+    { env: { ...env, ...extra, IM_MANAGER_TOKEN: "" }, encoding: "utf8" });
+  return { cli, result, home, revision, summary };
 }
+
+test("daily is a live, non-actionable view even after research merges or a proposal disappears", t => {
+  const { cli, result, revision, summary } = fixture(t, true);
+  assert.equal(cli("init").status, 0);
+  const first = summary();
+  assert.equal(first.status, 0);
+  assert.match(first.stdout, /全量 4\/4 开放[\s\S]*本机无可核实记录[\s\S]*仅离线验证提案 #5、#8/);
+  assert.match(first.stdout, /PR 检查 #9/);
+  const input = { pr: 9, revision, technical: result("show").sheet.rows.map(row =>
+    ({ number: row.number, plan: row.plan.hash, name: "验证" + row.number })) };
+  const { sheet } = result("prepare", input);
+  const event = { source: "owner-session", event: digest("partial"), sheet: sheet.id, reply: "同意 P2、T1" };
+  const partial = result("decide", event);
+  assert.doesNotMatch(daily(partial, [], { [sheet.id]: sheet }), /方向批准|离线验证批准/);
+  const view = summary().stdout;
+  assert.match(view, /产品方向待核 #3\n已表态.*仅离线验证批准 #5.*方向批准 #2/);
+  assert.match(view, /仅离线验证提案 #8 ·/);
+  const merged = { MERGED: "1", NEW_MAIN: "1" };
+  const after = summary(merged);
+  assert.equal(after.status, 0);
+  assert.match(after.stdout, /仅限原基线.*研究版本变化或关闭/);
+  assert.doesNotMatch(after.stdout, /批准|待本人批复|可回复|未送|事项变化|P2|T1/);
+  assert.equal(cli("prepare", input).status, 1);
+  assert.equal(cli("decide", { ...event, event: digest("other"), reply: "同意 P1、T2" }, merged).status, 1);
+  assert.deepEqual(result("decide", event, merged).result, partial.result);
+  assert.deepEqual(result("sheet", { id: sheet.id }).decisions, [partial.result]);
+  const changed = summary({ ...merged, CHANGED_P: "1", WITHDRAW: "1" });
+  assert.match(changed.stdout, /提案撤回或缺失.*范围或方案变化/);
+  const saved = result("show");
+  const outage = summary({ OUTAGE: "1" });
+  assert.equal(outage.status, 1);
+  assert.equal(outage.stdout, "");
+  assert.equal(result("show").at, saved.at);
+  assert.deepEqual(saved.work, []);
+  assert.equal(result("sheet", {}).sheets.filter(s => s.kind === "combined").length, 1);
+
+  const empty = fixture(t);
+  assert.equal(empty.cli("init", {}, { IM_MANAGER_TOKEN: "" }).status, 0);
+  assert.match(empty.summary({ WITHDRAW: "1" }).stdout, /补核技术方案 #5/);
+  assert.deepEqual(empty.result("show").sheet.rows, []);
+});
 
 test("isolated CLI round trip with read-only GitHub double and real process restarts", t => {
   const { cli, result } = fixture(t);

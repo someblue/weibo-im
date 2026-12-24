@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "delivery": "node scripts/delivery.mjs",
+    "delivery:daily": "node scripts/delivery.mjs once --daily",
     "delivery:brief": "node scripts/delivery.mjs prepare < docs/delivery-2026-12-23.json",
     "test:delivery": "node --test tests/delivery*.test.mjs",
     "dev": "node scripts/build-acp-bridges.mjs && next dev --hostname 127.0.0.1",

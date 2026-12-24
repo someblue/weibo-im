@@ -620,6 +620,19 @@ export class ImController {
     };
     return navigateQuote(reply, {
       messages, current, canReveal,
+      recoverExact: target => {
+        // An exact lookup may fill a hole in the already loaded history.
+        // Leave separate intervals, both cursors and unread state alone.
+        const view = this.snapshot.conversations[key];
+        const id = getMessageId(target);
+        if (reading || target.summaryOnly || !view.nextCursor || !view.pollAfter ||
+            !newerThan(id, view.nextCursor) || !newerThan(view.pollAfter, id) ||
+            view.messages.some(message => getMessageId(message) === id)) return;
+        this.patchView(key, {
+          messages: mergeMessages(view.messages, [target]),
+          backfillRevision: (view.backfillRevision ?? 0) + 1,
+        });
+      },
       probe: (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
         return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);

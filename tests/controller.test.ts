@@ -341,6 +341,60 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
   });
 
+  it("keeps only the recovered exact quote inside loaded history without replaying a mention", async () => {
+    const target = { ...message("2021", 8), group_chat_xinfo: { at: 1 } };
+    const reply = { ...message("2023"), quote: { id: String(target.id), text: "original", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [reply]), nextCursor: "2023" })
+      .mockResolvedValueOnce({ ...page("202", [message("2020", 7), message("2022", 9)]), nextCursor: "2020" });
+    await controller.selectConversation("group:202");
+    await controller.loadHistory();
+    const before = controller.getSnapshot().contacts;
+    const probe = vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValue({ messages: [message("2019", 6), target] });
+    const locate = () => controller.locateQuote(reply, new AbortController().signal, vi.fn());
+    expect(await locate()).toBe("2021");
+    expect(controller.getSnapshot().conversations["group:202"]).toMatchObject({
+      messages: [{ id: "2020" }, target, { id: "2022" }, { id: "2023" }],
+      nextCursor: "2020", pollAfter: "2023", hasMoreHistory: true,
+    });
+    expect(await locate()).toBe("2021");
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().contacts).toBe(before);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(transport.fetchPoll).not.toHaveBeenCalled();
+  });
+
+  it("leaves an exact quote below the loaded history cursor on its separate timeline", async () => {
+    const reply = { ...message("1013"), quote: { id: "98", text: "older", sender: "" } };
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValue({ messages: [message("98", 1)] });
+    const before = controller.getSnapshot();
+    expect(before.conversations["group:101"].nextCursor).toBe("99");
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("98");
+    expect(controller.getSnapshot()).toBe(before);
+  });
+
+  it.each(["cancel", "switch", "change account"])("discards a late exact quote after %s", async action => {
+    const reply = { ...message("1013"), quote: { id: "1011", text: "original", sender: "" } };
+    const pending = deferred<Awaited<ReturnType<typeof transport.fetchQuoteRecord>>>();
+    vi.spyOn(transport, "fetchQuoteRecord").mockReturnValueOnce(pending.promise);
+    const task = new AbortController();
+    const locating = controller.locateQuote(reply, task.signal, vi.fn());
+    if (action === "cancel") task.abort();
+    if (action === "switch") await controller.selectConversation("group:202");
+    if (action === "change account") {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "other", contacts, upstream: upstreamOk });
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101"), accountId: "other" });
+      await controller.refreshContacts();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.getSnapshot().accountId).toBe("other");
+    }
+    const current = controller.getSnapshot();
+    pending.resolve({ messages: [message("1011", 8)] });
+    expect(await locating).toBeNull();
+    expect(controller.getSnapshot()).toBe(current);
+  });
+
   it("opens the cited conversation and stops paging when its cited message arrives", async () => {
     vi.mocked(transport.fetchMessages).mockImplementation(async request =>
       request.maxMid

@@ -6,6 +6,7 @@ interface QuoteContext {
   messages(): WeiboMessage[];
   current(): boolean;
   canReveal(message: WeiboMessage): boolean;
+  recoverExact(message: WeiboMessage): void;
   probe(id: string, upstream: boolean, resolveReply: boolean): ReturnType<typeof fetchQuoteRecord>;
 }
 
@@ -19,7 +20,9 @@ async function revealExact(id: string, context: QuoteContext) {
   for (const upstream of [false, true]) {
     const { messages } = await context.probe(id, upstream, false);
     if (!context.current()) return null;
-    if (messages.some(visible)) {
+    const target = messages.find(visible);
+    if (target) {
+      context.recoverExact(target);
       return id;
     }
   }

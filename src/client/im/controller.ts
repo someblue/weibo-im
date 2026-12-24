@@ -33,6 +33,7 @@ export interface ConversationViewState {
   awaitingBodyId: string | null;
   /** A newer unread preview observed while polls own the active contact's counters. */
   unreadPreviewId: string | null;
+  groupPreview?: { id: string; unread: boolean; sender: string | null; pending?: WeiboMessage };
   initialUnreadCount: number;
   openingLatestId: string | null;
   /** A search-driven backward extension of this conversation's window is paging right now. */
@@ -199,12 +200,39 @@ function verifiesLatestPage(upstream: UpstreamStatus) {
   return upstream.status === "ok" && upstream.fetchedAt !== null && !upstream.cacheOnly;
 }
 
+function groupPreview(contact?: WeiboContact) {
+  if (!contact || contact.user.type !== 2 || contact.bannerFilter || !hasBody(contact.message) ||
+      contact.message.isSelf || isMessageRecalled(contact.message) ||
+      !Number.isSafeInteger(contact.unread_count) || contact.unread_count < 0) return;
+  const id = getMessageId(contact.message);
+  if (/^[1-9]\d*$/.test(id) && String(contact.message.mid ?? id) === id) {
+    return { id, unread: contact.unread_count > 0, sender: getMessageSenderId(contact.message) };
+  }
+}
+
+// Count just the identified arrival, never copy the aggregate onto the live
+// poll count. The body replaces this projection instead of counting twice.
+function withPendingUnread(snapshot: ImSnapshot) {
+  const key = snapshot.selectedKey;
+  const view = key ? snapshot.conversations[key] : undefined;
+  const preview = view?.groupPreview;
+  if (!preview?.pending || preview.id !== view?.unreadPreviewId) return snapshot;
+  const index = snapshot.contacts.findIndex(contact => getContactConversationKey(contact) === key);
+  const contact = snapshot.contacts[index];
+  if (!contact || getMessageId(contact.message) === preview.id) return snapshot;
+  const contacts = snapshot.contacts.slice();
+  contacts[index] = { ...contact, message: preview.pending, unread_count: contact.unread_count + 1,
+    hasMention: contact.hasMention || isMessageMention(preview.pending) };
+  return { ...snapshot, contacts };
+}
+
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", toastSession: null, readVerification: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
     selectedKey: null, conversations: {},
     contactsUpstream: null, messagesUpstream: null, upstream: EMPTY_UPSTREAM_SUMMARY,
   };
+  private displaySnapshot = this.snapshot;
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
@@ -232,7 +260,7 @@ export class ImController {
 
   constructor(private options: ControllerOptions) {}
 
-  getSnapshot = () => this.snapshot;
+  getSnapshot = () => this.displaySnapshot;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -311,6 +339,7 @@ export class ImController {
       ? this.snapshot.upstream
       : summary;
     this.snapshot = merged;
+    this.displaySnapshot = withPendingUnread(merged);
     this.listeners.forEach(listener => listener());
   }
 
@@ -472,8 +501,8 @@ export class ImController {
         this.resetAccount("账号已切换，已清除旧会话状态");
       }
       const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
-      // A contact refresh can lead the active history. Keep its current unread
-      // bound for receipts only. It has not counted or notified any poll rows.
+      // A contact refresh can lead the active history. Keep its total separate
+      // from the poll's counter until the actual body arrives.
       const selectedKey = this.snapshot.selectedKey;
       const active = selectedKey && this.snapshot.conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
@@ -482,7 +511,11 @@ export class ImController {
         const latest = active.messages.at(-1);
         const unreadPreviewId = id && (!latest || this.snapshot.messagesUpstream?.status !== "ok" ||
           newerThan(id, getMessageId(latest))) ? id : null;
-        if (active.unreadPreviewId !== unreadPreviewId) this.patchView(selectedKey, { unreadPreviewId });
+        const observed = groupPreview(preview);
+        if (active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
+            observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
+          this.patchView(selectedKey, { unreadPreviewId, groupPreview: observed });
+        }
       }
       const refreshedContacts = result.contacts.map(contact => {
         const key = getContactConversationKey(contact);
@@ -588,7 +621,8 @@ export class ImController {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
     this.cancelSelection();
     this.conversationAccess.set(key, ++this.accessSequence);
-    this.publish({ selectedKey: key });
+    // Once inactive, the contact itself owns the outstanding preview again.
+    this.publish({ selectedKey: key, contacts: this.displaySnapshot.contacts });
     return this.loadConversation();
   };
 
@@ -686,6 +720,7 @@ export class ImController {
     const cached = this.snapshot.conversations[key];
     this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
       pollAfter: cached?.pollAfter, unreadPreviewId: cached?.unreadPreviewId ?? null,
+      groupPreview: groupPreview(contact),
       hasMoreHistory: cached?.hasMoreHistory ?? false, loading: true, initialUnreadCount: openingUnread });
     try {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
@@ -872,6 +907,22 @@ export class ImController {
       const activeView = this.snapshot.conversations[key];
       const awaitingBodyId = pendingBody(activeView.awaitingBodyId, incoming, result.upstream);
       const unreadPreviewId = pendingBody(activeView.unreadPreviewId, incoming, result.upstream);
+      // Only the actual latest group page can certify already-read arrivals.
+      // An off-page bound needs the same zero-unread preview, never an ID alone.
+      const mid = result.readMid;
+      const preview = activeView.groupPreview;
+      const summary = result.leadingPreview;
+      const leading = summary?.summaryOnly && preview && getMessageId(summary) === preview.id &&
+        String(summary.mid ?? summary.id) === preview.id ? summary : undefined;
+      const healthy = isGroup && !priorContact?.bannerFilter && verifiesLatestPage(result.upstream) && !result.upstream.error;
+      const verified = healthy && mid && (!activeView.unreadPreviewId || newerThan(activeView.unreadPreviewId, mid)) &&
+        (incoming.some(message => getMessageId(message) === mid) || (leading && preview?.id === mid && !preview.unread));
+      // Eligibility of the displaced preview does not prove which history rows are read.
+      const pending = healthy && leading && preview?.unread && preview.id === unreadPreviewId &&
+        (!mid || newerThan(preview.id, mid)) && !activeView.awaitingBodyId &&
+        !leading.isSelf && !isMessageRecalled(leading) &&
+        preview.sender && getMessageSenderId(leading) === preview.sender && !previousRows.has(preview.id)
+        ? leading : undefined;
       const fresh = incoming.filter(message => {
         // Rows filling the opening gap were already counted in the contact summary.
         if (activeView.awaitingBodyId && !newerThan(getMessageId(message), activeView.awaitingBodyId)) return false;
@@ -894,7 +945,7 @@ export class ImController {
       this.latestPageVerified = verifiesLatestPage(result.upstream);
       const recheckRead = this.recheckReadAfterPoll && this.latestPageVerified;
       if (recheckRead) this.recheckReadAfterPoll = false;
-      if (recheckRead || messages !== before || activeView.error !== null || upstreamChanged ||
+      if ((pending && !preview?.pending) || recheckRead || messages !== before || activeView.error !== null || upstreamChanged ||
           awaitingBodyId !== activeView.awaitingBodyId || unreadPreviewId !== activeView.unreadPreviewId ||
           pollAfter !== activeView.pollAfter || gapChanged || olderCursor) {
         this.publish({
@@ -902,12 +953,16 @@ export class ImController {
           conversations: {
             ...this.snapshot.conversations,
             [key]: { ...activeView, messages, awaitingBodyId, unreadPreviewId, error: null, pollAfter, pollGap: gap,
+              groupPreview: pending && preview ? { ...preview, pending } : preview,
               ...(recovered.length && messages !== before ? { backfillRevision: (activeView.backfillRevision ?? 0) + 1 } : {}),
               ...(olderCursor ? { nextCursor: olderCursor, hasMoreHistory: true } : {}) },
           },
         });
       }
-      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message));
+      // This concerns forward progress only, not late holes inside a previously opened page.
+      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message) &&
+        !(verified && activeView.pollAfter && newerThan(getMessageId(message), activeView.pollAfter) &&
+          !newerThan(getMessageId(message), mid)));
       const summaryId = priorContact && getMessageId(priorContact.message);
       const uncounted = priorContact?.bannerFilter?.enabled && summaryId && /^\d+$/.test(summaryId)
         ? received.filter(message => BigInt(getMessageId(message)) > BigInt(summaryId) ||
@@ -923,6 +978,7 @@ export class ImController {
       }
       const currentContact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       if (currentContact) {
+        if (pending && !preview?.pending) this.notify(currentContact, pending, toastSession, "partial-summary");
         for (const message of incoming) {
           const pending = this.awaitingGroupNotice.get(key + ":" + (message.mid ?? message.id));
           if (message.groupNotice && pending) this.notify(currentContact, message, pending.toastSession);
@@ -1077,10 +1133,11 @@ export class ImController {
     const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
     const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
     const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
+    const muted = rules ? rules.mode !== "all" : contact.isMuted;
     // An incomplete summary may omit the sender, a mention, or a server marker. Only
     // consume it when it identifies a positive hit; a later full history can still notify.
     if (source === "partial-summary" && (!getMessageSenderId(message) ||
-        (!allowedMention && !exception && (rules?.mode !== "all" || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
+        (!allowedMention && !exception && (muted || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
         !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {
@@ -1092,7 +1149,7 @@ export class ImController {
     this.notified.add(identity);
     if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
     if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
-        ((rules ? rules.mode !== "all" : contact.isMuted) && !exception))) return;
+        (muted && !exception))) return;
     const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();
     if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });

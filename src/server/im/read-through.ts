@@ -1,7 +1,7 @@
 import { historyProgress } from "@/server/store/history-state";
 import { singleFlight } from "./history-queue";
 import {
-  GROUP_HISTORY_PAGE_LIMIT, fetchAndStorePage, historyPage, messageIdOf, messagesScope, toUpsert, visibleMessage,
+  GROUP_HISTORY_PAGE_LIMIT, fetchAndStorePage, historyPage, messageIdOf, messagesScope, storedPayload, toUpsert, visibleMessage, type PageOutcome,
 } from "./history";
 export { visibleMessage } from "./history";
 import { offlineAttachments } from "@/server/backup/history";
@@ -300,6 +300,8 @@ export interface ReadMessagesParams {
 }
 
 export interface ReadMessagesResult {
+  readMid?: string;
+  leadingPreview?: WeiboMessage;
   conversationKey: ConversationKey;
   messages: WeiboMessage[];
   hasMore: boolean;
@@ -322,7 +324,8 @@ function historyWindow(
   accountId: string,
   conversationKey: string,
   before: bigint | null,
-  count: number
+  count: number,
+  onLeadingPreview?: (row: StoredWindowRow) => void
 ): StoredWindowRow[] {
   const rows = selectMessageWindow(accountId, conversationKey, before, count);
   if (!rows.length) return rows;
@@ -335,6 +338,7 @@ function historyWindow(
   if (before === null && top.summaryOnly) {
     const head = historyProgress(accountId, conversationKey)?.head;
     if (head && BigInt(head) < lower) {
+      onLeadingPreview?.(top);
       return historyWindow(accountId, conversationKey, BigInt(head) + BigInt(1), count);
     }
   }
@@ -423,6 +427,7 @@ export async function readMessages(
 
   let failure: WeiboApiError | null = null;
   let shortPageHint = false;
+  let readPage: PageOutcome["readPage"];
   let stalled = false;
   // A store-only read is not evidence about upstream either way, so it must not clear or
   // extend the failure streak the log tracks.
@@ -458,6 +463,7 @@ export async function readMessages(
         }
         return pageOutcome;
       });
+      if (params.background && params.isGroup && beforeOrd === null) readPage = outcome.readPage;
       stalled = beforeOrd !== null && outcome.minOrd === null;
       shortPageHint = outcome.shortPage;
     } catch (error: unknown) {
@@ -473,7 +479,16 @@ export async function readMessages(
       fetchedAtSeconds(scope) !== null;
   }
 
-  const storedWindow = () => historyWindow(session.accountId, conversationKey, beforeOrd, params.count);
+  let leadingPreview: WeiboMessage | undefined;
+  const storedWindow = () => historyWindow(session.accountId, conversationKey, beforeOrd, params.count, row => {
+    // The old latest window would have delivered this exact summary. It is
+    // eligible for notification, never for rendering or advancing the cursor.
+    if (!readPage) return;
+    const raw = storedPayload(row.rawJson, row.messageId);
+    if (raw && (raw.gid === undefined || String(raw.gid) === params.id)) {
+      leadingPreview = visibleMessage(row, session.ownUserId) ?? undefined;
+    }
+  });
   // A legacy cache without page evidence is still readable offline. Do not
   // manufacture an interval or suppress the next upstream attempt.
   const localOnly = failure && (beforeOrd === null || !listRanges(session.accountId, conversationKey).length);
@@ -528,7 +543,16 @@ export async function readMessages(
 
   const upstream = upstreamStatusFor(scope, failure);
   if (beforeOrd === null && !fetchPage) upstream.cacheOnly = true;
+  // A local window can include cached or concurrently replaced rows. Only a
+  // poll projecting the actual response may carry that response's read bound.
+  let exactPage = false;
+  if (readPage && !failure && window.length && readPage.rows.length === window.length) {
+    const raw = new Map(readPage.rows.map(row => [row.messageId, row.rawJson]));
+    exactPage = window.every(row => !row.summaryOnly && raw.get(row.messageId) === row.rawJson);
+  }
   return {
+    readMid: exactPage ? readPage?.mid : undefined,
+    leadingPreview: exactPage ? leadingPreview : undefined,
     conversationKey,
     messages: projectWindow(session, conversationKey, window),
     hasMore,
@@ -568,6 +592,8 @@ export async function readLatestMessages(
   const poll: ReadPollResult = {
     conversationKey: result.conversationKey,
     newMessages: result.messages,
+    readMid: result.readMid,
+    leadingPreview: result.leadingPreview,
     upstream: result.upstream,
   };
   if (!result.nextCursor || result.upstream.status !== "ok") return poll;

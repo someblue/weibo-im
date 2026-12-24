@@ -344,6 +344,7 @@ export async function fetchPoll(params: {
   assertIdentity(payload, params.expectedAccountId, expectedConversationKey);
   const upstream = assertEnvelope(payload);
   assertMessageList(payload.newMessages);
+  if (payload.leadingPreview !== undefined) assertMessageList([payload.leadingPreview]);
   if (payload.backfill !== undefined) {
     assertMessageList(payload.backfill?.messages);
     const cursor = payload.backfill.resumeAfter;
@@ -376,6 +377,9 @@ export async function fetchPoll(params: {
     accountId,
     conversationKey,
     newMessages: Array.isArray(payload.newMessages) ? payload.newMessages : [],
+    readMid: params.isGroup && typeof payload.readMid === "string" && /^[1-9]\d{0,18}$/.test(payload.readMid)
+      ? payload.readMid : undefined,
+    leadingPreview: params.isGroup ? payload.leadingPreview : undefined,
     backfill: payload.backfill,
     olderCursor: payload.olderCursor,
     upstream,

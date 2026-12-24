@@ -107,12 +107,14 @@ const messageIdFields = new Set(["id", "mid", "gid", "recipient_id", "from_uid",
 
 // Keep ordinary numbers compatible with existing consumers. Recover large integer IDs from
 // the original JSON token, and retain noncanonical tokens for the identifier validator to reject.
-function parseMessageJson(text: string, onDuplicateKeys?: () => void): unknown {
+function parseMessageJson(text: string, onDuplicateKeys?: () => void, readBoundary = false): unknown {
   let parsedKeys = 0;
   // Array elements are visited before their parent key is known. Retain their exact
   // numeric tokens only for attachment arrays, leaving unrelated JSON unchanged.
   const tokens = new WeakMap<unknown[], Map<string, string>>();
   const result = JSON.parse(text, function (this: unknown, key, value, context?: { source?: string }) {
+    // Trust the integer token, never a rounded number or the result of coercing 4.0 / 4e0.
+    if (readBoundary && key === "last_read_mid" && typeof value === "number") return context?.source ?? null;
     if (Array.isArray(this) && typeof value === "number" && context?.source &&
         (!Number.isSafeInteger(value) || String(value) !== context.source)) {
       const entries = tokens.get(this) ?? new Map<string, string>();
@@ -250,7 +252,7 @@ export async function setGroupLike(cookie: string, gid: string, mid: string, sel
   if ((receipt as Record<string, unknown>).result !== true) throw new UpstreamProtocolError("微博未确认点赞状态");
 }
 
-export async function fetchRawMessages(
+export async function fetchRawMessagePage(
   cookie: string,
   params: {
     id: string;
@@ -260,13 +262,24 @@ export async function fetchRawMessages(
     signal?: AbortSignal;
   },
   timeoutMilliseconds = 8000
-): Promise<RawWeiboMsg[]> {
+): Promise<{ messages: RawWeiboMsg[]; readMid?: string }> {
   const targetUrl = params.isGroup
     ? buildGroupMessagesUrl(params.id, params.count, params.maxMid)
     : buildDirectMessagesUrl(params.id, params.count, params.maxMid);
 
-  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined, readMessageJson, params.signal);
-  return extractMessages(payload, params.isGroup, params.id);
+  const latestGroup = params.isGroup && params.maxMid === "0";
+  let ambiguous = false;
+  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined,
+    latestGroup ? async response => parseMessageJson(await response.text(), () => { ambiguous = true; }, true) : readMessageJson,
+    params.signal);
+  const messages = extractMessages(payload, params.isGroup, params.id);
+  const readMid = latestGroup && !ambiguous
+    ? referenceId((payload as Record<string, unknown>).last_read_mid) : undefined;
+  return { messages, readMid };
+}
+
+export async function fetchRawMessages(...args: Parameters<typeof fetchRawMessagePage>) {
+  return (await fetchRawMessagePage(...args)).messages;
 }
 
 /** Detail may lack the history sender profile. Never overwrite a full history row with it. */

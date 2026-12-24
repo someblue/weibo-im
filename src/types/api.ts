@@ -68,6 +68,10 @@ export interface PollResponse {
   accountId: string;
   conversationKey: ConversationKey;
   newMessages: WeiboMessage[];
+  /** Exact group read bound for this fresh latest page only. Never applies to backfill. */
+  readMid?: string;
+  /** Separate from newMessages: the preview is not a delivered history body. */
+  leadingPreview?: WeiboMessage;
   /** Older local rows recovered across a poll gap. These must not trigger live alerts. */
   backfill?: { messages: WeiboMessage[]; resumeAfter: string | null; gap?: PollGap };
   /** Raw boundary when polling an initially empty view. */

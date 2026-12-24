@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { GET as contactsRoute } from "@/app/api/weibo/contacts/route";
 import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
 import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { ImController } from "@/client/im/controller";
@@ -105,6 +106,89 @@ it("keeps a leading contact snapshot separate from the latest history window unt
     expect(confirmed.newMessages.at(-1)?.summaryOnly).toBeFalsy();
     expect(status().connected).toBe(true);
   } finally { vi.useRealTimers(); }
+});
+
+it.each([
+  { boundary: 4, unread: 1, expected: [5] },
+  { boundary: "3", unread: 2, expected: [4, 5] },
+  { boundary: 1, unread: 4, expected: [2, 3, 4, 5] },
+  { boundary: "5", unread: 0, expected: [] },
+  { boundary: undefined, unread: 1, expected: [2, 3, 4, 5] },
+  { boundary: 4, unread: 1, mentionOnly: 3, expected: [] },
+  { boundary: 4, unread: 1, mentionOnly: 5, expected: [5] },
+])("separates recovered group bodies from arrivals ($boundary, @$mentionOnly)", async ({
+  boundary, unread, expected, mentionOnly,
+}) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  let head = 1;
+  let reads = 0;
+  const alerts: number[] = [];
+  const history = [1, 2, 3, 4, 5].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
+    ...(n === (mentionOnly ?? 3) ? { group_chat_xinfo: { at: 1 } } : {}) }));
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.startsWith("/api/weibo/contacts")) return contactsRoute();
+    if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
+    if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
+    if (input === "/api/weibo/read") {
+      reads++;
+      return Response.json({ ok: true, accountId: account, conversationKey: key });
+    }
+    if (input.includes("contacts.json")) return Response.json({ contacts: [
+      { user: { id: group.id, type: 2, name: "group" }, message: history[head === 1 ? 0 : 4],
+        unread_count: head === 1 || reads ? 0 : unread },
+    ] });
+    return Response.json({ messages: history.slice(0, head).reverse(), last_read_mid: head === 1 ? 1 : boundary });
+  });
+  const controller = new ImController({
+    settings: { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: !!mentionOnly },
+    onToast: toast => alerts.push(Number(toast.body.split("body-").at(-1))),
+  });
+  try {
+    controller.start();
+    const view = () => controller.getSnapshot().conversations[key];
+    const contact = () => controller.getSnapshot().contacts[0];
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(view().messages.map(m => m.id)).toEqual(["1"]);
+    head = 4; // The 12s contacts refresh commits preview 5 before the active poll.
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(alerts).toEqual(expected);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(view().messages.map(m => m.id)).toEqual(["1", "2", "3", "4"]);
+    expect(searchMessages(session, { query: "body-", conversationKey: key, count: 10 })
+      .map(hit => hit.message.id).filter(id => ["2", "3", "4"].includes(String(id))).sort()).toEqual(["2", "3", "4"]);
+    expect(alerts).toEqual(expected);
+    const count = boundary === undefined ? 4 : unread;
+    expect(contact()).toMatchObject({ unread_count: count, hasMention: expected.includes(mentionOnly ?? 3) });
+    await controller.acknowledge();
+    expect(reads).toBe(0);
+    head = 5;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(alerts).toEqual(expected);
+    expect(contact().unread_count).toBe(count);
+    await controller.acknowledge();
+    await controller.acknowledge();
+    expect(reads).toBe(unread ? 1 : 0);
+    expect(contact().unread_count).toBe(0);
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["", undefined], [',"last_read_mid":4.0', undefined], [',"last_read_mid":4e0', undefined],
+  [',"last_read_mid":"04"', undefined], [',"last_read_mid":2,"last_read_mid":4', undefined],
+  [',"last_read_mid":9007199254740993', "9007199254740993"],
+] as const)("only carries exact group read tokens on fresh polls (%s)", async (field, expected) => {
+  const id = "9007199254740993";
+  const messages = [{ ...row(4), id, mid: id, gid: group.id }];
+  vi.stubGlobal("fetch", async () => new Response(`{"messages":${JSON.stringify(messages)}${field}}`));
+  const poll = () => readLatestMessages(session, group);
+  const fresh = await poll();
+  expect(fresh.newMessages.map(m => m.id)).toEqual([id]);
+  expect(fresh.readMid).toBe(expected);
+  expect((await poll()).readMid).toBeUndefined();
 });
 
 it.each([26, 46, 367])("brings a burst of %i rows back into the open conversation without replaying alerts", async total => {

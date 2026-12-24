@@ -225,6 +225,38 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).toHaveBeenCalledOnce();
   });
 
+  it("keeps an independently notified preview unread across a switch until the body arrives", async () => {
+    await controller.acknowledge();
+    vi.mocked(transport.postRead).mockClear();
+    const target = { ...message("1015", 12), sender_id: 202 };
+    const older = message("1014", 11);
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], message: target, unread_count: 1 }, contacts[1]] });
+    await controller.refreshContacts();
+    const poll = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,
+      upstream: upstreamOk, readMid: "1014" };
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, newMessages: [older],
+      leadingPreview: { ...target, summaryOnly: true } });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(toasts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.stringContaining("1015") }));
+    await controller.selectConversation("group:202");
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 1, message: { id: "1015" } });
+    const counts: number[] = [];
+    const unsubscribe = controller.subscribe(() => counts.push(controller.getSnapshot().contacts[0].unread_count));
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [older]));
+    await controller.selectConversation("group:101");
+    unsubscribe();
+    expect(new Set(counts)).toEqual(new Set([1]));
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll, newMessages: [older, target] });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(1);
+    expect(toasts).toHaveBeenCalledOnce();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
   it.each(["rollback", "body"])("waits to acknowledge a leading active preview until %s", async outcome => {
     const latest = message("1015", 12);
     const refresh = async (preview: WeiboMessage) => {

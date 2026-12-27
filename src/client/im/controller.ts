@@ -306,9 +306,9 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
-  // Only rows reprojected during this request. Older neighbours can be
-  // protected from overwrite without withholding a valid receipt.
-  private readonly pollProjections = new Map<string, "read" | "history">();
+  // Search changes since this page was requested. A row that was only a
+  // neighbour when the page arrived can become the read target afterwards.
+  private readonly unverifiedProjections = new Map<string, "read" | "history">();
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private refreshingFilterKey: string | null = null;
@@ -448,7 +448,7 @@ export class ImController {
   private cancelSelection() {
     this.generation += 1;
     this.latestPageVerified = false;
-    this.pollProjections.clear();
+    this.unverifiedProjections.clear();
     this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
     this.requests.clear();
@@ -815,8 +815,8 @@ export class ImController {
     for (const row of accepted) {
       const id = getMessageId(row);
       if (targets.has(id)) this.latestPageVerified = false;
-      if (this.requests.has("poll") && this.pollProjections.get(id) !== "read") {
-        this.pollProjections.set(id, targets.has(id) ? "read" : "history");
+      if (this.unverifiedProjections.get(id) !== "read") {
+        this.unverifiedProjections.set(id, targets.has(id) ? "read" : "history");
       }
     }
     this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
@@ -1042,7 +1042,7 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
     this.latestPageVerified = false;
-    this.pollProjections.clear();
+    this.unverifiedProjections.clear();
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
@@ -1057,21 +1057,25 @@ export class ImController {
       const activeView = this.snapshot.conversations[key];
       let latestPage = result.newMessages;
       let recovered = result.backfill?.messages ?? [];
-      if (this.pollProjections.size) {
+      if (this.unverifiedProjections.size) {
         const filter = priorContact?.bannerFilter;
         const targets = readTargets(activeView, filter);
         const stale = new Set<string>();
         for (const row of [...latestPage, ...recovered]) {
           const id = getMessageId(row);
-          if (this.pollProjections.has(id) && !areStructurallyEqual(previousRows.get(id), row)) stale.add(id);
+          if (this.unverifiedProjections.has(id) && !areStructurallyEqual(previousRows.get(id), row)) stale.add(id);
         }
         // A filter or deletion can change which body will be observed. Check
         // both ends of the race before transferring any cursor or read state.
         const delivered = new Set(latestPage.map(getMessageId));
         const visible = newestId(latestPage.filter(row => !stale.has(getMessageId(row)) && !hidesBanner(filter, row)));
-        for (const [id, role] of this.pollProjections) {
+        for (const [id, role] of this.unverifiedProjections) {
+          if (delivered.has(id) && !stale.has(id)) {
+            this.unverifiedProjections.delete(id);
+            continue;
+          }
           if (role === "history" && !targets.has(id)) continue;
-          if (stale.has(id) || (!delivered.has(id) && (!visible || !newerThan(visible, id)))) return;
+          if (stale.has(id) || !visible || !newerThan(visible, id)) return;
         }
         latestPage = latestPage.filter(row => !stale.has(getMessageId(row)));
         recovered = recovered.filter(row => !stale.has(getMessageId(row)));
@@ -1180,10 +1184,7 @@ export class ImController {
       if (current()) this.patchView(key, { error: message });
     } finally {
       if (current()) this.schedulePoll();
-      if (this.requests.get("poll") === request) {
-        this.requests.delete("poll");
-        this.pollProjections.clear();
-      }
+      if (this.requests.get("poll") === request) this.requests.delete("poll");
     }
   }
 
@@ -1201,7 +1202,10 @@ export class ImController {
         typeof document === "undefined" || document.visibilityState !== "visible") return;
     // Read receipts have no message ID. Recheck the rendered head after the
     // active poll settles instead of replaying this visibility result.
-    if (!manual && !this.latestPageVerified) {
+    // A filter can expose a corrected body after a different row was
+    // verified. Only a matching page may carry that proof across the change.
+    if (!manual && (!this.latestPageVerified || (this.unverifiedProjections.size &&
+        [...readTargets(view, contact.bannerFilter)].some(id => id && this.unverifiedProjections.has(id))))) {
       this.recheckReadAfterPoll = true;
       return;
     }

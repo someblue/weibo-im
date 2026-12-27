@@ -338,3 +338,112 @@ test("deleting a row at the live window boundary cannot bring back a deleted nei
   await expect(page.getByTestId("message-6")).toHaveCount(0);
   await expect(page.getByTestId("message-4")).toHaveCount(1);
 });
+
+test("a search jump checks the same long window it renders, including neighbours and the return anchor", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const saved = Array.from({ length: 300 }, (_, i) => ({
+    id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+    ...(i === 259 ? { kind: "join-notice" as const, type: 322, sub_type: 101,
+      banner: { key: "known:join", kind: "known" as const, code: "322/101", label: "成员加入" } } : {}),
+  }));
+  const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: saved[299], unread_count: 0,
+    bannerFilter: { enabled: true, keys: ["known:join"] } };
+  await setupDeterministicMocks(page, { contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [contact] },
+    savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: saved.slice(), hasMore: false, nextCursor: null } } });
+  const checked = new Set<string>();
+  page.on("request", request => {
+    if (request.url().endsWith("/api/weibo/timeline") && request.method() === "POST") {
+      for (const id of request.postDataJSON().ids) checked.add(id);
+    }
+  });
+  const row = (id: number) => page.getByTestId("message-" + id);
+  const input = page.getByTestId("message-search-input");
+  const select = async (id: number, change?: () => void) => {
+    await input.fill("sample " + id);
+    const hit = page.locator('[data-testid="message-search-result"][data-message-id="' + id + '"]');
+    await expect(hit).toBeVisible();
+    checked.clear();
+    change?.();
+    await hit.click();
+    await expect.poll(() => checked.has(String(id))).toBe(true);
+    await expect(row(id)).toBeInViewport();
+  };
+  const checkMounted = async () => {
+    const ids = await page.locator("[data-message-kind]").evaluateAll(elements =>
+      elements.map(e => e.getAttribute("data-testid")!.slice("message-".length)));
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.length).toBeLessThanOrEqual(240);
+    expect(ids.filter(id => !checked.has(id))).toEqual([]);
+  };
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  await select(41);
+  await checkMounted();
+  const offset = () => row(41).evaluate(element =>
+    element.getBoundingClientRect().top - element.closest('[role="log"]')!.getBoundingClientRect().top);
+  const original = await offset();
+  await select(61, () => {
+    saved[58] = { ...saved[58], text: "updated adjacent 59" };
+    saved.splice(59, 1);
+  });
+  await checkMounted();
+  await expect(row(59)).toContainText("updated adjacent 59");
+  await expect(row(60)).toHaveCount(0);
+  const back = page.getByRole("button", { name: "返回原位置" });
+  checked.clear();
+  await back.click();
+  await expect.poll(async () => Math.abs(await offset() - original)).toBeLessThan(3);
+  await checkMounted();
+  // Removing the window's end ID during a stationary refresh must not
+  // silently replace the whole reading window with the latest 240 rows.
+  const end = await page.locator("[data-message-kind]").last().getAttribute("data-testid");
+  saved.splice(saved.findIndex(row => "message-" + row.id === end), 1);
+  await expect(page.getByTestId("message-search")).toContainText("298 条");
+  await expect(page.getByTestId(end!)).toHaveCount(0);
+  await expect(row(41)).toBeInViewport();
+  expect(Math.abs(await offset() - original)).toBeLessThan(3);
+  await select(175);
+  await checkMounted();
+  // Closing the temporary reveal restores the filtered window. Its first
+  // row was just outside the window containing the banner.
+  const edge = saved.at(-241)!.id;
+  await select(260, () => { saved.splice(-241, 1); });
+  await checkMounted();
+  await input.press("Escape");
+  await expect(row(260)).toHaveCount(0);
+  await expect(row(Number(edge))).toHaveCount(0);
+  await checkMounted();
+  await expect(row(60)).toHaveCount(0);
+});
+
+test("retry after a failed jump to latest repeats that destination across nested search visits", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const saved = Array.from({ length: 115 }, (_, i) => ({
+    id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+  }));
+  await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: saved.slice(-20), hasMore: true, nextCursor: "96" } } });
+  const row = (id: number) => page.getByTestId("message-" + id);
+  const input = page.getByTestId("message-search-input");
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  for (const id of [41, 88]) {
+    await input.fill("sample " + id);
+    await page.getByTestId("message-search-result").click();
+    await expect(row(id)).toBeInViewport();
+  }
+  await input.press("Escape");
+  await page.route("**/api/weibo/timeline", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.getByTitle("回到最新消息").click();
+  const retry = page.getByRole("button", { name: "返回失败，重试" });
+  await expect(retry).toBeVisible();
+  await expect(row(88)).toBeInViewport();
+  saved[114] = { ...saved[114], text: "updated latest" };
+  await retry.click();
+  await expect(row(115)).toBeInViewport();
+  await expect(row(115)).toContainText("updated latest");
+  await expect(row(41)).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
+});

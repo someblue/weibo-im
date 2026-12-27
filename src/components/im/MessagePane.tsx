@@ -59,7 +59,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { useTimeline, type ReconcileSearchWindow } from "@/client/im/useTimeline";
+import { timelineMessages, useTimeline, type ReconcileSearchWindow } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -229,8 +229,8 @@ export const MessagePane = React.memo(function MessagePane({
   const [reveal, setReveal] = useState<{
     scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
   } | null>(null);
-  const messages = useMemo(() => filter?.enabled ? history.filter(m => !hidesBanner(filter, m) ||
-    (!m.summaryOnly && reveal?.scope === scope && reveal.id === getMessageId(m))) : history, [filter, history, reveal, scope]);
+  const revealId = reveal?.scope === scope ? reveal.id : undefined;
+  const messages = useMemo(() => timelineMessages(history, filter, revealId), [filter, history, revealId]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -343,8 +343,13 @@ export const MessagePane = React.memo(function MessagePane({
     () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
-  const refreshVisible = useEffectEvent((signal: AbortSignal) =>
-    timeline.refreshVisible(renderedWindow.messages, signal));
+  const refreshVisible = useEffectEvent(async (signal: AbortSignal) => {
+    const end = historyEndId ?? renderEndMessageId;
+    const next = await timeline.refreshVisible(end, revealId, signal);
+    if (signal.aborted || next === undefined || next === end) return;
+    setRenderWindowState(current => current.conversationKey === conversationKey && current.endMessageId === end
+      ? { conversationKey, endMessageId: next } : current);
+  });
   const observedRevision = useRef<string | undefined>(undefined);
   const revision = search.page?.revision;
   useEffect(() => {
@@ -1006,7 +1011,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!page && !timeline.returnLabel && messages.length === 0) return;
     const source = event.currentTarget;
     quote.cancel();
-    if (timeline.searchTrip && !await timeline.back(true)) return;
+    if (timeline.searchTrip && !await timeline.back("latest")) return;
     timeline.latest();
     advanceScrollIntent("explicit-bottom");
     stopHistoryAdjustment();
@@ -1016,18 +1021,10 @@ export const MessagePane = React.memo(function MessagePane({
       id: "messages-end", block: "end", reason: "explicit-bottom",
       focus: event.detail === 0 ? { destination: "latest", source } : undefined,
     };
-    if (page) {
-      queueScrollTarget(target);
-      setRenderWindowState({ conversationKey, endMessageId: null });
-      setReveal(null);
-      return;
-    }
-    if (renderedWindow.end === messages.length) {
-      applyScrollTarget(target);
-      return;
-    }
-    queueScrollTarget(target);
-    setWindowEnd(messages.length - 1);
+    setRenderWindowState({ conversationKey, endMessageId: null });
+    setReveal(null);
+    if (page || renderedWindow.end !== messages.length) queueScrollTarget(target);
+    else applyScrollTarget(target);
   };
 
   const handleCloseSearch = useCallback(() => {
@@ -1066,7 +1063,7 @@ export const MessagePane = React.memo(function MessagePane({
     const source = event.currentTarget;
     const position = await timeline.back();
     if (position) {
-      setRenderWindowState({ conversationKey, endMessageId: null });
+      setRenderWindowState({ conversationKey, endMessageId: position.endMessageId ?? null });
       const focus: ReadingFocus | undefined = event.detail === 0
         ? { destination: position.fromSearch ? "message" : "quote", source } : undefined;
       setReveal(position.id ? { scope, id: position.id, offset: position.offset, reason: "return", focus } : null);
@@ -1099,20 +1096,25 @@ export const MessagePane = React.memo(function MessagePane({
     });
     const originId = anchor && getMessageId(anchor);
     const row = originId ? document.getElementById(messageDomId(originId)) : null;
-    const origin = originId && row && top !== undefined
-      ? { id: originId, offset: row.getBoundingClientRect().top - top, fromSearch: true }
-      : { id: null, fromSearch: true };
+    const origin = {
+      id: originId ?? null, fromSearch: true, endMessageId: historyEndId ?? renderEndMessageId,
+      offset: row && top !== undefined ? row.getBoundingClientRect().top - top : undefined,
+    };
     searchJump.current?.abort();
     const jump = new AbortController();
     searchJump.current = jump;
     void visit(id, origin, jump.signal, { text: hit.text, revision: search.page.revision }).then(found => {
       if (jump.signal.aborted) return;
-      if (found) setReveal({ scope, id, reason: "search-result" });
-      else refreshSearch();
+      if (!found) return refreshSearch();
+      stopHistoryAdjustment();
+      setPinnedToBottom(false, "search-result");
+      setRenderWindowState({ conversationKey, endMessageId: found.endMessageId });
+      setReveal({ scope, id, reason: "search-result" });
     }).catch(() => {
       if (!jump.signal.aborted) refreshSearch();
     });
-  }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch]);
+  }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch, historyEndId,
+    renderEndMessageId, conversationKey, stopHistoryAdjustment, setPinnedToBottom]);
 
   const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
@@ -1699,8 +1701,9 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
       {timeline.returnLabel && (
-        <Button type="button" size="sm" variant="outline" onClick={handleReturn}
-          className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.returnFailed ? "返回失败，重试" : timeline.returnLabel}</Button>
+        <Button type="button" size="sm" variant="outline"
+          onClick={timeline.failedReturn === "latest" ? handleScrollToBottom : handleReturn}
+          className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.failedReturn ? "返回失败，重试" : timeline.returnLabel}</Button>
       )}
       {(showScrollBottom || page || timeline.returnLabel) && (
         <Button

@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { getMessageSearchText } from "@/domain/im/search";
 import { areStructurallyEqual } from "@/domain/im/structural-equality";
-import { hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
-import { getMessageId, MESSAGE_RENDER_WINDOW_SIZE, mergeMessages } from "@/domain/im/message";
+import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
+import { getBoundedMessageWindow, getMessageId, MESSAGE_RENDER_WINDOW_SIZE, mergeMessages } from "@/domain/im/message";
 import type { WeiboMessage } from "@/types/im";
 import { fetchSearchRevision, fetchTimeline, fetchTimelineWindow, type TimelinePage } from "./transport";
 
@@ -11,6 +11,7 @@ export interface ReadingPosition {
   id: string | null;
   offset?: number;
   fromSearch?: boolean;
+  endMessageId?: string | null;
 }
 
 type Frame = { page: TimelinePage | null; position: ReadingPosition };
@@ -22,12 +23,46 @@ function applyChanges(rows: WeiboMessage[], changes: Changes) {
   return changes.size ? rows.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) : rows;
 }
 
-function readingWindow(rows: WeiboMessage[], anchor: number) {
-  // The pane keeps the tail mounted when it already contains the anchor.
-  const end = anchor >= rows.length - MESSAGE_RENDER_WINDOW_SIZE
-    ? rows.length : anchor + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2) + 1;
-  const start = Math.max(0, end - MESSAGE_RENDER_WINDOW_SIZE);
-  return { start, window: rows.slice(start, start + MESSAGE_RENDER_WINDOW_SIZE) };
+type ReturnTarget = "previous" | "latest";
+type WindowTarget = Pick<ReadingPosition, "id" | "endMessageId"> & { revealId?: string };
+
+export function timelineMessages(rows: WeiboMessage[], filter?: BannerFilter, revealId?: string) {
+  return filter?.enabled ? rows.filter(row => !hidesBanner(filter, row) ||
+    (!row.summaryOnly && revealId === getMessageId(row))) : rows;
+}
+
+// Resolve the same visible rows and stable end ID that the pane will mount.
+// A new jump centers its target. A return preserves the original window if
+// it still contains the reading anchor. A missing anchor falls forward first.
+function readingWindow(rows: WeiboMessage[], changes: Changes, target: WindowTarget, filter?: BannerFilter) {
+  const messages = applyChanges(rows, changes);
+  const visible = timelineMessages(messages, filter, target.revealId);
+  const resolve = (id: string | null, preferPrevious: boolean) => {
+    if (!id || visible.some(row => getMessageId(row) === id)) return id;
+    const ids = new Set(visible.map(getMessageId));
+    const index = Math.max(0, rows.findIndex(row => getMessageId(row) === id));
+    const before = rows.slice(0, index).reverse(), after = rows.slice(index);
+    const next = (preferPrevious ? before.concat(after) : after.concat(before)).find(row => ids.has(getMessageId(row)));
+    return next ? getMessageId(next) : null;
+  };
+  const id = resolve(target.id, false);
+  // Losing an explicit end must not switch a reader to the live tail.
+  let endMessageId = target.endMessageId === undefined ? undefined : resolve(target.endMessageId, true);
+  let window = getBoundedMessageWindow(visible, endMessageId ?? null);
+  if (id && (endMessageId === undefined || !window.messages.some(row => getMessageId(row) === id))) {
+    const index = visible.findIndex(row => getMessageId(row) === id);
+    const end = Math.max(MESSAGE_RENDER_WINDOW_SIZE - 1, index + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
+    endMessageId = end < visible.length ? getMessageId(visible[end]) : null;
+    window = getBoundedMessageWindow(visible, endMessageId);
+  }
+  // A temporary reveal ends synchronously on Escape. The filtered window
+  // may then include a different boundary row, so validate both views.
+  const revealed = target.revealId && window.messages.find(row =>
+    getMessageId(row) === target.revealId && hidesBanner(filter, row));
+  const filtered = revealed
+    ? getBoundedMessageWindow(visible.filter(row => row !== revealed), endMessageId ?? null).messages
+    : [];
+  return { messages, window: window.messages, filtered, id, endMessageId: endMessageId ?? null };
 }
 
 /** The tail remains owned by live sync. A reader can visit another continuous
@@ -41,7 +76,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
   const searchTrip = stack.some(frame => frame.position.fromSearch);
   const [loading, setLoading] = useState<"older" | "newer" | null>(null);
   const [error, setError] = useState<"older" | "newer" | null>(null);
-  const [returnFailed, setReturnFailed] = useState(false);
+  const [failedReturn, setFailedReturn] = useState<ReturnTarget | null>(null);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), []);
 
@@ -50,65 +85,50 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     request.current = null;
     setLoading(null);
     setError(null);
-    setReturnFailed(false);
+    setFailedReturn(null);
   }, []);
 
-  // A saved page supplies identities and scroll coordinates, never authority
-  // over a body. Recheck only one bounded window and preserve its order.
-  const readWindow = useCallback(async (rows: WeiboMessage[], signal: AbortSignal, liveAnchor?: number) => {
+  // Recompute the destination after every projection. Deletion or filtering
+  // can expose more rows, but no unverified row may enter the mounted window.
+  const readWindow = useCallback(async (rows: WeiboMessage[], target: WindowTarget, signal: AbortSignal) => {
     const changes: Changes = new Map();
-    if (!key || !rows.length) return changes;
-    const checked = new Set<WeiboMessage>();
-    let pending = rows;
+    const checked = new Set<string>();
     let revision: string | undefined;
-    while (pending.length) {
+    for (;;) {
+      const plan = readingWindow(rows, changes, target, filter);
+      const unverified = (row: WeiboMessage) => !checked.has(getMessageId(row));
+      let pending = plan.window.filter(unverified);
+      if (!pending.length) pending = plan.filtered.filter(unverified);
+      if (!key || !pending.length) return { ...plan, changes };
       const fresh = await fetchTimelineWindow(accountId, key, pending.map(getMessageId), signal);
       signal.throwIfAborted();
       if (revision && revision !== fresh.revision) throw new Error("本地消息已更新，请重试");
       revision = fresh.revision;
       const byId = new Map(fresh.messages.map(row => [getMessageId(row), row]));
       for (const row of pending) {
-        checked.add(row);
-        const next = byId.get(getMessageId(row));
+        const id = getMessageId(row);
+        checked.add(id);
+        const next = byId.get(id);
         if (!areStructurallyEqual(row, next)) changes.set(row, next ?? null);
       }
-      if (liveAnchor === undefined || checked.size >= live.length || (!changes.size && !filter?.enabled)) break;
-      // Removing rows shifts the live render boundary. Check newly exposed
-      // neighbours before publishing any of these changes to the controller.
-      let anchor = 0;
-      const visible = live.filter((row, index) => {
-        const next = changes.has(row) ? changes.get(row) : row;
-        if (!next || hidesBanner(filter, next)) return false;
-        if (index < liveAnchor) anchor++;
-        return true;
-      });
-      pending = readingWindow(visible, anchor).window.filter(row => !checked.has(row));
     }
-    return changes;
-  }, [accountId, key, live, filter]);
+  }, [accountId, key, filter]);
 
-  const refreshVisible = useCallback(async (rows: WeiboMessage[], signal: AbortSignal) => {
+  const refreshVisible = useCallback(async (endMessageId: string | null, revealId: string | undefined, signal: AbortSignal) => {
     if (!key) return;
-    const changes = await readWindow(rows, signal, page ? undefined : live.indexOf(rows[Math.floor(rows.length / 2)]));
+    const plan = await readWindow(page?.messages ?? live, { id: null, endMessageId, revealId }, signal);
+    const { changes, messages } = plan;
     if (signal.aborted || !changes.size) return;
     if (!page) reconcileSearchWindow(accountId, key, changes);
-    else setPage(current => current === page ? { ...page, messages: applyChanges(page.messages, changes) } : current);
+    else setPage(current => current === page ? { ...page, messages } : current);
+    return plan.endMessageId;
   }, [accountId, key, page, live, readWindow, reconcileSearchWindow]);
 
-  const restoreWindow = useCallback(async (source: TimelinePage | null, id: string | null, signal: AbortSignal) => {
-    const rows = source?.messages ?? live;
-    const anchor = Math.max(0, id ? rows.findIndex(row => getMessageId(row) === id) : rows.length - 1);
-    const { start, window } = readingWindow(rows, anchor);
-    const changes = await readWindow(window, signal, source ? undefined : anchor);
+  const restoreWindow = useCallback(async (source: TimelinePage | null, target: WindowTarget, signal: AbortSignal) => {
+    const { messages, window, changes, id, endMessageId } = await readWindow(source?.messages ?? live, target, signal);
     signal.throwIfAborted();
-    const messages = applyChanges(window, changes);
     if (!source && key && changes.size) reconcileSearchWindow(accountId, key, changes);
-    const checked = source && {
-      messages,
-      older: start && messages.length ? getMessageId(messages[0]) : source.older,
-      newer: start + window.length < rows.length && messages.length ? getMessageId(messages[messages.length - 1]) : source.newer,
-    };
-    return { checked, messages, window, anchor: anchor - start };
+    return { checked: source && { ...source, messages }, window, id, endMessageId };
   }, [accountId, key, live, readWindow, reconcileSearchWindow]);
 
   const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal,
@@ -121,24 +141,27 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     signal?.addEventListener("abort", stop, { once: true });
     try {
       const index = (messages: WeiboMessage[], includeSummary = false) =>
-        messages.findIndex(m => getMessageId(m) === id && (includeSummary || !m.summaryOnly));
+        messages.findIndex(m => getMessageId(m) === id && (includeSummary ? canRevealMessage(filter, m) : !m.summaryOnly));
       const localOnly = !!search;
       const inPage = page ? index(page.messages, localOnly) : -1;
       const inLive = index(live, localOnly);
       const needsWindow = inPage < 0 && (inLive < 0 || (inLive === 0 && hasOlder));
       let destination = inPage >= 0 ? page : null;
       let rows: WeiboMessage[] | undefined;
+      let endMessageId: string | null = null;
+      const target = { id, revealId: id };
       if (needsWindow) {
         destination = await fetchTimeline(accountId, key, id, "around", task.signal, localOnly);
         // A deletion may commit before even the next search-panel check.
         if (search && destination && search.revision !== await fetchSearchRevision(accountId, key, task.signal)) {
-          destination = (await restoreWindow(destination, id, task.signal)).checked;
+          destination = (await restoreWindow(destination, target, task.signal)).checked;
         }
         rows = destination?.messages;
       } else if (localOnly) {
-        const result = await restoreWindow(destination, id, task.signal);
+        const result = await restoreWindow(destination, target, task.signal);
+        endMessageId = result.endMessageId;
         destination = result.checked;
-        rows = result.messages;
+        rows = result.window;
       }
       if (task.signal.aborted || signal?.aborted) return false;
       if (localOnly || needsWindow) {
@@ -151,7 +174,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
       if (origin) setStack(frames => [...frames, { page, position: origin }]);
       setPage(destination);
       setVisitedHead(latestId);
-      return true;
+      return { endMessageId };
     } catch (error) {
       if (task.signal.aborted) return false;
       throw error;
@@ -159,7 +182,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
       signal?.removeEventListener("abort", stop);
       if (request.current === task) request.current = null;
     }
-  }, [accountId, key, live, page, hasOlder, cancel, latestId, restoreWindow]);
+  }, [accountId, key, live, page, hasOlder, cancel, latestId, restoreWindow, filter]);
 
   const extend = useCallback(async (direction: "older" | "newer") => {
     const cursor = page?.[direction];
@@ -187,8 +210,9 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     }
   }, [accountId, key, page]);
 
-  async function back(toLatest = false) {
+  async function back(target: ReturnTarget = "previous") {
     cancel();
+    const toLatest = target === "latest";
     const frame: Frame | undefined = toLatest ? { page: null, position: { id: null } } : stack.at(-1);
     if (!frame) return;
     const task = new AbortController();
@@ -196,22 +220,17 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     try {
       let { page, position } = frame;
       if (searchTrip) {
-        const { checked, messages, window, anchor } = await restoreWindow(page, position.id, task.signal);
+        const restored = await restoreWindow(page, position, task.signal);
         if (task.signal.aborted) return;
         if (toLatest) return position;
-        page = checked;
-        // Retain the first visible anchor, falling forward then backward if
-        // it disappeared. Never temporarily reveal a newly hidden neighbour.
-        const visible = new Set(messages.filter(row => !hidesBanner(filter, row)).map(getMessageId));
-        const next = [...window.slice(anchor), ...window.slice(0, anchor).reverse()]
-          .find(row => visible.has(getMessageId(row)));
-        position = { ...position, id: next ? getMessageId(next) : null };
+        page = restored.checked;
+        position = { ...position, id: restored.id, endMessageId: restored.endMessageId };
       }
       setStack(stack.slice(0, -1));
       setPage(page);
       return position;
     } catch {
-      if (!task.signal.aborted) setReturnFailed(true);
+      if (!task.signal.aborted) setFailedReturn(target);
     } finally {
       if (request.current === task) request.current = null;
     }
@@ -226,6 +245,6 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
 
   const hasArrivals = !!visitedHead && latestId !== visitedHead;
   const returnLabel = stack.length === 0 ? null : stack.at(-1)?.position.fromSearch ? "返回原位置" : "返回引用处";
-  return { page, hasArrivals, visit, back, latest, returnLabel, returnFailed, searchTrip, refreshVisible,
+  return { page, hasArrivals, visit, back, latest, returnLabel, failedReturn, searchTrip, refreshVisible,
     extend, loading, error, cancel };
 }

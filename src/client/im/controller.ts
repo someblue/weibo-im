@@ -6,7 +6,9 @@ import {
   parseConversationKey,
   reconcileContacts,
 } from "@/domain/im/conversation";
-import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled } from "@/domain/im/message";
+import {
+  getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled, MESSAGE_RENDER_WINDOW_SIZE,
+} from "@/domain/im/message";
 import { parseMessageContent } from "@/domain/im/message-content";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
@@ -19,8 +21,12 @@ import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 // each supply a mention the other omits.
 type UnreadPreview = { id: string; message: WeiboMessage; hasMention: boolean; countedByContact?: true };
 
+/** Older IDs to check locally before resuming the original history cursor. */
+type SavedHistory = { ids: string[]; nextCursor: string | null; hasMore: boolean };
+
 export interface ConversationViewState {
   messages: WeiboMessage[];
+  savedHistory?: SavedHistory;
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
@@ -721,6 +727,15 @@ export class ImController {
       this.contactVersions.set(previous, (this.contactVersions.get(previous) || 0) + 1);
       views = { ...views, [previous]: { ...views[previous], pendingPreviews: undefined } };
     }
+    // The selection itself is observable before loadConversation starts.
+    // Keep identities, never expose the old bodies in that first snapshot.
+    if (key && key !== previous && views[key]?.messages.length) {
+      const view = views[key];
+      const tail = view.savedHistory ?? { ids: [], nextCursor: view.nextCursor, hasMore: view.hasMoreHistory };
+      const ids = [...new Set([...tail.ids, ...view.messages.map(getMessageId)])];
+      views = { ...views, [key]: { ...view, messages: [], loading: true, nextCursor: null,
+        hasMoreHistory: false, savedHistory: { ...tail, ids } } };
+    }
     this.publish({ selectedKey: key, contacts: this.displaySnapshot.contacts, conversations: views });
   }
 
@@ -814,6 +829,18 @@ export class ImController {
     void this.refreshContacts();
   };
 
+  private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal) {
+    const ids = saved.ids.slice(-MESSAGE_RENDER_WINDOW_SIZE);
+    const { messages } = await transport.fetchTimelineWindow(this.snapshot.accountId, key, ids, signal);
+    const remaining = saved.ids.length - ids.length;
+    return {
+      messages,
+      savedHistory: remaining ? { ...saved, ids: saved.ids.slice(0, remaining) } : undefined,
+      hasMore: !!remaining || saved.hasMore,
+      nextCursor: remaining ? ids[0] : saved.nextCursor,
+    };
+  }
+
   loadConversation = async () => {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.accountId) return;
@@ -823,24 +850,53 @@ export class ImController {
     const openingUnread = contact.unread_count;
     const cached = this.snapshot.conversations[key];
     this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
-      pollAfter: cached?.pollAfter, unreadPreviewId: cached?.unreadPreviewId ?? null,
+      pollAfter: cached?.pollAfter, pollGap: cached?.pollGap, unreadPreviewId: cached?.unreadPreviewId ?? null,
       groupPreview: groupPreview(contact),
       hasMoreHistory: cached?.hasMoreHistory ?? false, loading: true, initialUnreadCount: openingUnread });
     try {
       const result = await transport.fetchMessages({ ...parseConversationKey(key), count: 20,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
-      this.latestPageVerified = verifiesLatestPage(result.upstream);
       const headIds = new Set(result.messages.map(getMessageId));
       // A previous poll may have appended this head while its gap was still
       // open. Reopening must let the reader page from that head again.
       const pendingGap = cached?.pollAfter && result.nextCursor && newerThan(result.nextCursor, cached.pollAfter);
-      const overlap = (!pendingGap || cached?.pollGap) && cached?.messages.some(message => headIds.has(getMessageId(message)));
+      const reopening = cached?.messages.length ? undefined : cached?.savedHistory;
+      const overlap = (!pendingGap || cached?.pollGap) && (reopening
+        ? reopening.ids.some(id => headIds.has(id)) : cached?.messages.some(message => headIds.has(getMessageId(message))));
       const pollGap = overlap ? cached?.pollGap : undefined;
-      const messages = mergeMessages(overlap ? cached!.messages : [], result.messages);
       // Keep the older cursor only when the two windows join; never page across an unseen gap.
-      const keepTail = overlap && !pendingGap && result.hasMore && cached?.nextCursor && result.nextCursor &&
-        /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
+      const ids = overlap && reopening ? reopening.ids.filter(id => !headIds.has(id)) : [];
+      const tail = reopening ?? { nextCursor: cached?.nextCursor ?? null, hasMore: cached?.hasMoreHistory ?? false };
+      const keepTail = overlap && !pendingGap && result.hasMore && result.nextCursor &&
+        (tail.nextCursor ? newerThan(result.nextCursor, tail.nextCursor) : ids.length > 0 && !tail.hasMore);
+      const history = {
+        nextCursor: keepTail ? tail.nextCursor : result.nextCursor,
+        hasMore: keepTail ? tail.hasMore : result.hasMore,
+        savedHistory: overlap && !reopening ? cached?.savedHistory : undefined,
+      };
+      let messages = mergeMessages(overlap && cached ? cached.messages : [], result.messages);
+      let historyError: string | undefined;
+      if (ids.length) {
+        const saved = { ids, nextCursor: history.nextCursor, hasMore: history.hasMore };
+        try {
+          const restored = await this.restoreHistory(key, saved, request.signal);
+          if (!current()) return;
+          messages = mergeMessages(messages, restored.messages);
+          history.savedHistory = restored.savedHistory;
+          history.nextCursor = restored.nextCursor;
+          history.hasMore = restored.hasMore;
+        } catch (error) {
+          if (!current()) return;
+          if (isIdentityFailure(error)) throw error;
+          // Keep the verified latest page readable. Retry only the failed local read.
+          historyError = this.handleFailure(error);
+          history.savedHistory = saved;
+          history.nextCursor = result.nextCursor ?? getMessageId(messages[0]);
+          history.hasMore = true;
+        }
+      }
+      this.latestPageVerified = verifiesLatestPage(result.upstream);
       this.publish({ messagesUpstream: result.upstream });
       const active = this.snapshot.conversations[key];
       // Reload can replace the visible window with an older page. Apply the
@@ -854,8 +910,8 @@ export class ImController {
         pendingPreviews: handOffPreviews(active.pendingPreviews, messages),
         pollGap, pollAfter: pollGap ? cached?.pollAfter :
           (result.upstream.status === "ok" ? newestId(result.messages) : undefined) ?? result.nextCursor ?? undefined,
-        hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
-        nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
+        savedHistory: history.savedHistory, hasMoreHistory: history.hasMore, nextCursor: history.nextCursor, historyError,
+        openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
       this.schedulePoll();
     } catch (error) {
@@ -899,6 +955,16 @@ export class ImController {
     }
   };
 
+  private async olderPage(key: string, cursor: string, signal: AbortSignal, count?: number) {
+    const saved = this.snapshot.conversations[key].savedHistory;
+    // A local batch advances by consuming IDs. Only a repeated server cursor
+    // signals a stalled page, including when retrying the first local read.
+    if (saved) return { ...await this.restoreHistory(key, saved, signal), upstream: undefined };
+    const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
+      count, signal, expectedAccountId: this.snapshot.accountId });
+    return { ...result, hasMore: result.hasMore && result.nextCursor !== cursor, savedHistory: undefined };
+  }
+
   loadHistory = async () => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
@@ -908,13 +974,12 @@ export class ImController {
     const { request, current } = this.begin("history");
     this.patchView(key, { loadingHistory: true });
     try {
-      const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
-        signal: request.signal, expectedAccountId: this.snapshot.accountId });
+      const result = await this.olderPage(key, cursor, request.signal);
       if (!current()) return;
-      this.publish({ messagesUpstream: result.upstream });
+      if (result.upstream) this.publish({ messagesUpstream: result.upstream });
       this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
-        loadingHistory: false, historyError: undefined, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
-        nextCursor: result.nextCursor });
+        loadingHistory: false, historyError: undefined, hasMoreHistory: result.hasMore,
+        savedHistory: result.savedHistory, nextCursor: result.nextCursor });
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);
@@ -960,19 +1025,18 @@ export class ImController {
         const cursor = active?.nextCursor;
         if (!active || !active.hasMoreHistory || !cursor) break;
         pages += 1;
-        const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
-          count: EXTEND_PAGE_SIZE, signal: request.signal, expectedAccountId: this.snapshot.accountId });
+        const result = await this.olderPage(key, cursor, request.signal, EXTEND_PAGE_SIZE);
         if (!current()) return;
         const before = this.snapshot.conversations[key].messages;
         const messages = mergeMessages(before, result.messages);
         appended += messages.length - before.length;
-        this.publish({ messagesUpstream: result.upstream });
-        this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
-          historyError: undefined,
+        if (result.upstream) this.publish({ messagesUpstream: result.upstream });
+        this.patchView(key, { messages, hasMoreHistory: result.hasMore,
+          historyError: undefined, savedHistory: result.savedHistory,
           nextCursor: result.nextCursor });
         if (stopAfterPage?.(result.messages, result.nextCursor)) break;
-        if (signal && result.upstream.status !== "ok") throw new Error(result.upstream.error?.message || "无法加载更早的聊天记录。");
-        if (signal && result.nextCursor && /^\d+$/.test(cursor) && /^\d+$/.test(result.nextCursor) &&
+        if (signal && result.upstream && result.upstream.status !== "ok") throw new Error(result.upstream.error?.message || "无法加载更早的聊天记录。");
+        if (signal && result.upstream && result.nextCursor && /^\d+$/.test(cursor) && /^\d+$/.test(result.nextCursor) &&
           BigInt(result.nextCursor) >= BigInt(cursor)) break;
       }
       if (!current()) return;

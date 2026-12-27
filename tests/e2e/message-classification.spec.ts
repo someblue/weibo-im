@@ -83,7 +83,7 @@ const CLASSIFICATION_MESSAGES = {
   nextCursor: null,
 };
 
-test("reopening a group keeps the archived bubble when it has moved beyond the latest 20", async ({ page }) => {
+test("reopening a group shows corrected history and archived recalls beyond the latest 20 from the first render", async ({ page }) => {
   await setupDeterministicMocks(page, { messagesMap: { "101": CLASSIFICATION_MESSAGES } });
   await page.goto("/");
   const row = page.getByTestId("message-9104");
@@ -93,12 +93,33 @@ test("reopening a group keeps the archived bubble when it has moved beyond the l
   const latest = Array.from({ length: 20 }, (_, index) => ({
     id: String(9105 + index), time: 1700000550 + index, kind: "chat", content: "后续消息",
   }));
+  const current = CLASSIFICATION_MESSAGES.messages.filter(row => row.id !== "9102").map(row =>
+    row.id === "9101" ? { ...row, text: "更正后", content: "更正后" } : row);
+  await page.route("**/api/weibo/timeline", route => {
+    const { accountId, conversationKey, ids } = route.request().postDataJSON();
+    return route.fulfill({ json: { ok: true, accountId, conversationKey,
+      messages: current.filter(row => ids.includes(row.id)) } });
+  });
   await page.route("**/api/weibo/messages?**", route => {
     if (new URL(route.request().url()).searchParams.get("id") !== "101") return route.fallback();
     return route.fulfill({ json: { ...CLASSIFICATION_MESSAGES, messages: latest, nextCursor: "9105", hasMore: true } });
   });
+  const oldRows = await page.evaluateHandle(() => {
+    const stale: string[] = [];
+    const observer = new MutationObserver(() => {
+      const pane = document.querySelector('[data-testid="message-pane"][data-conversation-key="group:101"]');
+      const first = pane?.querySelector('[data-testid="message-9101"]');
+      if (first && !first.textContent?.includes("更正后")) stale.push("9101");
+      if (pane?.querySelector('[data-testid="message-9102"]')) stale.push("9102");
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    return { observer, stale };
+  });
   await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-9124")).toBeAttached();
+  await expect(page.getByTestId("message-9101")).toContainText("更正后");
+  await expect(page.getByTestId("message-9102")).toHaveCount(0);
+  expect(await oldRows.evaluate(({ observer, stale }) => { observer.disconnect(); return stale; })).toEqual([]);
   await row.scrollIntoViewIfNeeded();
   await expect(row.getByText("撤回前的原文")).toBeVisible();
   await expect(row.getByText("已撤回", { exact: true })).toBeVisible();

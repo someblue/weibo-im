@@ -209,6 +209,25 @@ export interface TimelinePage {
   newer: string | null;
 }
 
+export async function fetchTimelineWindow(accountId: string, conversationKey: string, ids: string[], signal: AbortSignal) {
+  const response = await fetch("/api/weibo/timeline", {
+    method: "POST", signal, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accountId, conversationKey, ids }),
+  });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  assertMessageList(payload.messages);
+  const requested = new Set(ids);
+  if (payload.ok !== true || payload.messages.some((row: WeiboMessage) => !requested.delete(String(row.id)))) {
+    throw new ImTransportError("Invalid timeline window", 502, "PROTOCOL_ERROR");
+  }
+  return { messages: payload.messages };
+}
+
 export async function fetchTimeline(accountId: string, conversationKey: string, messageId: string,
   direction: "around" | "older" | "newer", signal: AbortSignal): Promise<TimelinePage | null> {
   const query = new URLSearchParams({ accountId, conversationKey, messageId, direction });

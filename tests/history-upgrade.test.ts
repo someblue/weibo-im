@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as contactsRoute } from "@/app/api/weibo/contacts/route";
 import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
+import { POST as timelineWindow } from "@/app/api/weibo/timeline/route";
 import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { ImController } from "@/client/im/controller";
 import { fetchMessages } from "@/client/im/transport";
@@ -45,6 +46,38 @@ function seed(...ids: number[]) {
     bodyText: row(n).content, imageUrl: null, time: n, isRecalled: false,
   })), 1);
 }
+
+it("reprojects only requested local IDs after deletion invalidates coverage", async () => {
+  seed(240, 241, 242, 243, 244);
+  mergeRange(account, key, { minOrd: BigInt(240), maxOrd: BigInt(244), reachedStart: false });
+  const db = getDatabase();
+  db.prepare("update messages set raw_json=? where message_id='241'").run(JSON.stringify({ ...row(241), content: "corrected" }));
+  db.exec("delete from messages where message_id='242'; update messages set raw_json='{' where message_id='243'");
+  for (const [owner, conversation] of [[account, "group:902"], ["uid:202", key]]) {
+    upsertMessages(owner, conversation, [{ messageId: "242", ord: BigInt(242), time: 242,
+      rawJson: JSON.stringify(row(242)), bodyText: "other", imageUrl: null, isRecalled: false }], 1);
+  }
+  const upstream = vi.fn(async () => { throw new Error("unexpected upstream read"); });
+  vi.stubGlobal("fetch", upstream);
+  const request = (ids: string[], accountId = account, origin = "http://localhost") => timelineWindow(
+    new NextRequest("http://localhost/api/weibo/timeline", { method: "POST", headers: { host: "localhost", origin },
+      body: JSON.stringify({ accountId, conversationKey: key, ids }) }));
+  const response = await request(["241", "242", "243"]);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).toMatchObject({ ok: true, accountId: account, conversationKey: key });
+  expect(result.messages).toHaveLength(2);
+  expect(result.messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "241", content: "corrected" }),
+    expect.objectContaining({ id: "243", content: "body-243", summaryOnly: true }),
+  ]));
+  expect((await request(["242"], "uid:202")).status).toBe(409);
+  expect((await request(["242"], account, "http://elsewhere.invalid")).status).toBe(403);
+  expect((await request(Array(241).fill("241"))).status).toBe(400);
+  expect((await request(["invalid"])).status).toBe(400);
+  expect(status().intervals).toEqual([]);
+  expect(upstream).not.toHaveBeenCalled();
+});
 
 it("retains the desktop cursor when the group returns only the anchor above a known gap", async () => {
   seed(1, 5);

@@ -31,6 +31,12 @@ export function timelineMessages(rows: WeiboMessage[], filter?: BannerFilter, re
     (!row.summaryOnly && revealId === getMessageId(row))) : rows;
 }
 
+// A short history is mounted in full, even if a saved end predates the
+// latest row. Use the same rule for the pane and every validation pass.
+export function timelineWindow(visible: WeiboMessage[], end: string | null) {
+  return getBoundedMessageWindow(visible, visible.length <= MESSAGE_RENDER_WINDOW_SIZE ? null : end);
+}
+
 // Resolve the same visible rows and stable end ID that the pane will mount.
 // A new jump centers its target. A return preserves the original window if
 // it still contains the reading anchor. A missing anchor falls forward first.
@@ -48,19 +54,19 @@ function readingWindow(rows: WeiboMessage[], changes: Changes, target: WindowTar
   const id = resolve(target.id, false);
   // Losing an explicit end must not switch a reader to the live tail.
   let endMessageId = target.endMessageId === undefined ? undefined : resolve(target.endMessageId, true);
-  let window = getBoundedMessageWindow(visible, endMessageId ?? null);
+  let window = timelineWindow(visible, endMessageId ?? null);
   if (id && (endMessageId === undefined || !window.messages.some(row => getMessageId(row) === id))) {
     const index = visible.findIndex(row => getMessageId(row) === id);
     const end = Math.max(MESSAGE_RENDER_WINDOW_SIZE - 1, index + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
     endMessageId = end < visible.length ? getMessageId(visible[end]) : null;
-    window = getBoundedMessageWindow(visible, endMessageId);
+    window = timelineWindow(visible, endMessageId);
   }
   // A temporary reveal ends synchronously on Escape. The filtered window
   // may then include a different boundary row, so validate both views.
   const revealed = target.revealId && window.messages.find(row =>
     getMessageId(row) === target.revealId && hidesBanner(filter, row));
   const filtered = revealed
-    ? getBoundedMessageWindow(visible.filter(row => row !== revealed), endMessageId ?? null).messages
+    ? timelineWindow(visible.filter(row => row !== revealed), endMessageId ?? null).messages
     : [];
   return { messages, window: window.messages, filtered, id, endMessageId: endMessageId ?? null };
 }

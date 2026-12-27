@@ -38,7 +38,6 @@ import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { HISTORY_LOG_LEVEL, useHistoryTrace, type HistoryLogLevel } from "./useHistoryTrace";
 import { Spinner } from "@/components/ui/spinner";
 import {
-  getBoundedMessageWindow,
   getMessageId,
   getMessageSenderId,
   getMessageSenderName,
@@ -59,7 +58,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { timelineMessages, useTimeline, type ReconcileSearchWindow } from "@/client/im/useTimeline";
+import { timelineMessages, timelineWindow, useTimeline, type ReconcileSearchWindow } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -340,7 +339,7 @@ export const MessagePane = React.memo(function MessagePane({
       Math.max(MESSAGE_RENDER_WINDOW_SIZE - 1, anchorIndex + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2)))])
     : null;
   const renderedWindow = useMemo(
-    () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
+    () => timelineWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
   const refreshVisible = useEffectEvent(async (signal: AbortSignal) => {
@@ -1058,15 +1057,25 @@ export const MessagePane = React.memo(function MessagePane({
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
 
+  const showReadingWindow = useCallback((endMessageId: string | null, target: typeof reveal) => {
+    // Relinquish the previous viewport before the follow-bottom layout
+    // effect can replace the verified window with the live tail.
+    stopHistoryAdjustment();
+    historyWheelDirectionRef.current = null;
+    setPinnedToBottom(false, target?.reason ?? "return");
+    setRenderWindowState({ conversationKey, endMessageId });
+    setReveal(target);
+  }, [conversationKey, stopHistoryAdjustment, setPinnedToBottom]);
+
   const handleReturn = async (event: React.MouseEvent<HTMLButtonElement>) => {
     quote.cancel();
     const source = event.currentTarget;
     const position = await timeline.back();
     if (position) {
-      setRenderWindowState({ conversationKey, endMessageId: position.endMessageId ?? null });
       const focus: ReadingFocus | undefined = event.detail === 0
         ? { destination: position.fromSearch ? "message" : "quote", source } : undefined;
-      setReveal(position.id ? { scope, id: position.id, offset: position.offset, reason: "return", focus } : null);
+      showReadingWindow(position.endMessageId ?? null,
+        position.id ? { scope, id: position.id, offset: position.offset, reason: "return", focus } : null);
     }
   };
 
@@ -1106,15 +1115,12 @@ export const MessagePane = React.memo(function MessagePane({
     void visit(id, origin, jump.signal, { text: hit.text, revision: search.page.revision }).then(found => {
       if (jump.signal.aborted) return;
       if (!found) return refreshSearch();
-      stopHistoryAdjustment();
-      setPinnedToBottom(false, "search-result");
-      setRenderWindowState({ conversationKey, endMessageId: found.endMessageId });
-      setReveal({ scope, id, reason: "search-result" });
+      showReadingWindow(found.endMessageId, { scope, id, reason: "search-result" });
     }).catch(() => {
       if (!jump.signal.aborted) refreshSearch();
     });
   }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch, historyEndId,
-    renderEndMessageId, conversationKey, stopHistoryAdjustment, setPinnedToBottom]);
+    renderEndMessageId, showReadingWindow]);
 
   const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {

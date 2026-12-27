@@ -447,3 +447,57 @@ test("retry after a failed jump to latest repeats that destination across nested
   await expect(retry).toHaveCount(0);
   await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
 });
+
+for (const [count, destination] of [[300, 175], [300, 300], [245, 245]]) {
+  test(`returning from message ${destination} keeps the verified anchor after deletions among ${count} rows`, async ({ page }) => {
+    const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+    const saved = Array.from({ length: count }, (_, i) => ({
+      id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+    }));
+    await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+      messagesMap: { "101": { ...scope, messages: saved.slice(), hasMore: false, nextCursor: null } } });
+    const row = (id: number) => page.getByTestId("message-" + id);
+    const input = page.getByTestId("message-search-input");
+    await page.goto("/");
+    await page.getByTestId("message-search-toggle").click();
+    const jump = async (id: number) => {
+      await input.fill("sample " + id);
+      await page.getByTestId("message-search-result").click();
+      await expect(row(id)).toBeInViewport();
+    };
+    await jump(41);
+    const offset = () => row(40).evaluate(element =>
+      element.getBoundingClientRect().top - element.closest('[role="log"]')!.getBoundingClientRect().top);
+    const original = await offset();
+    await jump(destination);
+    await input.press("Escape");
+    await expect(row(destination)).toBeInViewport();
+    saved[39] = { ...saved[39], text: "corrected neighbour" };
+    saved[240] = { ...saved[240], text: "corrected edge" };
+    saved.splice(241, 1);
+    saved.splice(238, 2);
+    saved.splice(40, 10);
+    const back = page.getByRole("button", { name: "返回原位置" });
+    const checked = new Set<string>();
+    page.on("request", request => {
+      if (request.url().endsWith("/api/weibo/timeline") && request.method() === "POST") {
+        for (const id of request.postDataJSON().ids) checked.add(id);
+      }
+    });
+    await back.click();
+    await expect(row(40)).toContainText("corrected neighbour");
+    await expect(row(40)).toBeInViewport();
+    expect(Math.abs(await offset() - original)).toBeLessThan(3);
+    await expect(row(41)).toHaveCount(0);
+    await expect(row(242)).toHaveCount(0);
+    const mounted = await page.locator("[data-message-kind]").evaluateAll(elements =>
+      elements.map(e => e.getAttribute("data-testid")!.slice("message-".length)));
+    expect(mounted.filter(id => !checked.has(id))).toEqual([]);
+    if (count === 245) await expect(row(241)).toContainText("corrected edge");
+    await back.click();
+    await expect(row(count)).toBeInViewport();
+    await expect(row(241)).toContainText("corrected edge");
+    await expect(row(242)).toHaveCount(0);
+    await expect(back).toHaveCount(0);
+  });
+}

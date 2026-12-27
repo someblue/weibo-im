@@ -190,6 +190,29 @@ test("release selects the seven Mac steps once, all package gates and only reque
     ["--full", "--full"], ["--risk"], ["--round", "old"]]) assert.equal(run("release", ...args).status, 64);
 });
 
+test("release timing needs units on record and replay, only visibility can be inapplicable", t => {
+  const { dir, meta, rows, status, submit } = release(t);
+  function submitRow(row, visible, capture) {
+    const f = join(dir, row.key + ".txt");
+    const data = { ...details(meta, row), 输入至可见: visible, 取证耗时: capture };
+    const body = readFileSync(f, "utf8").replace(/^([^=\n]+)=.*$/gm, (line, field) =>
+      Object.hasOwn(data, field) ? field + "=" + data[field] : line);
+    writeFileSync(f, body);
+    return run("record", dir, row.key, "pass").status;
+  }
+  const row = rows[0];
+  for (const pair of [["1", "2"], ["1s", "2"], ["1", "2秒"], ["不适用：", "2秒"], ["1s", "不适用：未取证"]]) {
+    assert.equal(submitRow(row, ...pair), 64);
+  }
+  assert.equal(submitRow(row, "0.5 秒", "250ms"), 0);
+  assert.equal(submitRow(rows[7], "不适用：离线比对摘要", "1min"), 0);
+  const file = join(dir, "results", row.key + ".json");
+  const event = load(file);
+  put(file, { ...event, details: { ...event.details, 输入至可见: "1" } });
+  assert.throws(status, /耗时/);
+  assert.match(submit().stderr, /耗时/);
+});
+
 test("four green manifests alone cannot stand in for the release matrix", t => {
   const { dir, meta, rows, submit, pass } = release(t, "--full");
   const subset = rows.filter(r => r.id === "install.fresh");

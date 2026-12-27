@@ -38,6 +38,11 @@ export function validateService(e, meta, row) {
       .every(key => e[key] === true), row.key + " 服务证据缺失或不符");
 }
 
+function duration(value) {
+  const match = /^(\d+(?:\.\d+)?) *(?:ms|s|min|毫秒|秒|分钟)$/.exec(value);
+  return match && Number.isFinite(Number(match[1]));
+}
+
 function validateDetails(details, row, meta, build) {
   const [os, arch] = row.platform.split("-");
   const system = os === "mac" ? /^macOS \d+(?:\.\d+){0,3}$/ : /^Windows \d+(?:\.\d+){0,3}$/;
@@ -46,6 +51,11 @@ function validateDetails(details, row, meta, build) {
     required.every(k => filled(details[k])) && details.取证 === row.kind && system.test(details.系统) &&
     details.架构 === arch && details.版本 === meta.version && details.提交 === meta.revision &&
     details.构建 === build.buildId, row.key + " 请先 bind 并核对取证类型、系统、架构、候选与全部实测字段");
+  if (meta.scope) {
+    const reason = /^不适用[：:](.+)$/.exec(details.输入至可见)?.[1];
+    check((duration(details.输入至可见) || filled(reason)) && duration(details.取证耗时),
+      row.key + " 耗时需非负数和单位，确无可见反馈的步骤请注明不适用原因");
+  }
 }
 
 function binding(row, meta) {

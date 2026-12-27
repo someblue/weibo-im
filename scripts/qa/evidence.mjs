@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { git, inventory, parse, platforms, read, select } from "./catalog.mjs";
 
 export const hash = value => createHash("sha256").update(value).digest("hex");
@@ -8,8 +8,11 @@ export const digest = value => hash(JSON.stringify(value));
 export const hex = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 export const load = file => JSON.parse(readFileSync(file, "utf8"));
 export const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-export const fields = ["取证", "系统", "架构", "版本", "提交", "构建", "动作", "实见", "对端或系统", "证据编号", "恢复"];
-export const fieldsFor = meta => meta.scope ? [...fields, "输入至可见", "取证耗时"] : fields;
+export const fieldsFor = (meta, row) => [
+  "取证", "系统", "架构", "版本", "提交", "构建", "角色", "对象", "取证时间", "动作",
+  ...row.assertions.map((_, i) => "实见" + (i + 1)), "对端或系统", "在途", "恢复",
+  ...(meta.scope ? ["输入至可见", "取证耗时"] : []),
+];
 const buildId = s => typeof s === "string" && /^[a-zA-Z0-9_-]{6,128}$/.test(s);
 const filled = s => typeof s === "string" && s.trim() && !/^(?:todo|待填|无|n\/a|null|undefined|[.\s—_-]+)$/i.test(s.trim());
 const native = platform => platform.replace("mac-", "darwin-").replace(/^win-/, "win32-");
@@ -43,14 +46,38 @@ function duration(value) {
   return match && Number.isFinite(Number(match[1]));
 }
 
-function validateDetails(details, row, meta, build) {
+function validateDetails(event, row, meta, build) {
+  const { details, state } = event;
   const [os, arch] = row.platform.split("-");
   const system = os === "mac" ? /^macOS \d+(?:\.\d+){0,3}$/ : /^Windows \d+(?:\.\d+){0,3}$/;
-  const required = fieldsFor(meta);
+  const required = fieldsFor(meta, row);
   check(build && details && Object.keys(details).length === required.length &&
     required.every(k => filled(details[k])) && details.取证 === row.kind && system.test(details.系统) &&
     details.架构 === arch && details.版本 === meta.version && details.提交 === meta.revision &&
     details.构建 === build.buildId, row.key + " 请先 bind 并核对取证类型、系统、架构、候选与全部实测字段");
+  const at = Date.parse(details.取证时间);
+  check(/^\d{4}-\d\d-\d\dT.*Z$/.test(details.取证时间) && at >= Date.parse(meta.started) && at <= Date.parse(event.time),
+    row.key + " 取证时间不在本轮内");
+  const [role, peer, revision, id, ...extra] = details.角色.split("/");
+  const official = /^官方\/[\w.-]*\d[\w.-]*$/.test(details.角色);
+  const same = role === "同头" && platforms.includes(peer) && revision === meta.revision && buildId(id) && !extra.length;
+  check(row.kind === "ab" ? official || (row.journey === "core" && same) :
+    row.kind === "transfer" ? same || /^旧版\/v?\d+\.\d+\.\d+$/.test(details.角色) : details.角色 === row.kind,
+    row.key + " 对端角色或构建不符");
+  check(/^[A-Za-z][\w-]*\/[A-Za-z][\w-]*\/(?:收|发|双向|只读|本机)$/.test(details.对象),
+    row.key + " 须填身份及会话别名和方向");
+  let failed = false;
+  for (const [i, assertion] of row.assertions.entries()) {
+    const [result, source, observation, ...rest] = details["实见" + (i + 1)].split("|");
+    const kind = assertion.startsWith("对照 ") ? "对照" : "实测";
+    check((result === kind || (state === "fail" && ["失败", "未验"].includes(result))) &&
+      (result === "未验" ? source === "-" : hex(source)) && filled(observation) && !rest.length,
+      row.key + " 请逐个填写断言结果、来源摘要和实际结果 " + (i + 1));
+    failed ||= result === "失败";
+  }
+  check(state === "pass" ? details.在途 === "0" && /^已复核[：:]/.test(details.恢复) && filled(details.恢复.slice(4)) &&
+    /^已核[：:]/.test(details.对端或系统) && filled(details.对端或系统.slice(3)) : failed,
+    row.key + " 核对独立失败、对端或系统回执、在途和恢复");
   if (meta.scope) {
     const reason = /^不适用[：:](.+)$/.exec(details.输入至可见)?.[1];
     check((duration(details.输入至可见) || filled(reason)) && duration(details.取证耗时),
@@ -66,26 +93,47 @@ function binding(row, meta) {
 // The same validator runs before writing and when reading a result copied from another machine.
 function validate(event, row, meta, build) {
   check(event && Object.entries(binding(row, meta)).every(([k, v]) => event[k] === v) &&
-    Number.isFinite(Date.parse(event.time)) && Date.parse(event.time) >= Date.parse(meta.started),
+    Date.parse(event.time) <= Date.now() && Date.parse(event.time) >= Date.parse(meta.started),
   row.key + " 记录轮次、候选或范围不符");
   if (event.state === "blocked" || event.state === "skip" || (event.state === "fail" && row.kind === "service")) {
     check(filled(event.reason), row.key + " 需要原因和恢复条件");
     return;
   }
-  check(["pass", "fail"].includes(event.state), row.key + " 无效判定");
+  check(["pass", "fail"].includes(event.state) && !Object.hasOwn(event, "reason"), row.key + " 无效判定");
   if (row.kind === "service") {
     validateService(event.evidence, meta, row);
     check(event.buildId === event.evidence.buildId, row.key + " 服务构建不符");
   } else {
-    validateDetails(event.details, row, meta, build);
+    validateDetails(event, row, meta, build);
     check(event.buildId === build.buildId && event.manifest === build.manifest, row.key + " 包摘要不符");
   }
 }
 
-export function record(dir, row, meta, data, build) {
+function verifyContext(row, event, meta, context) {
+  if (event.state === "pass" && row.kind !== "service") {
+    const d = event.details;
+    if (meta.scope && d.角色.startsWith("同头/")) {
+      const [, peer, , peerBuild] = d.角色.split("/");
+      check(context.builds.get(peer)?.buildId === peerBuild, row.key + " 另一候选未绑定或构建不符");
+    }
+    if (row.journey === "core" && row.kind === "ab") {
+      context.corePeer ??= d.角色;
+      check(d.角色 === context.corePeer, row.key + " 七段对端角色或构建变化");
+    }
+    for (const i of row.assertions.keys()) {
+      const [kind, source] = d["实见" + (i + 1)].split("|");
+      const identity = digest([kind, row.platform, event.manifest, d.角色, d.对象, d.取证时间]);
+      check(!context.sources.has(source) || context.sources.get(source) === identity, row.key + " 原证跨对象或环境复用");
+      context.sources.set(source, identity);
+    }
+  }
+}
+
+export function record(dir, row, meta, data, build, context) {
   const event = { ...binding(row, meta), time: new Date().toISOString(), ...data,
     buildId: data.evidence?.buildId ?? build?.buildId, manifest: build?.manifest };
   validate(event, row, meta, build);
+  if (context) verifyContext(row, event, meta, context);
   save(join(dir, "results", row.key + ".json"), event);
 }
 
@@ -96,14 +144,31 @@ export function invalidate(dir, row, meta, event, reason) {
   });
 }
 
+// A confirmed defect outside the selected rows is never a positive observation.
+export function defect(dir, meta, reason) {
+  check(filled(reason), "需填写失败事实和证据编号");
+  save(join(dir, "results", "defect.json"), {
+    scope: digest(meta), state: "fail", time: new Date().toISOString(), reason,
+  });
+}
+
 export function report(dir, rows, meta) {
   const folder = join(dir, "results");
+  check(lstatSync(folder).isDirectory(), "结果须为本轮普通目录");
   const files = new Set(readdirSync(folder, { withFileTypes: true }).map(entry => {
     check(entry.isFile(), "禁止非普通结果文件 " + entry.name);
     return entry.name;
   }));
   const builds = new Map(), events = new Map(), evidence = [];
   const groups = { pass: [], fail: [], blocked: [], skip: [], pending: [] };
+  const context = { builds, sources: new Map() };
+  if (files.delete("defect.json")) {
+    const item = load(join(folder, "defect.json"));
+    check(item.scope === digest(meta) && item.state === "fail" && filled(item.reason) &&
+      Date.parse(item.time) >= Date.parse(meta.started) && Date.parse(item.time) <= Date.now(), "范围外失败记录不符");
+    groups.fail.push("defect");
+    evidence.push(item);
+  }
   for (const p of new Set(rows.filter(r => r.kind !== "service").map(r => r.platform))) {
     const name = p + ".build.json";
     if (!files.delete(name)) continue;
@@ -121,6 +186,7 @@ export function report(dir, rows, meta) {
     }
     const event = load(join(folder, name));
     validate(event, row, meta, builds.get(row.platform));
+    verifyContext(row, event, meta, context);
     events.set(row.key, event);
     evidence.push(event);
     const invalid = row.key + ".invalid.json";
@@ -128,38 +194,86 @@ export function report(dir, rows, meta) {
       const err = load(join(folder, invalid));
       check(event.state === "pass" && err.state === "fail" && err.invalidates === digest(event) &&
         Object.entries(binding(row, meta)).every(([k, v]) => err[k] === v) &&
-        Date.parse(err.time) >= Date.parse(event.time) && filled(err.reason), invalid + " 无效作废记录");
+        Date.parse(err.time) >= Date.parse(event.time) && Date.parse(err.time) <= Date.now() &&
+        filled(err.reason), invalid + " 无效作废记录");
       evidence.push(err);
       groups.fail.push(row.key);
     } else groups[event.state].push(row.key);
   }
   check(!files.size, "多余或冲突文件 " + [...files].join(" "));
   const code = groups.fail.length ? 1 : groups.blocked.length ? 2 : groups.skip.length ? 3 : groups.pending.length ? 4 : 0;
-  return { dir, groups, builds, events, code, evidence };
+  return { dir, groups, builds, events, code, evidence, sources: context.sources, context };
 }
 
 export const planDigest = (scope, rows) => digest({ scope, keys: rows.map(row => row.key) });
 
-export function review(meta, result, round, actor, confirmation) {
-  check(meta.mode === "release" && hex(round) && meta.round === round && hex(actor) && confirmation === "--verified",
-    "仅限已核对原证的发布轮，需提供创建时的 review round 和验收者摘要");
-  // Re-read the canonical set, including any invalidations since the caller's last report.
+// Re-read the selected run and every companion filed under this management round.
+// A caller's filtered rows, old status or digest are never authoritative.
+function reconcile(dir, meta, round, actor) {
   const text = read("docs/testing/regression.md");
-  check(meta.scope && meta.revision === git("rev-parse", "HEAD") &&
-    meta.version === JSON.parse(read("package.json")).version &&
-    meta.catalog === hash(text.replaceAll("\r\n", "\n")) &&
-    digest(load(join(result.dir, "run.json"))) === digest(meta), "须按原候选、原清单和原范围核验");
-  const required = select(parse(text, inventory()), meta.mode, meta.target, meta.platform, meta.scope);
-  check(planDigest(meta.scope, required) === meta.plan, "发布范围与开轮不符");
-  const { groups, evidence, builds, code } = report(result.dir, required, meta);
-  if (code === 0) {
-    check(meta.scope.full === true, "默认范围不能交付整版通过摘要");
-    check(platforms.every(p => builds.has(p)) && groups.pass.length === required.length,
-      "仍有缺口，不能交付通过摘要");
-  } else check(code === 1, "仍有缺口，不能交付通过摘要");
+  const catalog = parse(text, inventory());
+  const prefix = "im-run-" + round + "-";
+  check(git("show", "HEAD:docs/testing/regression.md") === text.replaceAll("\r\n", "\n").trim(),
+    "不能用未提交的清单判定整版");
+  check(hex(round) && hex(actor) && meta.round === round && meta.revision === git("rev-parse", "HEAD") &&
+    meta.version === JSON.parse(read("package.json")).version && meta.catalog === hash(text.replaceAll("\r\n", "\n")),
+    "须按原候选、原清单和原范围核验");
+  const entries = readdirSync(dirname(dir), { withFileTypes: true }).filter(e => e.name.startsWith(prefix));
+  check(entries.some(e => e.name === basename(dir)), "须保留原轮目录名并汇齐同轮记录");
+  const bundles = [], sources = new Set();
+  let missing = 0, failed = false, full = 0;
+  for (const entry of entries) {
+    check(entry.isDirectory(), "同轮目录不符");
+    const path = join(dirname(dir), entry.name);
+    const file = join(path, "run.json");
+    check(lstatSync(file).isFile(), "轮次记录须为普通文件");
+    const m = load(file);
+    check(m.round === round && m.mode === "release" && m.scope && m.revision === meta.revision &&
+      m.catalog === meta.catalog && m.version === meta.version && /^[a-f0-9-]{36}$/.test(m.id) &&
+      Date.parse(m.started) <= Date.now() && (entry.name !== basename(dir) || digest(m) === digest(meta)),
+      "同轮记录与开轮不符");
+    const rows = select(catalog, m.mode, m.target, m.platform, m.scope);
+    check(planDigest(m.scope, rows) === m.plan, "发布范围与开轮不符");
+    const result = report(path, rows, m);
+    const { groups, evidence, builds } = result;
+    if (m.scope.full) full++;
+    failed ||= result.code === 1;
+    missing += groups.pending.length + groups.skip.length + groups.blocked.length;
+    if (!result.code) check(platforms.every(p => builds.has(p)) && groups.pass.length === rows.length, "仍有缺口");
+    for (const source of result.sources.keys()) {
+      check(!sources.has(source), "不同执行轮复用了同一来源");
+      sources.add(source);
+    }
+    bundles.push(digest({ meta: m, evidence }));
+  }
+  if (!failed) {
+    check(!missing, "仍有缺口，不能交付通过摘要");
+    check(meta.scope.full === true && full === 1, "默认范围或多份全量不能交付整版通过摘要");
+  }
   const candidate = meta.revision;
-  return { candidate, round, regression: {
-    candidate, kind: "real", result: code === 0 ? "pass" : "fail", actor,
-    proof: digest({ meta, evidence }), unverified: groups.pending.length + groups.skip.length + groups.blocked.length,
+  return { sources: [...sources], regression: {
+    candidate, kind: "real", result: failed ? "fail" : "pass", actor,
+    proof: digest({ candidate, round, actor, bundles: bundles.sort() }), unverified: missing,
   } };
+}
+
+export function review(meta, result, round, actor, confirmation) {
+  check(meta.mode === "release" && confirmation === "--verified", "仅限已核对原证的发布轮");
+  const { regression } = reconcile(result.dir, meta, round, actor);
+  return { candidate: meta.revision, round, regression };
+}
+
+// The private path comes only from the operator, never from a PR or receipt.
+export function verifiedSources(candidate, round, actor, proof) {
+  const dir = process.env.IM_QA_REVIEW_DIR;
+  if (!dir) return null;
+  try {
+    const file = join(dir, "run.json");
+    if (!lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return null;
+    const { sources, regression } = reconcile(dir, load(file), round, actor);
+    if (regression.candidate !== candidate) return null;
+    return regression.result === "pass" && regression.proof === proof ? sources : false;
+  } catch {
+    return null;
+  }
 }

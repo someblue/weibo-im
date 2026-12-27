@@ -316,17 +316,19 @@ test("review binds the round, merge ownership, actors and new proofs after failu
   data.comments.set(9, []);
   data.prs.push({ number: 9, body: "Closes #2", base: { ref: "main" }, head: { sha: main },
     merged_at: "2026-01-01T01:00:00Z", merge_commit_sha: main, state: "closed" });
-  const read = () => refresh(data, hist, state);
+  // Isolate binding/retraction from the on-disk matrix exercised by the QA suite.
+  const verify = (_, __, ___, proof) => [proof];
+  const read = () => refresh(data, hist, state, "once", null, verify);
   let serial = 0;
   const proof = kind => ({ kind, actor: digest(kind), candidate: main,
     proof: digest([kind, ++serial]), result: "pass", unverified: 0 });
   const input = () => ({ candidate: main, round: state.round, compatible: true, audit: proof("integration"),
     regression: proof("real"), implementers: [digest("dev")], changes: state.report.changes });
-  const run = event => refresh(data, hist, state, "review", event).release;
+  const run = event => refresh(data, hist, state, "review", event, verify).release;
   const accept = scope => refresh(data, hist, state, "accept", {
     id: scope.id, round: scope.round, candidate: scope.candidate, actor: digest("qa"),
     proof: digest(++serial), checked: true, real: true, unverified: 0, implementers: [digest("dev")], result: "pass",
-  });
+  }, verify);
   read();
   assert.match(run(input()), /逐项独验/);
   accept(read().acceptance[0]);

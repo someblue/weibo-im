@@ -47,12 +47,18 @@ export function inventory() {
 }
 
 export function parse(text, sources) {
-  const core = [];
+  const core = [], observations = [];
   const journeys = new Map(), owners = new Map(), signatures = new Map();
   const errors = [], references = new Map();
   let current;
   for (const line of text.split(/\r?\n/)) {
-    if (line.startsWith("| core.")) {
+    if (line.startsWith("| observe.")) {
+      const [id, targets, note, ...extra] = line.split("|").slice(1, -1).map(x => x.trim());
+      if (!/^observe\.[a-z]+$/.test(id) || !targets || !note || extra.length || observations.some(o => o.id === id)) {
+        throw Error("无效观察 " + line);
+      }
+      observations.push({ id, targets: targets.split(/\s+/), note });
+    } else if (line.startsWith("| core.")) {
       const fields = line.split("|").slice(1, -1).map(x => x.trim());
       const [id, kind, action, expected, proof] = fields;
       if (current || fields.length !== 5 || fields.some(x => !x)) throw Error("无效核心项 " + line);
@@ -63,10 +69,10 @@ export function parse(text, sources) {
       current = { id, title, checks: [] };
       journeys.set(id, current);
     } else if (line.startsWith("- ")) {
-      const [, key, value] = line.match(/^- (关联|起点|恢复|风险) (.+)$/) ?? [];
+      const [, key, value] = line.match(/^- (关联|起点|恢复|风险|共用|分端) (.+)$/) ?? [];
       if (!key || !current || current[key]) throw Error("元数据错误或重复 " + line);
       current[key] = value;
-    } else if (line.startsWith("|") && !line.startsWith("| 核心 ") && !line.startsWith("| 功能 ") && !line.startsWith("|---")) {
+    } else if (line.startsWith("|") && !line.startsWith("| 核心 ") && !line.startsWith("| 功能 ") && !line.startsWith("| 观察 ") && !line.startsWith("|---")) {
       const fields = line.split("|").slice(1, -1).map(x => x.trim());
       const [id, tier, anchors, action, expected, proof] = fields;
       if (fields.length !== 6 || fields.some(x => !x) || !current || !/^[a-z]+\.[a-z]+$/.test(id) ||
@@ -96,6 +102,14 @@ export function parse(text, sources) {
   const edges = new Set();
   for (const j of journeys.values()) {
     if (!j.checks.length || !j.关联 || !j.起点 || !j.恢复 || !j.风险) errors.push(j.id + " 缺少旅程信息");
+    for (const policy of ["共用", "分端"]) {
+      for (const name of j[policy]?.split(/\s+/) ?? []) {
+        const row = j.checks.find(c => c.id === j.id + "." + name);
+        if (!row || row.policy || row.os || row.kind !== "ab" && row.kind !== "provider") {
+          errors.push("不可合并或重复的平台项 " + j.id + "." + name);
+        } else row.policy = policy;
+      }
+    }
     j.links = new Set();
     for (const id of j.关联?.split(/\s+/) ?? []) {
       const edge = [id, j.id].sort().join("/");
@@ -114,8 +128,16 @@ export function parse(text, sources) {
   }
   if (core.map(c => c.id).join() !== "core.baseline,core.private,core.group,core.media,core.history,core.tools,core.restore" ||
       core.map(c => c.kind).join() !== "ab,ab,ab,ab,ab,provider,native") errors.push("七段核心顺序或证据类型错误");
+  const checks = [...journeys.values()].flatMap(j => j.checks);
+  for (const row of [...core, ...checks]) {
+    row.assertions = row.expected.split("；").map(s => s.trim());
+    if (new Set(row.assertions).size !== row.assertions.length || row.assertions.includes("")) errors.push(row.id + " 断言错误");
+  }
+  for (const o of observations) {
+    if (!o.targets.every(id => checks.some(c => c.id === id))) errors.push(o.id + " 缺少受控对照");
+  }
   if (errors.length) throw Error(errors.join("\n"));
-  return { journeys, owners, sources, references, core };
+  return { journeys, owners, sources, references, core, observations };
 }
 
 export function select(catalog, mode, target, platform, scope) {
@@ -147,13 +169,14 @@ export function select(catalog, mode, target, platform, scope) {
 }
 
 export function releaseScope() {
-  return { mac: "mac-arm64", full: false, change: [], risk: [] };
+  return { mac: "mac-arm64", win: "win-arm64", full: false, change: [], risk: [] };
 }
 
 // Keep the same platform/anchor expansion as dev. Extra targets can only add rows.
 function releaseRows(catalog, matrix, scope = releaseScope()) {
-  const { mac, full, change, risk } = scope;
-  if (!["mac-arm64", "mac-x64"].includes(mac) || typeof full !== "boolean" ||
+  const { mac, win, full, change, risk } = scope;
+  if (Object.keys(scope).sort().join() !== "change,full,mac,risk,win" ||
+      !["win-arm64", "win-x64"].includes(win) || !["mac-arm64", "mac-x64"].includes(mac) || typeof full !== "boolean" ||
       !Array.isArray(change) || !Array.isArray(risk)) throw Error("发布范围无效");
   const extra = new Set();
   for (const item of [...change, ...risk]) {
@@ -168,5 +191,7 @@ function releaseRows(catalog, matrix, scope = releaseScope()) {
       if (!packages.has(p + "." + id)) throw Error("发行必验项缺失 " + p + "." + id);
     }
   }
-  return rows.concat(matrix.filter(c => full || packages.has(c.key) || extra.has(c.key)));
+  // Never fold an explicit architecture, including when combined with --full.
+  return rows.concat(matrix.filter(c => packages.has(c.key) || extra.has(c.key) ||
+    (full && (!c.policy || c.platform === mac || (c.policy === "分端" && c.platform === win)))));
 }

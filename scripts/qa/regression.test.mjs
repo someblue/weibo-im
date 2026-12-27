@@ -1,10 +1,11 @@
-import { load, pin, record, report, review } from "./evidence.mjs";
+import { digest, load, pin, record, report, review } from "./evidence.mjs";
+import { assess } from "../delivery/review.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
+import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
 const text = read("docs/testing/regression.md");
 const sources = inventory();
@@ -41,7 +42,10 @@ test("history, read and quote checks keep their primary owners and links on ever
   assert.equal(catalog.owners.get("test:e2e/history-pagination"), "inbox.history");
   for (const platform of platforms) {
     const dev = anchor => select(catalog, "dev", anchor, platform).map(row => row.id);
-    assert.deepEqual(dev("test:controller"), ["inbox.list", "quote.jump"]);
+    for (const anchor of ["test:controller", "api:weibo/poll", "test:history-upgrade"]) {
+      for (const id of ["inbox.read", "inbox.history", "inbox.gap", "inbox.race", "inbox.search",
+        "login.switch", "quote.jump", "notify.special", "notify.system"]) assert.ok(dev(anchor).includes(id), id);
+    }
     assert.deepEqual(dev("test:e2e/quote-jump"), ["inbox.history", "quote.jump"]);
     assert.deepEqual(dev("test:e2e/history-pagination"), ["inbox.read", "inbox.history"]);
     assert.deepEqual(dev("ui:MessagePane"), ["inbox.read"]);
@@ -70,12 +74,18 @@ const key = "mac-arm64.compose.send";
 const manifest = (meta, platform) => ({
   dirty: false, platform, revision: meta.revision, buildId: "test-build",
 });
-function details(meta, row) {
+function details(meta, row, fail = false) {
   return {
     取证: row.kind, 系统: row.platform.startsWith("mac-") ? "macOS 26.0.1" : "Windows 11",
     架构: row.platform.split("-")[1], 版本: meta.version, 提交: meta.revision, 构建: "test-build",
+    角色: row.kind === "ab" ? "官方/1.0" : row.kind === "transfer" ? "同头/mac-arm64/" + meta.revision + "/test-build" : row.kind,
+    对象: "A/D/双向", 取证时间: meta.started, 动作: "test-only",
+    ...Object.fromEntries(row.assertions.map((a, i) => {
+      const kind = fail && !i ? "失败" : a.startsWith("对照 ") ? "对照" : "实测";
+      return ["实见" + (i + 1), [kind, digest([meta.id, row.key, kind]), "fixture-" + i].join("|")];
+    })),
+    对端或系统: "已核：test-only", 在途: "0", 恢复: "已复核：test-only",
     ...(meta.scope && { 输入至可见: "1s", 取证耗时: "2s" }),
-    动作: "test-only", 实见: "test-only", 对端或系统: "test-only", 证据编号: row.key, 恢复: "test-only",
   };
 }
 function start(t, ...args) {
@@ -99,12 +109,13 @@ test("cross-run imports, extra files, placeholder or mismatched manual proof can
   put(bundle, valid);
   for (const folder of [dir, other]) assert.equal(run("bind", folder, bundle).status, 0);
   const write = change => {
-    const input = { ...details(meta, { key, kind: "ab", platform: meta.platform }), ...change };
+    const input = { ...details(meta, select(catalog, "dev", "compose.send", meta.platform)[0]), ...change };
     writeFileSync(join(dir, key + ".txt"), "轮次=" + meta.id + "\n检查点=" + key + "\n" + Object.entries(input).map(([k, v]) => k + "=" + v).join("\n"));
     return run("record", dir, key, "pass");
   };
   for (const change of [{ 系统: "Windows 11" }, { 架构: "x64" }, { 构建: "other-build" }, { 版本: "0.1.0" },
-    { 提交: "d378eeba" }, { 取证: "replay" }, { 实见: "-" }]) assert.equal(write(change).status, 64);
+    { 提交: "d378eeba" }, { 取证: "replay" }, { 实见1: "-" }, { 实见1: "按下按钮" }, { 实见2: "未验|-|未知" },
+    { 在途: "1" }, { 恢复: "未复位" }, { 对端或系统: "未取得回执" }, { 角色: "同头" }, { 取证时间: "2020-01-01T00:00:00Z" }]) assert.equal(write(change).status, 64);
   assert.equal(run("status", dir).status, 4);
   assert.equal(write({}).status, 0);
   assert.equal(run("status", dir).status, 0);
@@ -135,8 +146,11 @@ test("blocked and skipped remain distinct", t => {
   }
 });
 
-const round = "a".repeat(64), actor = "b".repeat(64);
+const round = digest([process.pid, Date.now()]), actor = "b".repeat(64);
 function release(t, ...args) {
+  return releaseAt(t, round, ...args);
+}
+function releaseAt(t, round, ...args) {
   const dir = start(t, "release", "--round", round, ...args);
   const meta = load(join(dir, "run.json"));
   const rows = select(catalog, "release", undefined, undefined, meta.scope);
@@ -227,17 +241,17 @@ test("four green manifests alone cannot stand in for the release matrix", t => {
     assert.equal(submit().status, 64);
   }
   assert.equal(run("record", dir, rows[2].key, "fail").status, 64);
-  record(dir, rows[2], meta, { state: "fail", details: details(meta, rows[2]) }, cut.builds.get(rows[2].platform));
+  record(dir, rows[2], meta, { state: "fail", details: details(meta, rows[2], true) }, cut.builds.get(rows[2].platform));
   const failed = submit();
   assert.equal(failed.status, 1);
   assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
 });
 
-test("only a complete explicit matrix can pass, invalidation returns failure for the same round", t => {
-  const { dir, meta, rows, status, submit, pass } = release(t, "--full");
+function complete(t, id) {
+  const batch = releaseAt(t, id, "--full");
+  const { dir, meta, rows, status, pass } = batch;
   const folder = join(dir, "results");
-  assert.equal(rows.length, 7 + [...catalog.journeys.values()].flatMap(j => j.checks)
-    .reduce((n, c) => n + (c.os ? 2 : 4), 0));
+  assert.equal(rows.length, 167);
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
       platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 17, ports: [52001, 52002],
@@ -254,10 +268,15 @@ test("only a complete explicit matrix can pass, invalidation returns failure for
     }
     put(file, good);
   }
-  assert.throws(() => review(meta, status(), round, actor, "--verified"), /缺口/);
+  assert.throws(() => review(meta, status(), id, actor, "--verified"), /缺口/);
   for (const row of rows.filter(r => r.kind !== "service")) {
     pass(row);
   }
+  return batch;
+}
+
+test("only a complete explicit matrix can pass, invalidation returns failure for the same round", t => {
+  const { dir, meta, rows, status, submit } = complete(t, round);
   const result = status();
   for (const bad of [[round, actor], [actor, actor, "--verified"], [round, "unknown", "--verified"]]) {
     assert.throws(() => review(meta, result, ...bad));
@@ -278,4 +297,122 @@ test("only a complete explicit matrix can pass, invalidation returns failure for
   assert.equal(withdrawal.regression.actor, actor);
   assert.equal(withdrawal.regression.result, "fail");
   assert.notEqual(withdrawal.regression.proof, summary.regression.proof);
+});
+
+test("observations never become executable, architecture additions survive folding", () => {
+  const full = { ...releaseScope(), full: true, mac: "mac-x64", win: "win-x64" };
+  const plan = more => select(catalog, "release", undefined, undefined, { ...full, ...more });
+  assert.equal(catalog.observations.length, 6);
+  for (const o of catalog.observations) {
+    for (const mode of ["dev", "integration"]) assert.throws(() => select(catalog, mode, o.id, "mac-arm64"));
+    for (const key of ["change", "risk"]) for (const full of [false, true]) {
+      assert.throws(() => plan({ full, [key]: ["win-x64:" + o.id] }), /未知目标/);
+    }
+    for (const id of o.targets) assert.ok(plan().some(row => row.id === id));
+  }
+  assert.throws(() => plan({ unknown: true }));
+  assert.throws(() => plan({ win: "mac-arm64" }));
+  const forId = (id, opts) => plan(opts).filter(row => row.id === id).map(row => row.platform);
+  assert.deepEqual(forId("compose.partial"), ["mac-x64"]);
+  assert.deepEqual(forId("inbox.read"), ["mac-x64", "win-x64"]);
+  assert.deepEqual(forId("compose.partial", { risk: ["win-x64:compose.partial"], change: ["win-x64:compose.partial"] }),
+    ["mac-x64", "win-x64"]);
+  for (const id of ["login.switch", "notify.system", "media.copy", "backup.merge", "agent.find", "cli.connect"]) {
+    assert.deepEqual(forId(id), platforms);
+  }
+  assert.throws(() => parse(text.replace("- 共用 race", "- 共用 read race"), sources), /重复的平台/);
+  assert.throws(() => parse(text.replace("observe.read | inbox.read", "observe.read | inbox.missing"), sources));
+  assert.throws(() => parse(text.replace("无串号、无残留占用；", "；"), sources), /断言错误/);
+});
+
+test("preserve each independent library checkpoint and its assertion count", () => {
+  const merged = text.replace(/^\| compose\.partial .*$/m, "")
+    .replace("test:apng-upload", "test:apng-upload test:send-equivalence");
+  assert.throws(() => parse(merged, sources), /缺少受控对照/);
+  const expected = [
+    "baseline3 private4 group4 media2 history4 tools4 restore3",
+    "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
+    "list4 read7 race4 body4 menu4 history5 load4 gap6 logs3 search5 trace4",
+    "edit5 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
+    "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special5 banner3",
+    "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",
+    "find4 shell3 mac2 npm2 custom3 options4 ask5 cite4 permission5 history4 handoff3",
+  ];
+  const actual = [catalog.core, ...[...catalog.journeys.values()].map(j => j.checks)];
+  assert.deepEqual(actual.map(rows => rows.map(r => r.id.split(".")[1] + r.assertions.length).join(" ")), expected);
+});
+
+test("a conflicting sibling, recycled source or unselected defect blocks the real review command", t => {
+  const batch = complete(t, round);
+  const { dir, rows, submit } = batch;
+  const files = rows.map(r => join(dir, "results", r.key + ".json"));
+  const source = load(files[0]).details.实见1;
+  const win = files[rows.findIndex(r => r.platform === "win-arm64")];
+  const good = load(win);
+  for (const edited of [{ 实见1: source }, { 实见2: undefined }, { 实见2: "对照|" + digest("mock") + "|sample" }]) {
+    put(win, { ...good, details: { ...good.details, ...edited } });
+    assert.equal(submit().status, 64);
+  }
+  put(win, good);
+  const first = load(files[0]);
+  for (const role of ["同头/win-x64/" + batch.meta.revision + "/wrong-build", "同头/win-x64/" + "0".repeat(40) + "/test-build"]) {
+    put(files[0], { ...first, details: { ...first.details, 角色: role } });
+    assert.equal(submit().status, 64);
+  }
+  put(files[0], { ...first, time: "2999-01-01T00:00:00Z" });
+  assert.equal(submit().status, 64);
+  put(files[0], first);
+  assert.equal(submit().status, 0);
+  const peer = release(t);
+  assert.equal(submit().status, 64);
+  const row = peer.rows[1];
+  record(peer.dir, row, peer.meta, { state: "fail", details: details(peer.meta, row, true) }, peer.status().builds.get(row.platform));
+  assert.equal(submit().status, 1);
+  assert.equal(run("record", peer.dir, "mac-arm64.observe.read", "pass").status, 64);
+  assert.equal(run("defect", dir, "confirmed independent failure EX-3").status, 0);
+  assert.equal(run("status", dir).status, 1);
+  assert.equal(run("defect", dir, "pass").status, 64);
+  assert.equal(submit().status, 1);
+});
+
+test("real review output is re-read by delivery, not an arbitrary digest or a stale green", t => {
+  const state = {};
+  const main = git("rev-parse", "HEAD");
+  const reportFor = main => ({ main, commits: [main], releases: [], missing: [], unlinked: [],
+    issues: [{ number: 1, type: "Bug", links: [{ main: true, direct: true, merge: main }] }],
+    acceptance: [{ id: "scope", round: "test", issue: 1, candidate: main, state: "该范围已验",
+      execution: { pending: false, known: [], ids: [] }, implementers: [] }],
+    ci: [{ workflow: "ci", head: main, id: 1, attempt: 1, ok: true },
+      { workflow: "backup-exchange", mode: "full", head: main, id: 2, attempt: 1, ok: true }] });
+  const rep = reportFor(main);
+  assess(state, rep);
+  const b = complete(t, rep.round);
+  const previous = process.env.IM_QA_REVIEW_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.IM_QA_REVIEW_DIR;
+    else process.env.IM_QA_REVIEW_DIR = previous;
+  });
+  const valid = { ...JSON.parse(b.submit().stdout), implementers: [digest("dev")], changes: rep.changes, compatible: true,
+    audit: { candidate: main, kind: "integration", actor: digest("audit"), proof: digest("a"), unverified: 0, result: "pass" } };
+  const check = (input, other = state) => {
+    const report = reportFor(main);
+    assess(other, report, input);
+    return report;
+  };
+  delete process.env.IM_QA_REVIEW_DIR;
+  assert.match(check(valid, structuredClone(state)).release, /待验/);
+  process.env.IM_QA_REVIEW_DIR = b.dir;
+  const prior = structuredClone(state);
+  const reused = load(join(b.dir, "results", b.rows[0].key + ".json")).details.实见1.split("|")[1];
+  prior.qaSources = { [reused]: digest("another round") };
+  assert.match(check(valid, prior).release, /待验/);
+  assert.match(check({ ...valid, regression: { ...valid.regression, proof: digest("other") } }, structuredClone(state)).release, /待验/);
+  assert.match(check(valid).release, /Patch/);
+  assert.equal(run("defect", b.dir, "confirmed failure EX-4").status, 0);
+  assert.match(check().release, /待验/);
+  const failure = JSON.parse(b.submit().stdout);
+  assert.equal(failure.regression.result, "fail");
+  assert.equal(check(failure).review, null);
+  assert.match(check(valid).release, /待验/);
+  assert.equal(state.reviews.at(-1).retracts, digest(valid));
 });

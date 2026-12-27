@@ -52,7 +52,7 @@ function checkPRs(prs, issues, state, input) {
   return checks.filter(c => !c.expired);
 }
 
-export function refresh(source, history, state, command = "once", input = null) {
+export function refresh(source, history, state, command = "once", input = null, verify) {
   const { main, prs, releases, ci, commentCount } = source;
   const { commits } = history;
   const previous = state.report;
@@ -105,7 +105,7 @@ export function refresh(source, history, state, command = "once", input = null) 
   if (command === "receipt") receipt(state, input);
   overlay(state, report);
   acceptance(state, report, command === "accept" ? input : null);
-  assess(state, report, command === "review" ? input : null);
+  assess(state, report, command === "review" ? input : null, verify);
   report.newDrafts = report.tasks.filter(t => !t.work && t.role === "临时实施" && !state.seen[t.id]).map(t => t.id);
   for (const id of report.newDrafts) state.seen[id] = true;
   report.sheet = freezeSheet(state, report);

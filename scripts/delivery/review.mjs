@@ -1,4 +1,5 @@
 import { verifiedCI } from "../ci/evidence.mjs";
+import { verifiedSources } from "../qa/evidence.mjs";
 import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
 import { digest } from "./github.mjs";
@@ -112,7 +113,7 @@ function withdraw(state, { candidate, round, regression }, binding) {
   state.round = digest(randomUUID());
 }
 
-export function assess(state, report, input = null) {
+export function assess(state, report, input = null, verify = verifiedSources) {
   const { commits, main, releases, ci } = report;
   const changes = batch(state, report);
   const base = releases[0]?.sha ?? null;
@@ -153,7 +154,8 @@ export function assess(state, report, input = null) {
       const valid = (r, kind) => r?.candidate === main && r.kind === kind && r.result === "pass" &&
         hash(r.proof) && hash(r.actor) && r.unverified === 0;
       const auditOk = valid(audit, "integration");
-      const regressionOk = valid(regression, "real");
+      const sources = valid(regression, "real") && verify(main, input.round, regression.actor, regression.proof);
+      const regressionOk = Array.isArray(sources) && !sources.some(key => state.qaSources?.[key]);
       const verified = auditOk && regressionOk && audit.actor !== regression.actor &&
         audit.proof !== regression.proof && independent(implementers, known, [audit.actor, regression.actor]);
       const covered = input.compatible === true && Array.isArray(input.changes) &&
@@ -162,6 +164,10 @@ export function assess(state, report, input = null) {
             digest(item.issues) === digest(c.issues)));
       const bump = !blockers.length && verified && covered ?
         changes.some(c => c.impact === "feature") ? "Minor" : "Patch" : null;
+      if (regressionOk) {
+        state.qaSources ??= {};
+        for (const key of sources) state.qaSources[key] = input.round;
+      }
       const review = { candidate: main, base, binding, manifest, proofs, auditOk, regressionOk, changes,
         regressionActor: regressionOk ? regression.actor : null,
         independent: verified, covered, bump, round: state.round, date: new Date().toISOString() };
@@ -170,7 +176,17 @@ export function assess(state, report, input = null) {
       state.round = digest(randomUUID());
     }
   }
-  const review = state.review;
+  // A missing or invalidated local record cannot keep a recommendation green.
+  // Retain the original binding so the same reviewer can still retract it.
+  let review = state.review;
+  if (review?.bump) {
+    const current = verify(main, review.round, review.regressionActor, review.proofs[1]);
+    if (current === false) review.suspended = true;
+    if (!current || review.suspended) {
+      review = { ...review, bump: null, regressionOk: false, independent: false };
+      blockers.push("重新核实原轮完整回归记录");
+    }
+  }
   const action = blockers.join("、") || (review?.independent ? "核实兼容性和变更类型" : "补当前轮次独立审计与真实回归");
   report.release = commits === null ? "历史待核实" : !commits.length ? "主干已有正式标签" :
     review?.bump && !blockers.length ? review.bump + " 候选，待维护者批准" :

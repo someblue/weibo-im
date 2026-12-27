@@ -54,7 +54,12 @@ try {
       }
       if (command === "show") {
         assert(state.report);
-        return { ...state.report, cached: true, newDrafts: [] };
+        const cached = { ...state.report, cached: true, newDrafts: [] };
+        if (cached.review?.bump) {
+          cached.review = null;
+          cached.release = "离线快照，重新对账原轮回归记录";
+        }
+        return cached;
       }
       if (command === "observe") return observe(state, input);
       if (command === "sheet" || command === "prepare") {

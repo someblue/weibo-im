@@ -12,6 +12,8 @@ export interface ReadingPosition {
   offset?: number;
   fromSearch?: boolean;
   endMessageId?: string | null;
+  /** Only the mounted IDs, in reading order. Live refreshes can remove the anchor. */
+  order?: string[];
 }
 
 type Frame = { page: TimelinePage | null; position: ReadingPosition };
@@ -24,7 +26,8 @@ function applyChanges(rows: WeiboMessage[], changes: Changes) {
 }
 
 type ReturnTarget = "previous" | "latest";
-type WindowTarget = Pick<ReadingPosition, "id" | "endMessageId"> & { revealId?: string };
+type WindowTarget = Pick<ReadingPosition, "id" | "endMessageId" | "order"> & { revealId?: string };
+export type WindowMove = "scroll-older" | "scroll-newer" | "show-newer";
 
 export function timelineMessages(rows: WeiboMessage[], filter?: BannerFilter, revealId?: string) {
   return filter?.enabled ? rows.filter(row => !hidesBanner(filter, row) ||
@@ -39,17 +42,22 @@ export function timelineWindow(visible: WeiboMessage[], end: string | null) {
 
 // Resolve the same visible rows and stable end ID that the pane will mount.
 // A new jump centers its target. A return preserves the original window if
-// it still contains the reading anchor. A missing anchor falls forward first.
+// it still contains the reading anchor. At equal distance favour the next row.
 function readingWindow(rows: WeiboMessage[], changes: Changes, target: WindowTarget, filter?: BannerFilter) {
   const messages = applyChanges(rows, changes);
   const visible = timelineMessages(messages, filter, target.revealId);
   const resolve = (id: string | null, preferPrevious: boolean) => {
     if (!id || visible.some(row => getMessageId(row) === id)) return id;
     const ids = new Set(visible.map(getMessageId));
-    const index = Math.max(0, rows.findIndex(row => getMessageId(row) === id));
-    const before = rows.slice(0, index).reverse(), after = rows.slice(index);
-    const next = (preferPrevious ? before.concat(after) : after.concat(before)).find(row => ids.has(getMessageId(row)));
-    return next ? getMessageId(next) : null;
+    const order = target.order ?? rows.map(getMessageId);
+    const index = order.indexOf(id);
+    if (index < 0) return null;
+    for (let distance = 1; distance < order.length; distance++) {
+      const step = preferPrevious ? -distance : distance;
+      if (ids.has(order[index + step])) return order[index + step];
+      if (ids.has(order[index - step])) return order[index - step];
+    }
+    return null;
   };
   const id = resolve(target.id, false);
   // Losing an explicit end must not switch a reader to the live tail.
@@ -79,9 +87,11 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
   const latestId = live.length ? getMessageId(live[live.length - 1]) : undefined;
   const [page, setPage] = useState<TimelinePage | null>(null);
   const [stack, setStack] = useState<Frame[]>([]);
-  const searchTrip = stack.some(frame => frame.position.fromSearch);
+  // Popping the last frame still leaves unverified cached neighbours. This
+  // pane is keyed by account and conversation, including after search closes.
+  const [hasSearchVisit, setHasSearchVisit] = useState(false);
   const [loading, setLoading] = useState<"older" | "newer" | null>(null);
-  const [error, setError] = useState<"older" | "newer" | null>(null);
+  const [error, setError] = useState<"older" | "newer" | WindowMove | null>(null);
   const [failedReturn, setFailedReturn] = useState<ReturnTarget | null>(null);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), []);
@@ -120,15 +130,36 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     }
   }, [accountId, key, filter]);
 
-  const refreshVisible = useCallback(async (endMessageId: string | null, revealId: string | undefined, signal: AbortSignal) => {
+  const refreshVisible = useCallback(async (endMessageId: string | null, revealId: string | undefined, signal: AbortSignal,
+    commit?: (end: string | null, window: WeiboMessage[]) => void) => {
     if (!key) return;
     const plan = await readWindow(page?.messages ?? live, { id: null, endMessageId, revealId }, signal);
     const { changes, messages } = plan;
-    if (signal.aborted || !changes.size) return;
+    if (signal.aborted) return;
+    commit?.(plan.endMessageId, plan.window);
+    if (!changes.size) return;
     if (!page) reconcileSearchWindow(accountId, key, changes);
     else setPage(current => current === page ? { ...page, messages } : current);
     return plan.endMessageId;
   }, [accountId, key, page, live, readWindow, reconcileSearchWindow]);
+
+  // Buttons and scrolling must not mount the destination first and repair
+  // it a frame later. Share cancellation with visits, returns and retries.
+  const moveWindow = useCallback(async (move: WindowMove, end: string, revealId: string | undefined,
+    commit: (end: string | null, window?: WeiboMessage[]) => void) => {
+    if (!hasSearchVisit) return commit(end);
+    if (request.current) return;
+    const task = new AbortController();
+    request.current = task;
+    setError(null);
+    try {
+      await refreshVisible(end, revealId, task.signal, commit);
+    } catch {
+      if (!task.signal.aborted) setError(move);
+    } finally {
+      if (request.current === task) request.current = null;
+    }
+  }, [refreshVisible, hasSearchVisit]);
 
   const restoreWindow = useCallback(async (source: TimelinePage | null, target: WindowTarget, signal: AbortSignal) => {
     const { messages, window, changes, id, endMessageId } = await readWindow(source?.messages ?? live, target, signal);
@@ -177,6 +208,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
           return false;
         }
       }
+      if (search) setHasSearchVisit(true);
       if (origin) setStack(frames => [...frames, { page, position: origin }]);
       setPage(destination);
       setVisitedHead(latestId);
@@ -225,7 +257,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     request.current = task;
     try {
       let { page, position } = frame;
-      if (searchTrip) {
+      if (hasSearchVisit) {
         const restored = await restoreWindow(page, position, task.signal);
         if (task.signal.aborted) return;
         if (toLatest) return position;
@@ -251,6 +283,6 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
 
   const hasArrivals = !!visitedHead && latestId !== visitedHead;
   const returnLabel = stack.length === 0 ? null : stack.at(-1)?.position.fromSearch ? "返回原位置" : "返回引用处";
-  return { page, hasArrivals, visit, back, latest, returnLabel, failedReturn, searchTrip, refreshVisible,
-    extend, loading, error, cancel };
+  return { page, hasArrivals, visit, back, latest, returnLabel, failedReturn, hasSearchVisit, refreshVisible,
+    extend, moveWindow, loading, error, cancel };
 }

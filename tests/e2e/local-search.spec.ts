@@ -501,3 +501,146 @@ for (const [count, destination] of [[300, 175], [300, 290], [300, 300], [245, 24
     await expect(back).toHaveCount(0);
   });
 }
+
+for (const change of ["refreshed", "late", "filtered", "cross-page", "empty"] as const) {
+  test(`a missing reading anchor falls back in the original order (${change})`, async ({ page }) => {
+    const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+    const saved = Array.from({ length: 245 }, (_, i) => ({
+      id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+    }));
+    const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: saved.at(-1)!, unread_count: 0,
+      bannerFilter: { enabled: true, keys: ["known:join"] } };
+    const separate = change === "cross-page" || change === "empty";
+    await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [contact] },
+      messagesMap: { "101": { ...scope, messages: saved.slice(separate ? -20 : 0), hasMore: false, nextCursor: null } } });
+    const row = (id: number) => page.getByTestId("message-" + id);
+    const input = page.getByTestId("message-search-input");
+    const jump = async (id: number) => {
+      await input.fill("sample " + id);
+      await page.getByTestId("message-search-result").click();
+      await expect(row(id)).toBeInViewport();
+    };
+    await page.goto("/");
+    await page.getByTestId("message-search-toggle").click();
+    await jump(41);
+    const original = await page.getByRole("log").evaluate(stream => {
+      const top = stream.getBoundingClientRect().top;
+      const first = [...stream.querySelectorAll<HTMLElement>("[data-message-kind]")]
+        .find(element => element.getBoundingClientRect().bottom > top)!;
+      return { id: Number(first.dataset.testid!.slice(8)), offset: first.getBoundingClientRect().top - top };
+    });
+    await jump(245);
+    if (change === "late") await input.press("Escape");
+    if (change === "filtered") {
+      Object.assign(saved[original.id - 1], { kind: "join-notice", type: 322, sub_type: 101,
+        banner: { key: "known:join", kind: "known", code: "322/101", label: "成员加入" } });
+      saved.splice(original.id, 1);
+    } else if (change === "empty") saved.splice(16, 49);
+    else saved.splice(original.id - 1, 1);
+    if (change === "refreshed" || change === "filtered") await expect(row(original.id)).toHaveCount(0);
+    if (change !== "late") await input.press("Escape");
+    const back = page.getByRole("button", { name: "返回原位置" });
+    await back.click();
+    if (change === "empty") {
+      await expect(page.locator("[data-message-kind]")).toHaveCount(0);
+    } else {
+      const neighbour = row(original.id + (change === "filtered" ? -1 : 1));
+      await expect(row(41)).toBeInViewport();
+      await expect(neighbour).toBeInViewport();
+      const offset = await neighbour.evaluate(element =>
+        element.getBoundingClientRect().top - element.closest('[role="log"]')!.getBoundingClientRect().top);
+      expect(Math.abs(offset - original.offset)).toBeLessThan(3);
+    }
+    await expect(row(original.id)).toHaveCount(0);
+    await back.click();
+    await expect(row(245)).toBeInViewport();
+    await expect(back).toHaveCount(0);
+  });
+}
+
+for (const action of ["button", "wheel", "older", "retry", "switch"] as const) {
+  test(`a cached window entered after search is verified before first paint (${action})`, async ({ page }) => {
+    const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+    const saved = Array.from({ length: 300 }, (_, i) => ({
+      id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+    }));
+    await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+      messagesMap: { "101": { ...scope, messages: saved.slice(), hasMore: false, nextCursor: null } } });
+    const row = (id: number) => page.getByTestId("message-" + id);
+    const stream = page.getByRole("log");
+    const input = page.getByTestId("message-search-input");
+    await page.goto("/");
+    await page.getByTestId("message-search-toggle").click();
+    const older = action === "older";
+    // Going back from a single visit also exercises a completely popped stack.
+    for (const id of older ? [41] : [41, 290]) {
+      await input.fill("sample " + id);
+      await page.getByTestId("message-search-result").click();
+      await expect(row(id)).toBeInViewport();
+    }
+    await input.press("Escape");
+    const edge = older ? 59 : 241;
+    saved[edge - 1] = { ...saved[edge - 1], text: "corrected edge" };
+    saved.splice(edge, 1);
+    await page.getByRole("button", { name: "返回原位置" }).click();
+    await expect(row(older ? 290 : 41)).toBeInViewport();
+    await expect(row(edge)).toHaveCount(0);
+    if (action === "switch") {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let pending = false;
+      await page.route("**/api/weibo/timeline", async route => {
+        pending = true;
+        await gate;
+        await route.fallback();
+      });
+      await page.getByTestId("show-newer-window").click();
+      await expect.poll(() => pending).toBe(true);
+      await expect(row(edge)).toHaveCount(0);
+      await page.getByTestId("conversation-group-202").click();
+      release();
+      await expect(row(241)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
+      return;
+    }
+    const stale = await stream.evaluateHandle((log, edge) => {
+      const exposed: string[] = [];
+      const observer = new MutationObserver(() => {
+        for (const n of [edge, edge + 1]) {
+          const item = log.querySelector('[data-testid="message-' + n + '"]');
+          if (item && (n === edge + 1 || !item.textContent?.includes("corrected edge"))) exposed.push(String(n));
+        }
+      });
+      observer.observe(log, { subtree: true, childList: true, characterData: true });
+      return exposed;
+    }, edge);
+    if (action === "retry") await page.route("**/api/weibo/timeline", route => route.fulfill({ status: 503 }), { times: 1 });
+    let previousTop: number | undefined;
+    if (older || action === "wheel") {
+      previousTop = await stream.evaluate((log, up) => {
+        log.scrollTop = up ? 0 : log.scrollHeight;
+        const anchor = log.querySelector(up ? '[data-testid="message-61"]' : '[data-testid="message-240"]')!;
+        const top = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top;
+        log.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: up ? -100 : 100 }));
+        return top;
+      }, older);
+    } else await page.getByTestId("show-newer-window").click();
+    if (action === "retry") {
+      const retry = page.getByRole("button", { name: "重试", exact: true });
+      await expect(retry).toBeVisible();
+      await expect(row(edge)).toHaveCount(0);
+      await retry.click();
+    }
+    await expect(row(edge)).toContainText("corrected edge");
+    await expect(row(edge + 1)).toHaveCount(0);
+    expect(await stale.jsonValue()).toEqual([]);
+    if (previousTop === undefined) await expect(row(edge)).toBeInViewport();
+    else {
+      const top = await row(older ? 61 : 240).evaluate(element =>
+        element.getBoundingClientRect().top - element.closest('[role="log"]')!.getBoundingClientRect().top);
+      expect(Math.abs(top - previousTop)).toBeLessThan(3);
+    }
+    expect(await page.locator("[data-message-kind]").count()).toBeLessThanOrEqual(240);
+  });
+}

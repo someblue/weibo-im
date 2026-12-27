@@ -58,7 +58,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { timelineMessages, timelineWindow, useTimeline, type ReconcileSearchWindow } from "@/client/im/useTimeline";
+import { timelineMessages, timelineWindow, useTimeline, type ReconcileSearchWindow, type WindowMove } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -211,7 +211,7 @@ export const MessagePane = React.memo(function MessagePane({
 }: MessagePaneProps) {
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter);
-  const { page, extend, visit } = timeline;
+  const { page, extend, visit, moveWindow } = timeline;
   const history = page?.messages ?? live;
   const loadingHistory = page ? !!timeline.loading : tailLoading;
   const nextCursor = page ? page.older : tailCursor;
@@ -839,10 +839,36 @@ export const MessagePane = React.memo(function MessagePane({
     };
   }, []);
 
+  const shiftWindow = useCallback((move: WindowMove) => {
+    const { start, end } = renderedWindow;
+    const older = move === "scroll-older";
+    const explicit = move === "show-newer";
+    if (older ? start === 0 : end >= messages.length) return;
+    const half = Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2);
+    const next = Math.min(messages.length - 1, older ? start + half
+      : end + (explicit ? MESSAGE_RENDER_WINDOW_SIZE - 1 : half));
+    void moveWindow(move, getMessageId(messages[next]), revealId, (endMessageId, checked) => {
+      if (explicit) {
+        advanceScrollIntent("show-newer-window");
+        const ids = checked && new Set(checked.map(getMessageId));
+        const first = messages.slice(end, next + 1).find(row => !ids || ids.has(getMessageId(row)));
+        if (first) queueScrollTarget({
+          id: messageDomId(getMessageId(first)), block: "start", behavior: "auto", reason: "show-newer-window",
+        });
+        setPinnedToBottom(!checked && next === messages.length - 1, "show-newer-window");
+      } else {
+        // Capture only once the read succeeds. Scrolling can continue while it is pending.
+        captureReadingAnchor("window", older ? olderDemand.current.anchorId : undefined);
+      }
+      setRenderWindowState({ conversationKey, endMessageId });
+    });
+  }, [renderedWindow, messages, moveWindow, revealId, advanceScrollIntent, queueScrollTarget,
+    setPinnedToBottom, captureReadingAnchor, conversationKey]);
+
   const handleLoadHistory = useCallback(() => {
     if (loading || loadingHistory || searchExtending) return;
     advanceScrollIntent("history-request");
-    captureReadingAnchor(renderedWindow.start > 0 ? "window" : "page", olderDemand.current.anchorId);
+    if (renderedWindow.start === 0) captureReadingAnchor("page", olderDemand.current.anchorId);
     setPinnedToBottom(false, "history-request");
     recordHistoryScrollDiagnostic("history-request", {
       anchorCaptured: Boolean(historyAdjustmentRef.current),
@@ -851,12 +877,12 @@ export const MessagePane = React.memo(function MessagePane({
     });
     if (renderedWindow.start > 0) {
       // Overlap half a window so the visible edge survives the DOM replacement.
-      setWindowEnd(renderedWindow.start + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
+      shiftWindow("scroll-older");
     } else {
       onLoadHistory();
     }
   }, [advanceScrollIntent, captureReadingAnchor, loading, loadingHistory, searchExtending,
-    onLoadHistory, recordHistoryScrollDiagnostic, renderedWindow.start, setPinnedToBottom, setWindowEnd, page]);
+    onLoadHistory, recordHistoryScrollDiagnostic, renderedWindow.start, setPinnedToBottom, shiftWindow, page]);
 
   const olderKey = renderedWindow.start > 0
     ? "window:" + getMessageId(renderedWindow.messages[0])
@@ -928,8 +954,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!container || loadingHistory || searchExtending ||
         container.scrollHeight - container.scrollTop - container.clientHeight > NEWER_LOAD_THRESHOLD_PX) return;
     if (renderedWindow.end < messages.length) {
-      captureReadingAnchor("window");
-      setWindowEnd(renderedWindow.end + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
+      shiftWindow("scroll-newer");
     } else if (page?.newer) {
       loadNewer();
     }
@@ -1013,7 +1038,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!page && !timeline.returnLabel && messages.length === 0) return;
     const source = event.currentTarget;
     quote.cancel();
-    if (timeline.searchTrip && !await timeline.back("latest")) return;
+    if (timeline.hasSearchVisit && !await timeline.back("latest")) return;
     timeline.latest();
     advanceScrollIntent("explicit-bottom");
     stopHistoryAdjustment();
@@ -1109,6 +1134,7 @@ export const MessagePane = React.memo(function MessagePane({
     const row = originId ? document.getElementById(messageDomId(originId)) : null;
     const origin = {
       id: originId ?? null, fromSearch: true, endMessageId: historyEndId ?? renderEndMessageId,
+      order: renderedWindow.messages.map(getMessageId),
       offset: row && top !== undefined ? row.getBoundingClientRect().top - top : undefined,
     };
     searchJump.current?.abort();
@@ -1144,31 +1170,6 @@ export const MessagePane = React.memo(function MessagePane({
     });
     return () => cancelAnimationFrame(frame);
   }, [scope, jumpToMessageId, live, onMessageJump, quote, timeline]);
-
-  const handleShowNewerWindow = useCallback(() => {
-    if (renderedWindow.end >= messages.length) return;
-    advanceScrollIntent("show-newer-window");
-    const firstNewIndex = renderedWindow.end;
-    const nextEndIndex = Math.min(
-      messages.length - 1,
-      renderedWindow.end + MESSAGE_RENDER_WINDOW_SIZE - 1
-    );
-    queueScrollTarget({
-      id: messageDomId(getMessageId(messages[firstNewIndex])),
-      block: "start",
-      behavior: "auto",
-      reason: "show-newer-window",
-    });
-    setPinnedToBottom(nextEndIndex === messages.length - 1, "show-newer-window");
-    setWindowEnd(nextEndIndex);
-  }, [
-    advanceScrollIntent,
-    messages,
-    queueScrollTarget,
-    renderedWindow.end,
-    setPinnedToBottom,
-    setWindowEnd,
-  ]);
 
   const generateHistoryDiagnosticExport = async () => {
     recordHistoryScrollDiagnostic("diagnostic-export", {
@@ -1676,7 +1677,7 @@ export const MessagePane = React.memo(function MessagePane({
                 size="sm"
                 variant="outline"
                 data-testid="show-newer-window"
-                onClick={handleShowNewerWindow}
+                onClick={() => shiftWindow("show-newer")}
                 className="rounded-full text-sm"
               >
                 <ChevronDown className="h-3 w-3" />
@@ -1698,8 +1699,11 @@ export const MessagePane = React.memo(function MessagePane({
 
       {(timeline.error || (timeline.loading && showLoadingHistory)) && (
         <div role="status" className="absolute bottom-4 left-6 z-20 rounded-lg bg-background p-2 text-sm">
-          {timeline.error ? <>聊天记录加载失败 <button onClick={() =>
-            timeline.error === "older" ? tryLoadHistory("retry") : loadNewer()}>重试</button></>
+          {timeline.error ? <>聊天记录加载失败 <button onClick={() => {
+            if (timeline.error === "older") tryLoadHistory("retry");
+            else if (timeline.error === "newer") loadNewer();
+            else if (timeline.error) shiftWindow(timeline.error);
+          }}>重试</button></>
             : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
               olderDemand.current.active = false;
               olderDemand.current.requested = "";
@@ -1707,7 +1711,7 @@ export const MessagePane = React.memo(function MessagePane({
             }}>取消</button></>}
         </div>
       )}
-      {timeline.returnLabel && (
+      {(timeline.returnLabel || timeline.failedReturn) && (
         <Button type="button" size="sm" variant="outline"
           onClick={timeline.failedReturn === "latest" ? handleScrollToBottom : handleReturn}
           className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.failedReturn ? "返回失败，重试" : timeline.returnLabel}</Button>

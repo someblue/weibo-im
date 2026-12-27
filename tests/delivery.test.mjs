@@ -678,6 +678,7 @@ test("release tooling and version-only changes require the exact reviewed group 
     return git(["commit-tree", git(["write-tree"]), ...parents.flatMap(p => ["-p", p]), "-m", "test"]);
   };
   const metadata = version => ({
+    "scripts/build-desktop.mjs": "build",
     "package.json": JSON.stringify({ name: "weibo-im", version, scripts: {} }, null, 2) + "\n",
     "src-tauri/Cargo.toml": '[package]\nname = "weibo-im"\nversion = "' + version + '"\n',
     "src-tauri/Cargo.lock": '[[package]]\nname = "weibo-im"\nversion = "' + version + '"\n',
@@ -697,14 +698,26 @@ test("release tooling and version-only changes require the exact reviewed group 
     return { source, h: history(latest, merge, source.prs) };
   };
   const processFiles = { ...old, "scripts/release/sign.py": "test", ".github/workflows/promote.yml": "test" };
-  for (const [kind, files] of [["release-process", processFiles], ["version-only", { ...next, "CHANGELOG.md": "notes" }]]) {
+  const desktop = { "scripts/build-desktop.mjs": "check runtime before signing" };
+  const production = { ...processFiles, ...desktop };
+  for (const [kind, files] of [["release-process", processFiles], ["release-process", production],
+    ["version-only", { ...next, "CHANGELOG.md": "notes" }]]) {
     const { source, h } = model(files);
     const [group] = h.groups;
-    assert.equal(group.kind, kind);
+    assert.equal(group?.kind, kind);
     const state = initial();
     assert.ok(refresh(source, h, state).changes.every(c => !c.impact));
     const verify = patch => refresh(source, h, state, "verify-pr", { source: "manager", checked: true, audited: true,
       issues: [], head: group.head, group: group.id, kind, pr: 8, proof: digest(group.id), files: group.net.files, ...patch });
+    if (files === production) {
+      assert.deepEqual(group.branch.files, group.net.files);
+      const build = group.net.files.find(f => f.path === "scripts/build-desktop.mjs");
+      assert.equal(build?.change, "M");
+      assert.throws(() => verify({ files: group.net.files.filter(f => f !== build) }));
+      source.prs[0].body = "Fixes #1";
+      assert.throws(() => verify({}));
+      source.prs[0].body = "Refs #1";
+    }
     for (const patch of [{ audited: false }, { files: undefined }, { files: group.net.files.slice(1) },
       { files: group.net.files.map(f => ({ ...f, after: f.before })) }, { kind: "management" }]) {
       assert.throws(() => verify(patch));
@@ -715,7 +728,13 @@ test("release tooling and version-only changes require the exact reviewed group 
     source.ci = [];
     assert.match(refresh(source, h, state).release, /核实当前主干 CI/);
   }
-  for (const files of [metadata("1.0.0"), { ...next, "src-tauri/Cargo.lock": metadata("1.0.3")["src-tauri/Cargo.lock"] },
+  for (const companion of [{}, { "docs/releasing.md": "notes" }, { "tests/desktop_promotion.py": "test" }]) {
+    const { source, h } = model({ ...old, ...desktop, ...companion });
+    assert.equal(h.groups[0].kind, "product");
+    assert.ok(refresh(source, h, initial()).changes.every(c => !c.impact));
+  }
+  for (const files of [{ ...production, "scripts/other.mjs": "unknown" }, { ...production, "src/index.ts": "product" },
+    metadata("1.0.0"), { ...next, "src-tauri/Cargo.lock": metadata("1.0.3")["src-tauri/Cargo.lock"] },
     { ...next, "src-tauri/Cargo.toml": next["src-tauri/Cargo.toml"] + "build = true\n" },
     { ...next, "package.json": next["package.json"].replace("{}", '{"test":"other"}') },
     { ...next, "src/index.ts": "product" }, { ...processFiles, "src/index.ts": "product" },

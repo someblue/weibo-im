@@ -138,7 +138,8 @@ export function collect(api = github()) {
 // A reviewer confirms the actual content, including every executable and workflow.
 const releaseFiles = new Set([
   ".github/workflows/release.yml", ".github/workflows/windows.yml", ".github/workflows/promote.yml",
-  "scripts/package-macos.sh", "scripts/release/candidate.py", "scripts/release/control.py",
+  "scripts/build-desktop.mjs", "scripts/package-macos.sh",
+  "scripts/release/candidate.py", "scripts/release/control.py",
   "scripts/release/github.py", "scripts/release/identity.mjs", "scripts/release/install-signer.sh",
   "scripts/release/publish.py", "scripts/release/run.py", "scripts/release/sign.py",
   "tests/desktop_promotion.py", "docs/apple-signing.md", "docs/ci.md", "docs/releasing.md",

@@ -259,7 +259,7 @@ node scripts/delivery.mjs once --json > /dev/null &&
 
 仅在 Manager 已核原件、差异、适用独审和风险检查后，才可对非产品组逐组使用 `verify-pr --json`，输入 `{"source":"manager","checked":true,"audited":true,"pr":123,"head":"<完整头>","group":"<组 id>","kind":"management","issues":[],"proof":"<独立核对摘要>"}`。文档、管理、测试或构建路径只提示候选。纯线回同步改用 `released-sync`，须第二父恰为最新正式 Release 的标签提交，核实相对该提交的 `remaining` 仅余已审非产品差异。单有标签不足。核归属不新增产品关联，不替代原有关联的独验、检查可靠性或打包独审。只有已核非产品组时不提新版本。
 
-发行流程（`release-process`）和纯定版（`version-only`）另外要求 `branch` 与 `net` 的逐文件变更完全一致。独审对照各文件前后对象、内容和模式后，Manager 按上例改用对应 kind，另传与 `net.files` 完全相同的 `files` 数组及该组独审证据摘要。发行仅认列明的生产、签验、晋升脚本和工作流及配套文测。纯定版仅同步递增 package.json、Cargo.toml 与 Cargo.lock 本应用的同一正式版号，可附 CHANGELOG.md。未知、混入其他改动、关联产品或原证不足不得按此确认。两类均须独审和必要 CI。
+发行流程（`release-process`）和纯定版（`version-only`）另外要求 `branch` 与 `net` 的逐文件变更完全一致。独审对照各文件前后对象、内容和模式后，Manager 按上例改用对应 kind，另传与 `net.files` 完全相同的 `files` 数组及该组独审证据摘要。发行仅认列明的生产、签验、晋升脚本和工作流及配套文测。构建脚本 `scripts/build-desktop.mjs` 仅随清单内的 `scripts/release/` 脚本或发行工作流一并核验，独审须核实签名前的运行时检查。单改该文件或仅搭配文档、测试，均不能按发行或管理组确认。纯定版仅同步递增 package.json、Cargo.toml 与 Cargo.lock 本应用的同一正式版号，可附 CHANGELOG.md。未知、混入其他改动、关联产品或原证不足不得按此确认。两类均须独审和必要 CI。
 
 逐一核对 `commits`、合并 PR 和完整差异。只有确认兼容后才能提交 `compatible: true`。逐项使用当轮 `changes`，每个提交一次。纯兼容修复才建议 Patch，含 Feature 至少 Minor，不能换成无关 Bug。新失败使旧通过失效，再验必须取新 round 和独立的新证据。CI、主干、稳定版基线或覆盖变化重新取证。旧载荷重放不覆盖新结论。同一提交包含已核验的 Bug 和 Feature 时建议 Minor。仅靠引用无法确认的混合范围、重构、破坏性变化、未知影响或缺项留给 Manager，遵守[发布手册](releasing.md)。失败用同一候选和 `result: "fail"` 更新，后续保留待验。候选变化重新取证。需要再次确认版本清单、签名、安装、升级和发布后反馈。入口不生成标签或安装包。
 

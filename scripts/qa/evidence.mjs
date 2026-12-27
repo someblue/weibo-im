@@ -35,6 +35,76 @@ const filled = s => typeof s === "string" && s.trim() && !/^(?:todo|待填|无|n
 const native = platform => platform.replace("mac-", "darwin-").replace(/^win-/, "win32-");
 const check = (ok, message) => { if (!ok) throw Error(message); };
 
+// Consume only the identity part of an independently verified producer ticket.
+// Neither the QA directory nor a review payload may choose these inputs.
+export function frozenPackages(meta) {
+  const { IM_QA_TICKET: ticketFile, IM_QA_MANIFEST: original } = process.env;
+  const readOriginal = path => {
+    const stat = path && lstatSync(path);
+    check(stat && stat.isFile() && stat.size <= 512 * 1024, "缺受信批次原件");
+    return readFileSync(path);
+  };
+  const ticket = JSON.parse(readOriginal(ticketFile));
+  const raw = readOriginal(original);
+  const number = n => Number.isSafeInteger(n) && n > 0;
+  const sha = s => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
+  check(ticket.manifest === hash(raw) && sha(ticket.sha) && ticket.sha === meta.revision &&
+    sha(ticket.main) && sha(ticket.approval) && ticket.tag === "v" + meta.version &&
+    [ticket.run, ticket.attempt, ticket.bundle, ticket.job, ticket.bytes].every(number) && hex(ticket.zip),
+    "原清单与独立批次、版本或候选不符");
+  const batch = JSON.parse(raw);
+  check(batch.schema === 2 && batch.repository === "someblue/weibo-im" && batch.repository_id === 1356000418 &&
+    batch.workflow === ".github/workflows/release.yml" && batch.workflow_id === 437099190 &&
+    ["sha", "main", "tag", "run", "attempt", "approval"].every(k => batch.source[k] === ticket[k]) &&
+    number(batch.signer) && batch.signer !== ticket.job && Object.keys(batch.packages).length === 4,
+    "生产来源、签名或冻结作业不符");
+  const seal = digest([ticket.manifest, ticket.bundle, ticket.job, ticket.bytes, ticket.zip]);
+  const expected = new Map(), jobs = new Set([batch.signer, ticket.job]), artifacts = new Set([ticket.bundle]);
+  const packages = new Set(), runtimes = new Set();
+  for (const platform of platforms) {
+    const mac = platform.startsWith("mac-");
+    const arch = mac && platform === "mac-x64" ? "x86_64" : platform.split("-")[1];
+    const name = (mac ? "macos" : "windows") + "-release-" + arch;
+    const base = "Weibo-IM-" + (mac ? "macOS-" : "Windows-") + arch;
+    const { identity: id, files, artifact, producer, mode } = batch.packages[name];
+    check(id.revision === ticket.sha && id.platform === native(platform) && buildId(id.buildId) && hex(id.runtime) &&
+      id.tag === ticket.tag && id.run === ticket.run && id.approval === ticket.approval &&
+      number(id.attempt) && id.attempt >= 2 && id.attempt <= ticket.attempt && id.attempt === producer.attempt &&
+      number(id.job) && id.job === producer.job && !jobs.has(id.job) &&
+      producer.name === (mac ? "Mac " : "package-windows / Windows ") + arch &&
+      number(artifact.id) && !artifacts.has(artifact.id) && artifact.name === name &&
+      number(artifact.size_in_bytes) && /^sha256:[a-f0-9]{64}$/.test(artifact.digest) &&
+      Date.parse(artifact.created_at) <= Date.now() && Date.parse(artifact.expires_at) > Date.now() &&
+      !runtimes.has(id.runtime) && mode === (mac ? "release-adhoc" : "unsigned-publisher"),
+      "平台、生产批次或运行时身份不符");
+    jobs.add(id.job);
+    artifacts.add(artifact.id);
+    runtimes.add(id.runtime);
+    for (const ext of mac ? [".dmg", ".app.tar.gz"] : [".exe"]) {
+      const file = files[base + ext], asset = batch.assets[base + ext];
+      check(number(file.bytes) && hex(file.sha256) && file.bytes === asset.bytes && file.sha256 === asset.sha256,
+        "原件与汇总清单不符");
+    }
+    const key = base + (mac ? ".dmg" : ".exe");
+    const file = files[key];
+    check(!packages.has(file.sha256), "安装包跨平台复用");
+    packages.add(file.sha256);
+    expected.set(platform, { name: key, bytes: file.bytes, package: file.sha256, manifest: id.runtime, buildId: id.buildId });
+  }
+  return { seal, manifest: ticket.manifest, expected };
+}
+
+function matchPackages(meta, builds) {
+  const batch = frozenPackages(meta);
+  check(meta.seal === batch.seal, "受测批次已变化");
+  for (const [platform, build] of builds) {
+    const item = batch.expected.get(platform);
+    check(["manifest", "package", "buildId"].every(k => item[k] === build[k]),
+      "安装包、运行时与目标平台不符");
+  }
+  return batch;
+}
+
 function packageHash(file) {
   const stat = file && lstatSync(file);
   check(stat && stat.isFile() && stat.size > 0, "管理轮须提供受测安装包原件");
@@ -56,10 +126,16 @@ export function pin(dir, rows, meta, path, installer) {
   const row = rows.find(r => r.kind !== "service" && native(r.platform) === manifest.platform);
   check(row && manifest.revision === meta.revision && buildId(manifest.buildId) &&
     manifest.dirty === false && !manifest.qaSlot, "需要本轮指定平台的干净产品 manifest");
-  save(join(privateRun(dir), "results", row.platform + ".build.json"), {
+  const binding = {
     run: meta.id, scope: digest(meta), platform: row.platform, revision: meta.revision,
     buildId: manifest.buildId, manifest: hash(bytes), ...(meta.round && { package: packageHash(installer) }),
-  });
+  };
+  if (meta.round) {
+    const batch = matchPackages(meta, [[row.platform, binding]]);
+    const expected = batch.expected.get(row.platform);
+    check(basename(installer) === expected.name && lstatSync(installer).size === expected.bytes, "安装包名称或大小不符");
+  }
+  save(join(privateRun(dir), "results", row.platform + ".build.json"), binding);
 }
 
 export function validateService(e, meta, row) {
@@ -184,6 +260,7 @@ export function record(dir, row, meta, data, build, context) {
     buildId: data.evidence?.buildId ?? build?.buildId, manifest: build?.manifest, package: build?.package };
   validate(event, row, meta, build);
   if (context) {
+    if (event.state === "pass") check(!context.packageConflict, context.packageConflict);
     verifyContext(row, event, meta, context);
     check(!context.conflict, context.conflict);
   }
@@ -205,7 +282,7 @@ export function defect(dir, meta, reason) {
   });
 }
 
-export function report(dir, rows, meta) {
+export function report(dir, rows, meta, collectConflicts = false) {
   const folder = join(privateRun(dir), "results");
   const files = new Set(readdirSync(folder, { withFileTypes: true }).map(entry => {
     check(entry.isFile(), "禁止非普通结果文件");
@@ -253,8 +330,18 @@ export function report(dir, rows, meta) {
     } else groups[event.state].push(row.key);
   }
   check(!files.size, "有多余或冲突文件");
-  check(groups.fail.length || !context.conflict, context.conflict);
-  const code = groups.fail.length ? 1 : groups.blocked.length ? 2 : groups.skip.length ? 3 : groups.pending.length ? 4 : 0;
+  // Structural damage remains fatal. A well-formed but conflicting observation
+  // cannot hide a verified negative here or in another directory.
+  if (meta.round && builds.size) {
+    try { matchPackages(meta, builds); }
+    catch { context.packageConflict = "缺失或冲突的冻结批次原件"; }
+  }
+  if (!collectConflicts && !groups.fail.length) {
+    check(!context.conflict, context.conflict);
+    check(!context.packageConflict, context.packageConflict);
+  }
+  const code = groups.fail.length ? 1 : context.conflict || context.packageConflict ? 64 :
+    groups.blocked.length ? 2 : groups.skip.length ? 3 : groups.pending.length ? 4 : 0;
   return { dir, groups, builds, events, code, evidence, sources: context.sources, context };
 }
 
@@ -292,9 +379,11 @@ function reconcile(dir, meta, round, actor) {
       "同轮记录与开轮不符");
     const rows = select(catalog, m.mode, m.target, m.platform, m.scope);
     check(planDigest(m.scope, rows) === m.plan, "发布范围与开轮不符");
-    const result = report(path, rows, m);
+    const result = report(path, rows, m, true);
     const { groups, evidence, builds } = result;
     if (result.context.conflict) conflicts.add(result.context.conflict);
+    if (result.context.packageConflict) conflicts.add(result.context.packageConflict);
+    match("冻结批次", m.seal);
     match("目标", digest([m.scope.mac, m.scope.win]));
     check(m.actor === actor, "同轮验收者不符");
     for (const [platform, b] of builds) match(platform, digest([b.buildId, b.manifest, b.package]));
@@ -313,13 +402,15 @@ function reconcile(dir, meta, round, actor) {
     }
     bundles.push(digest({ meta: m, evidence }));
   }
+  let manifest;
   if (!failed) {
     check(!conflicts.size, "同轮冲突 " + [...conflicts].join(" "));
     check(!missing, "仍有缺口，不能交付通过摘要");
     check(meta.scope.full === true && full === 1, "默认范围或多份全量不能交付整版通过摘要");
+    manifest = matchPackages(meta, []).manifest;
   }
   const candidate = meta.revision;
-  return { sources: [...sources], conflicts: [...conflicts], regression: {
+  return { manifest, sources: [...sources], conflicts: [...conflicts], regression: {
     candidate, kind: "real", result: failed ? "fail" : "pass", actor,
     proof: digest({ candidate, round, actor, bundles: bundles.sort() }), unverified: missing,
   } };
@@ -327,20 +418,21 @@ function reconcile(dir, meta, round, actor) {
 
 export function review(meta, result, round, actor, confirmation) {
   check(meta.mode === "release" && confirmation === "--verified", "仅限已核对原证的发布轮");
-  const { regression, conflicts } = reconcile(result.dir, meta, round, actor);
+  const { manifest, regression, conflicts } = reconcile(result.dir, meta, round, actor);
   if (conflicts.length) console.error("同轮失败，另有冲突 " + conflicts.join(" "));
-  return { candidate: meta.revision, round, regression };
+  return { candidate: meta.revision, round, ...(manifest && { manifest }), regression };
 }
 
 // The private path comes only from the operator, never from a PR or receipt.
-export function verifiedSources(candidate, round, actor, proof, result = "pass", unverified = 0) {
+export function verifiedSources(candidate, round, actor, proof, result = "pass", unverified = 0, expectedManifest) {
   const dir = process.env.IM_QA_REVIEW_DIR;
   if (!dir) return null;
   try {
     const file = join(privateRun(dir), "run.json");
-    const { sources, regression } = reconcile(dir, load(file), round, actor);
+    const { manifest, sources, regression } = reconcile(dir, load(file), round, actor);
     if (regression.candidate !== candidate) return null;
-    return regression.result === result && regression.unverified === unverified && regression.proof === proof ? sources : false;
+    return manifest === expectedManifest && regression.result === result && regression.unverified === unverified &&
+      regression.proof === proof ? sources : false;
   } catch {
     return null;
   }

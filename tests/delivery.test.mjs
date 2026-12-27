@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, symlinkSync, linkSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -649,7 +649,7 @@ test("a verified pre-merge delivery can record a late answer without an approval
   assert.equal(state.decisions[tech.number].action, "撤回");
 });
 
-test("only reviewed, exact two-parent introductions can classify a side branch or published sync", t => {
+function localGraph(t, check) {
   const cwd = process.cwd();
   process.chdir(temp(t));
   try {
@@ -661,6 +661,70 @@ test("only reviewed, exact two-parent introductions can classify a side branch o
       return result.stdout.trim();
     };
     git(["init", "-q"]);
+    check(git);
+  } finally {
+    process.chdir(cwd);
+  }
+}
+
+test("release tooling and version-only changes require the exact reviewed group and file transitions", t => localGraph(t, git => {
+  const blobs = new Map();
+  const commit = (files, ...parents) => {
+    git(["read-tree", "--empty"]);
+    git(["update-index", "--index-info"], Object.entries(files).map(([path, data]) => {
+      if (!blobs.has(data)) blobs.set(data, git(["hash-object", "-w", "--stdin"], data));
+      return "100644 " + blobs.get(data) + "\t" + path + "\n";
+    }).join(""));
+    return git(["commit-tree", git(["write-tree"]), ...parents.flatMap(p => ["-p", p]), "-m", "test"]);
+  };
+  const metadata = version => ({
+    "package.json": JSON.stringify({ name: "weibo-im", version, scripts: {} }, null, 2) + "\n",
+    "src-tauri/Cargo.toml": '[package]\nname = "weibo-im"\nversion = "' + version + '"\n',
+    "src-tauri/Cargo.lock": '[[package]]\nname = "weibo-im"\nversion = "' + version + '"\n',
+  });
+  const old = metadata("1.0.1"), next = metadata("1.0.2");
+  const latest = { sha: commit(old), tag: "v1.0.1", published: "2026-01-01T00:00:00Z" };
+  const repo = { id: project };
+  const model = files => {
+    const source = fixture(), head = commit(files, latest.sha);
+    const merge = commit(files, latest.sha, head);
+    source.main = merge;
+    source.releases = [latest];
+    source.ci.forEach(c => c.head = merge);
+    source.prs = [{ number: 8, state: "closed", merged_at: latest.published, merge_commit_sha: merge,
+      base: { ref: "main", repo, sha: latest.sha }, head: { repo, sha: head }, body: "Refs #1" }];
+    source.comments.set(8, []);
+    return { source, h: history(latest, merge, source.prs) };
+  };
+  const processFiles = { ...old, "scripts/release/sign.py": "test", ".github/workflows/promote.yml": "test" };
+  for (const [kind, files] of [["release-process", processFiles], ["version-only", { ...next, "CHANGELOG.md": "notes" }]]) {
+    const { source, h } = model(files);
+    const [group] = h.groups;
+    assert.equal(group.kind, kind);
+    const state = initial();
+    assert.ok(refresh(source, h, state).changes.every(c => !c.impact));
+    const verify = patch => refresh(source, h, state, "verify-pr", { source: "manager", checked: true, audited: true,
+      issues: [], head: group.head, group: group.id, kind, pr: 8, proof: digest(group.id), files: group.net.files, ...patch });
+    for (const patch of [{ audited: false }, { files: undefined }, { files: group.net.files.slice(1) },
+      { files: group.net.files.map(f => ({ ...f, after: f.before })) }, { kind: "management" }]) {
+      assert.throws(() => verify(patch));
+    }
+    const checked = verify({});
+    assert.ok(checked.changes.every(c => c.impact === kind && !c.issues.length));
+    assert.match(checked.release, /无新增产品版本建议/);
+    source.ci = [];
+    assert.match(refresh(source, h, state).release, /核实当前主干 CI/);
+  }
+  for (const files of [metadata("1.0.0"), { ...next, "src-tauri/Cargo.lock": metadata("1.0.3")["src-tauri/Cargo.lock"] },
+    { ...next, "src-tauri/Cargo.toml": next["src-tauri/Cargo.toml"] + "build = true\n" },
+    { ...next, "package.json": next["package.json"].replace("{}", '{"test":"other"}') },
+    { ...next, "src/index.ts": "product" }, { ...processFiles, "src/index.ts": "product" },
+    { ...processFiles, "scripts/release/unknown.py": "unknown" }]) {
+    assert.equal(model(files).h.groups.length, 0);
+  }
+}));
+
+test("only reviewed, exact two-parent introductions can classify a side branch or published sync", t => localGraph(t, git => {
     const commit = (paths, ...parents) => {
       const files = paths.map(path => "100644 blob " + git(["hash-object", "-w", "--stdin"], path) + "\t" + path + "\n");
       return git(["commit-tree", git(["mktree"], files.join("")), ...parents.flatMap(p => ["-p", p]), "-m", "test"]);
@@ -700,7 +764,17 @@ test("only reviewed, exact two-parent introductions can classify a side branch o
     const mixed = commit(["app.js", "other.js"], stable);
     const merge = commit(["app.js", "other.js"], stable, mixed);
     assert.equal(history(latest, merge, [pr(10, mixed, merge)]).groups[0].kind, "product");
-  } finally {
-    process.chdir(cwd);
+}));
+
+test("the ledger and SQLite sidecars cannot redirect initialization", { skip: process.platform === "win32" }, t => {
+  const target = join(temp(t), "protected");
+  writeFileSync(target, "");
+  for (const link of [symlinkSync, linkSync]) {
+    for (const suffix of ["", "-wal", "-journal", "-shm"]) {
+      const home = temp(t);
+      link(target, join(home, project + ".sqlite" + suffix));
+      assert.throws(() => transact("init", "", () => ({}), home));
+      assert.equal(readFileSync(target).length, 0);
+    }
   }
 });

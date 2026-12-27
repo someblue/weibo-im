@@ -1,9 +1,10 @@
-import { digest, load, pin, record, report, review } from "./evidence.mjs";
+import { digest, hash, frozenPackages, load, pin, record, report, review } from "./evidence.mjs";
 import { assess, usedProof } from "../delivery/review.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
@@ -150,7 +151,55 @@ const round = digest([process.pid, Date.now()]), actor = "b".repeat(64);
 function release(t, ...args) {
   return releaseAt(t, round, ...args);
 }
+// Fixture data, not a release producer. Never consult a real ticket in tests.
+const fixtures = new WeakMap();
+function packages(t) {
+  if (fixtures.has(t)) return fixtures.get(t);
+  const dir = mkdtempSync(join(tmpdir(), "qa-packages-"));
+  const ticketFile = join(dir, "ticket.json"), original = join(dir, "manifest.json");
+  const previous = { IM_QA_TICKET: process.env.IM_QA_TICKET, IM_QA_MANIFEST: process.env.IM_QA_MANIFEST };
+  Object.assign(process.env, { IM_QA_TICKET: ticketFile, IM_QA_MANIFEST: original });
+  t.after(() => {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true });
+  });
+  const sha = git("rev-parse", "HEAD"), tag = "v" + JSON.parse(read("package.json")).version;
+  const source = { sha, tag, run: 12, attempt: 3, main: sha, approval: "a".repeat(40) };
+  const batch = { schema: 2, workflow: ".github/workflows/release.yml", workflow_id: 437099190,
+    repository: "someblue/weibo-im", repository_id: 1356000418, source, packages: {}, assets: {}, signer: 45 };
+  const inputs = [];
+  for (const [i, platform] of ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"].entries()) {
+    const mac = i < 2, arch = ["arm64", "x86_64", "arm64", "x64"][i];
+    const name = (mac ? "macos" : "windows") + "-release-" + arch;
+    const base = "Weibo-IM-" + (mac ? "macOS-" : "Windows-") + arch;
+    const runtime = join(dir, platform + ".json");
+    put(runtime, manifest({ revision: sha }, platform));
+    const files = {};
+    for (const ext of mac ? [".dmg", ".app.tar.gz"] : [".exe"]) {
+      const key = base + ext;
+      writeFileSync(join(dir, key), key);
+      files[key] = batch.assets[key] = { bytes: key.length, sha256: hash(key) };
+    }
+    const producer = { job: 50 + i, attempt: i % 2 + 2, name: (mac ? "Mac " : "package-windows / Windows ") + arch };
+    batch.packages[name] = { files, producer, mode: mac ? "release-adhoc" : "unsigned-publisher",
+      artifact: { name, id: i + 1, size_in_bytes: 300, digest: "sha256:" + hash(name),
+        created_at: "2026-01-01T00:00:00Z", expires_at: "2999-01-01T00:00:00Z" },
+      identity: { platform, job: producer.job, attempt: producer.attempt, revision: sha, tag, buildId: "test-build", run: source.run,
+        approval: source.approval, runtime: hash(readFileSync(runtime)) } };
+    inputs.push([runtime, join(dir, base + (mac ? ".dmg" : ".exe"))]);
+  }
+  put(original, batch);
+  const ticket = { ...source, job: 46, bytes: 100, zip: digest("zip"), bundle: 11, manifest: hash(readFileSync(original)) };
+  put(ticketFile, ticket);
+  const fixture = { batch, ticket, original, ticketFile, inputs };
+  fixtures.set(t, fixture);
+  return fixture;
+}
 function releaseAt(t, round, ...args) {
+  const { inputs } = packages(t);
   const dir = start(t, "release", "--round", round, "--actor", actor, ...args);
   const meta = load(join(dir, "run.json"));
   const rows = select(catalog, "release", undefined, undefined, meta.scope);
@@ -158,11 +207,7 @@ function releaseAt(t, round, ...args) {
   const submit = () => run("review", dir, round, actor, "--verified");
   const cards = readFileSync(join(dir, "cards.md"), "utf8");
   assert.deepEqual([...cards.matchAll(/^### (\S+) /gm)].map(m => m[1]), rows.map(row => row.key));
-  for (const platform of ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]) {
-    const path = join(dir, "manifest.json");
-    put(path, manifest(meta, platform));
-    const installer = join(dir, "fixture-" + platform);
-    writeFileSync(installer, platform);
+  for (const [path, installer] of inputs) {
     assert.throws(() => pin(dir, rows, meta, path), /安装包原件/);
     pin(dir, rows, meta, path, installer);
   }
@@ -335,7 +380,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
   const expected = [
     "baseline3 private4 group4 media2 history4 tools4 restore3",
     "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
-    "list4 read7 race4 body4 menu4 history5 load4 gap6 logs3 search5 trace4",
+    "list4 read7 race4 body4 menu4 history5 load4 gap8 logs3 search5 trace4",
     "edit5 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
     "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special5 banner3",
     "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",
@@ -433,9 +478,16 @@ test("real review output is re-read by delivery, not an arbitrary digest or a st
   assert.match(check({ ...valid, audit: { ...valid.audit, proof: reused } }, structuredClone(state)).release, /待验/);
   assert.match(check({ ...valid, regression: { ...valid.regression, proof: digest("other") } }, structuredClone(state)).release, /待验/);
   const failedState = structuredClone(state);
-  assert.match(check(valid).release, /Patch/);
+  for (const manifest of [undefined, digest("substitution")]) {
+    assert.match(check({ ...valid, manifest }, structuredClone(state)).release, /待验/);
+  }
+  const live = check(valid);
+  assert.match(live.release, /Patch/);
   assert.equal(usedProof(state, reused), true);
   assert.equal(run("defect", b.dir, "confirmed failure EX-4").status, 0);
+  assess(state, live);
+  assert.equal(live.check, undefined);
+  assert.ok(!live.review?.bump && state.review.suspended);
   assert.match(check().release, /待验/);
   const failure = JSON.parse(b.submit().stdout);
   assert.equal(failure.regression.result, "fail");
@@ -473,14 +525,18 @@ test("private run roots, redacted JSON errors and unstarted service checks", t =
   assert.equal(rejected.status, 64);
   assert.doesNotMatch(rejected.stderr, /PRIVATE_SENTINEL/);
   assert.equal(run("status", dir).status, 4);
+  const invalid = run("release", "--risk", "mac-arm64:PRIVATE_SENTINEL");
+  assert.equal(invalid.status, 64);
+  assert.doesNotMatch(invalid.stdout + invalid.stderr, /PRIVATE_SENTINEL/);
   if (process.platform !== "darwin") return;
-  for (const code of [127, 143]) {
+  for (const code of [0, 127, 143]) {
     const service = releaseAt(t, digest(code), "--full");
-    writeFileSync(join(dir, "bash"), "#!/bin/sh\nexit " + code, { mode: 0o700 });
+    writeFileSync(join(dir, "bash"), "#!/bin/sh\necho PRIVATE_SENTINEL >&2\necho PRIVATE_SENTINEL\nexit " + code, { mode: 0o700 });
     const auto = spawnSync(process.execPath, ["scripts/qa/run.mjs", "auto", service.dir], {
       cwd: root, env: { ...process.env, PATH: dir + ":" + process.env.PATH }, encoding: "utf8",
     });
     assert.equal(auto.status, 2);
+    assert.doesNotMatch(auto.stdout + auto.stderr, /PRIVATE_SENTINEL/);
     assert.equal(service.status().code, 2);
     assert.equal(service.submit().status, 64);
   }
@@ -501,7 +557,7 @@ test("sibling plans bind actor, package and target, and report a failure despite
   for (const patch of [{ manifest: digest("other manifest") }, { package: digest("other installer") }]) {
     put(version, { ...build, ...patch });
     for (const [path, event] of events) put(path, { ...event, ...patch });
-    assert.equal(side.status().code, 0);
+    assert.throws(side.status, /冻结批次/);
     assert.equal(full.submit().status, 64);
   }
   put(version, build);
@@ -520,4 +576,98 @@ test("sibling plans bind actor, package and target, and report a failure despite
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /重复来源/);
   assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
+});
+
+test("a management round binds actual installer and runtime bytes to an independent freeze", t => {
+  const { inputs, batch, ticket, original, ticketFile } = packages(t);
+  const dir = start(t, "release", "--round", round, "--actor", actor);
+  const meta = load(join(dir, "run.json"));
+  const rows = select(catalog, "release", undefined, undefined, meta.scope);
+  const bytes = inputs.map(([, path]) => readFileSync(path));
+  for (const [i, [runtime, installer]] of inputs.entries()) {
+    for (const substitution of [bytes[(i + 1) % 4], Buffer.alloc(bytes[i].length, i)]) {
+      writeFileSync(installer, substitution);
+      assert.throws(() => pin(dir, rows, meta, runtime, installer), /不符/);
+    }
+    writeFileSync(installer, bytes[i]);
+    if (i) assert.equal(run("bind", dir, runtime, inputs[0][1]).status, 64);
+    const clean = readFileSync(runtime);
+    writeFileSync(runtime, Buffer.concat([clean, Buffer.from(" ")]));
+    assert.throws(() => pin(dir, rows, meta, runtime, installer), /不符/);
+    writeFileSync(runtime, clean);
+    assert.equal(run("bind", dir, runtime, installer).status, 0);
+  }
+  const check = () => frozenPackages(meta);
+  assert.equal(check().manifest, ticket.manifest);
+  assert.throws(() => frozenPackages({ ...meta, revision: "f".repeat(40) }));
+  assert.throws(() => frozenPackages({ ...meta, version: meta.version + ".1" }));
+  for (const change of [
+    b => { b.source.run++; }, b => { b.signer = ticket.job; },
+    b => { b.packages["windows-release-arm64"].mode = "release-adhoc"; },
+    b => {
+      const item = b.packages["windows-release-arm64"];
+      item.identity.job = item.producer.job = b.signer;
+    },
+    b => { delete b.packages["windows-release-arm64"]; },
+    b => { b.packages["windows-release-x64"].artifact.expires_at = "2020-01-01T00:00:00Z"; },
+    b => { b.packages["windows-release-x64"].identity.platform = "win32-arm64"; },
+    b => { b.assets["Weibo-IM-macOS-arm64.dmg"].bytes++; },
+    b => { b.packages["macos-release-arm64"].producer.attempt++; },
+  ]) {
+    const changed = JSON.parse(JSON.stringify(batch));
+    change(changed);
+    put(original, changed);
+    put(ticketFile, { ...ticket, manifest: hash(readFileSync(original)) });
+    assert.throws(check, String(change));
+  }
+  put(original, { ...batch, signer: 888 });
+  put(ticketFile, ticket);
+  assert.throws(check);
+  put(ticketFile, { ...ticket, manifest: hash(readFileSync(original)) });
+  assert.notEqual(check().seal, meta.seal);
+  assert.equal(run("status", dir).status, 64);
+  put(original, batch);
+  put(ticketFile, ticket);
+  assert.equal(run("status", dir).status, 4);
+  delete process.env.IM_QA_TICKET;
+  delete process.env.IM_QA_MANIFEST;
+  const other = digest("no anchors");
+  const missing = start(t, "release", "--round", other, "--actor", actor);
+  assert.equal(run("bind", missing, ...inputs[0]).status, 64);
+  assert.equal(run("defect", missing, "EX-12").status, 0);
+  assert.equal(run("review", missing, other, actor, "--verified").status, 1);
+});
+
+test("duplicate observations block success but cannot suppress a valid same-round negative", t => {
+  const id = digest([round, "conflict"]);
+  const full = complete(t, id);
+  const side = releaseAt(t, id);
+  side.rows.forEach(side.pass);
+  assert.equal(full.submit().status, 0);
+  const file = row => join(side.dir, "results", row.key + ".json");
+  const path = file(side.rows.find(r => r.key === "win-x64.install.fresh"));
+  const event = load(path);
+  event.details.实见1 = load(file(side.rows[0])).details.实见1;
+  put(path, event);
+  assert.equal(run("status", side.dir).status, 64);
+  assert.equal(full.submit().status, 64);
+  assert.equal(run("defect", full.dir, "confirmed EX-2").status, 0);
+  const failed = side.submit();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /原证跨/);
+  assert.equal(run("defect", side.dir, "confirmed EX-3").status, 0);
+  assert.equal(run("defect", side.dir, "replacement").status, 64);
+  assert.deepEqual(load(path), event);
+  assert.equal(full.submit().status, 1);
+  writeFileSync(path, "PRIVATE_SENTINEL");
+  const damaged = full.submit();
+  assert.equal(damaged.status, 64);
+  assert.match(damaged.stderr, /QA_JSON/);
+  assert.doesNotMatch(damaged.stderr, /PRIVATE_SENTINEL/);
+  rmSync(path);
+  delete process.env.IM_QA_TICKET;
+  const missing = full.submit();
+  assert.equal(missing.status, 1);
+  assert.equal(JSON.parse(missing.stdout).regression.unverified, 1);
+  assert.match(missing.stderr, /冻结批次/);
 });

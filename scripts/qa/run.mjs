@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
+import { validateService, frozenPackages, privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -86,13 +86,19 @@ function manual(dir, meta, row, state, reason) {
 function auto(row, meta, offline) {
   console.error(row.key + " 正在验证服务隔离");
   const result = spawnSync("bash", ["scripts/qa/parallel.sh", ...(offline ? ["--offline"] : [])], {
-    cwd: root, env: { ...process.env, IM_QA_RUN: meta.id }, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
+    cwd: root, env: { ...process.env, IM_QA_RUN: meta.id }, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8",
   });
   if (result.error || result.status !== 0) {
     return { state: "blocked", reason: "服务检查未完成，核对环境及原证，确证缺陷另记 defect，退出 " +
       (result.status ?? result.signal ?? "unknown") };
   }
-  return { state: "pass", evidence: JSON.parse(result.stdout) };
+  try {
+    const evidence = JSON.parse(result.stdout);
+    validateService(evidence, meta, row);
+    return { state: "pass", evidence };
+  } catch {
+    return { state: "blocked", reason: "QA_SERVICE_OUTPUT 服务回执格式或身份不符，需核原证" };
+  }
 }
 
 function main() {
@@ -145,6 +151,7 @@ function main() {
     if (cmd !== "release" && args.length > 2) throw Error(usage);
     const selection = cmd === "release" ? releaseArgs(args) : { target: args[0], platform: args[1] ?? host };
     meta = { ...current, id: randomUUID(), mode: cmd, ...selection, started: new Date().toISOString() };
+    if (meta.round && (process.env.IM_QA_TICKET || process.env.IM_QA_MANIFEST)) meta.seal = frozenPackages(meta).seal;
   } else {
     const counts = { status: [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2, 3], review: [4] };
     if (!Object.hasOwn(counts, cmd) || !counts[cmd].includes(args.length)) throw Error(usage);
@@ -171,8 +178,10 @@ function main() {
     console.log(dir);
     console.error(rows.length, "项，查看 cards.md，运行 status 判定");
   }
-  const result = report(dir, rows, meta);
+  const result = report(dir, rows, meta, ["review", "defect", "invalidate"].includes(cmd));
   if (cmd === "status") {
+    if (result.context.conflict) console.error("QA_SOURCE_CONFLICT 原证冲突");
+    if (result.context.packageConflict) console.error("QA_PACKAGE_CONFLICT 批次待核");
     for (const [state, keys] of Object.entries(result.groups)) console.log(state, keys.length, keys.join(" "));
     process.exitCode = result.code;
   } else if (cmd === "bind") {
@@ -201,6 +210,14 @@ function main() {
 }
 
 try { main(); } catch (error) {
-  console.error(error instanceof SyntaxError ? "JSON 格式错误，请核对输入" : error.code ? "读取或写入失败，核对目录和权限" : error.message);
+  // Only fixed diagnostics. Parser exceptions, paths and user-supplied targets are private.
+  const reason = error instanceof SyntaxError ? "QA_JSON 原件格式损坏" :
+    error.code ? "QA_IO 核对目录、权限和原件" :
+    /耗时/.test(error.message) ? "QA_TIME 核对耗时与单位" :
+    /原证跨|重复来源/.test(error.message) ? "QA_SOURCE_CONFLICT 原证冲突" :
+    /缺口/.test(error.message) ? "QA_INCOMPLETE 存在缺项" :
+    /批次|安装包|生产|原清单/.test(error.message) ? "QA_PACKAGE 核对冻结批次与实包" :
+    "QA_INPUT 核对参数、记录与当前范围";
+  console.error(reason);
   process.exitCode = 64;
 }

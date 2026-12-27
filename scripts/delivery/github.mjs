@@ -134,6 +134,58 @@ export function collect(api = github()) {
   return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
 }
 
+// Candidate categories only. Both diffs must describe the same file transitions.
+// A reviewer confirms the actual content, including every executable and workflow.
+const releaseFiles = new Set([
+  ".github/workflows/release.yml", ".github/workflows/windows.yml", ".github/workflows/promote.yml",
+  "scripts/package-macos.sh", "scripts/release/candidate.py", "scripts/release/control.py",
+  "scripts/release/github.py", "scripts/release/identity.mjs", "scripts/release/install-signer.sh",
+  "scripts/release/publish.py", "scripts/release/run.py", "scripts/release/sign.py",
+  "tests/desktop_promotion.py", "docs/apple-signing.md", "docs/ci.md", "docs/releasing.md",
+]);
+const versions = ["package.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock"];
+
+function versionOnly(files) {
+  if (!versions.every(path => files.some(f => f.path === path && f.mode === "100644" && f.previous === f.mode)) ||
+    !files.every(f => versions.includes(f.path) || f.path === "CHANGELOG.md")) return false;
+  const texts = versions.map(path => {
+    const file = files.find(f => f.path === path);
+    return [file.before, file.after].map(id => run("git", ["cat-file", "blob", id]));
+  });
+  const [before, after] = texts[0].map(text => JSON.parse(text));
+  const stable = s => typeof s === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(s);
+  if (before.name !== "weibo-im" || !stable(before.version) || !stable(after.version) ||
+      texts.flat().some(text => text.includes("\ufffd"))) return false;
+  const old = before.version.split("."), next = after.version.split(".");
+  const i = old.findIndex((part, j) => part !== next[j]);
+  if (i < 0 || BigInt(next[i]) <= BigInt(old[i])) return false;
+  const canonical = data => JSON.stringify(data, null, 2) + "\n";
+  if (canonical(before) !== texts[0][0] || canonical({ ...before, version: after.version }) !== texts[0][1]) return false;
+  return ["[package]", "[[package]]"].every((header, j) => {
+    const [left, right] = texts[j + 1];
+    const section = header + '\nname = "weibo-im"\nversion = "';
+    return left.split(section).length === 2 &&
+      left.replace(section + before.version + '"\n', section + after.version + '"\n') === right;
+  });
+}
+
+function releaseScope(fields) {
+  const files = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [previous, mode, before, after, change] = fields[i].slice(1).split(" ");
+    files.push({ path: fields[i + 1], previous, mode, before, after, change });
+  }
+  const tooling = files.some(f => f.path.startsWith("scripts/release/") ||
+    (f.path.startsWith(".github/workflows/") && releaseFiles.has(f.path)));
+  if (!tooling && !versions.every(p => files.some(f => f.path === p))) return;
+  const ordinary = files.every(f => (f.mode === "100644" || (f.mode === "100755" && f.path.startsWith("scripts/"))) &&
+    (f.change === "A" || (f.change === "M" && f.previous === f.mode)));
+  if (ordinary && (tooling ? files.every(f => releaseFiles.has(f.path)) : versionOnly(files))) {
+    return { kind: tooling ? "release-process" : "version-only", files };
+  }
+  return { kind: "unresolved" };
+}
+
 // A path only identifies a possible management change. Even a reproducible
 // merge of such a PR requires a separate reviewed attribution in verify-pr.
 function delta(from, to) {
@@ -141,6 +193,8 @@ function delta(from, to) {
     "--no-textconv", "--ignore-submodules=none", from, to, "--"]);
   const fields = raw.split("\0");
   assert(fields.pop() === "" && fields.length % 2 === 0);
+  const scope = releaseScope(fields);
+  if (scope) return { count: fields.length / 2, digest: digest(raw), management: false, ...scope };
   let management = true;
   for (let i = 0; i < fields.length; i += 2) {
     const file = fields[i + 1];
@@ -199,7 +253,10 @@ function ownership(latest, main, prs, git) {
       if (!remaining.management) continue;
       kind = "released-sync";
     } else if (!commits.includes(head)) continue;
-    else if (branch.management && net.management) kind = "management";
+    else if (branch.kind || net.kind) {
+      if (branch.kind === "unresolved" || !branch.kind || branch.kind !== net.kind || branch.digest !== net.digest) continue;
+      kind = branch.kind;
+    } else if (branch.management && net.management) kind = "management";
     const group = { pr: p.number, first, head, merge, base, commits, kind, branch, net, ...(remaining && { remaining }) };
     groups.push({ ...group, id: digest([latest.tag, latest.sha, group]) });
   }

@@ -14,6 +14,10 @@ export function transact(command, token, callback, home = directory) {
   if (init) mkdirSync(home, { mode: 0o700, recursive: true });
   const stat = lstatSync(home);
   assert(stat.isDirectory() && (stat.mode & 0o077) === 0 && stat.uid === process.getuid());
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const entry = lstatSync(file + suffix, { throwIfNoEntry: false });
+    assert(!entry || (entry.isFile() && entry.nlink === 1 && entry.uid === stat.uid));
+  }
   const readOnly = command === "show" || command === "preflight";
   const db = new DatabaseSync(file, { open: true, readOnly });
   try {

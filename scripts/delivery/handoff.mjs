@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { digest, run, sha } from "./github.mjs";
 import { hash } from "./decisions.mjs";
-import { acceptance, assess, usedProof } from "./review.mjs";
+import { acceptance, assess, snapshot, usedProof } from "./review.mjs";
 
 const reference = value => typeof value === "string" && /^[A-Za-z0-9_-]{3,100}$/.test(value);
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -57,11 +57,11 @@ export function observe(state, input) {
     Object.assign(work, { ...record, phase: "repairing" });
     state.work[work.id] = work;
   }
-  const report = state.report = { ...state.report, cached: true, newDrafts: [], result: null };
+  const report = { ...state.report, cached: true, newDrafts: [], result: null };
   overlay(state, report);
   acceptance(state, report);
   assess(state, report);
-  return report;
+  return state.report = snapshot(report);
 }
 
 const roles = { implement: "临时实施", repair: "修复", audit: "独立审计", regression: "真实回归" };

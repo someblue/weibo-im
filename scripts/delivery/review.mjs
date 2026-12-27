@@ -128,7 +128,20 @@ function failure(state, { candidate, round, regression }, binding, verify) {
   state.round = digest(randomUUID());
 }
 
+// A check describes one invocation. Offline reports can never advertise
+// a live recommendation, even if an earlier review was successful.
+export function snapshot(report) {
+  const cached = { ...report };
+  delete cached.check;
+  if (cached.review?.bump) {
+    cached.review = null;
+    cached.release = "离线快照，重新对账原轮回归记录";
+  }
+  return cached;
+}
+
 export function assess(state, report, input = null, verify = verifiedSources) {
+  delete report.check;
   const draft = input ? structuredClone(state) : state;
   evaluate(draft, report, input, verify);
   if (input && report.check.ok) Object.assign(state, draft);
@@ -137,6 +150,7 @@ export function assess(state, report, input = null, verify = verifiedSources) {
 function evaluate(state, report, input, verify) {
   const { commits, main, releases, ci } = report;
   const changes = batch(state, report);
+  let accepted = false;
   const base = releases[0]?.sha ?? null;
   const numbers = new Set(changes.flatMap(c => c.issues));
   const scopes = report.acceptance.filter(a => commits?.includes(a.candidate));
@@ -189,7 +203,7 @@ function evaluate(state, report, input, verify) {
       if (!covered) blockers.push("核实兼容性和变更类型");
       if (!verified) blockers.push("核实独立审计和真实回归身份");
       if (!blockers.length) {
-        const sources = verify(main, input.round, regression.actor, regression.proof);
+        const sources = verify(main, input.round, regression.actor, regression.proof, "pass", 0, input.manifest);
         if (!Array.isArray(sources) || !sources.length ||
           sources.some(key => !hash(key) || proofs.includes(key) || usedProof(state, key))) {
           blockers.push("核实原轮回归及跨阶段原证占用");
@@ -197,9 +211,10 @@ function evaluate(state, report, input, verify) {
           state.qaSources ??= {};
           for (const key of sources) state.qaSources[key] = input.round;
           const review = { candidate: main, base, binding, manifest, proofs, auditOk: true, regressionOk: true, changes,
-            regressionActor: regression.actor, independent: true, covered,
+            packageManifest: input.manifest, regressionActor: regression.actor, independent: true, covered,
             bump: changes.some(c => c.impact === "feature") ? "Minor" : "Patch",
             round: state.round, date: new Date().toISOString() };
+          accepted = true;
           state.reviews.push(review);
           state.review = review;
           state.round = digest(randomUUID());
@@ -211,8 +226,8 @@ function evaluate(state, report, input, verify) {
   // A missing or invalidated local record cannot keep a recommendation green.
   // Retain the original binding so the same reviewer can still retract it.
   let review = report.check?.ok === false ? null : state.review;
-  if (review?.bump && report.check?.action !== "review") {
-    const current = verify(main, review.round, review.regressionActor, review.proofs[1]);
+  if (review?.bump && !accepted) {
+    const current = verify(main, review.round, review.regressionActor, review.proofs[1], "pass", 0, review.packageManifest);
     if (current === false || (Array.isArray(current) && (!current.length || current.some(key =>
       state.qaSources?.[key] !== review.round || usedProof({ ...state, qaSources: {} }, key))))) review.suspended = true;
     if (!current || review.suspended) {

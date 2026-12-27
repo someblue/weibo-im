@@ -6,7 +6,7 @@ import { triage } from "./triage.mjs";
 import { decide, confirm, freezeSheet, hash, reconcileReplies, replyText } from "./decisions.mjs";
 import { archived } from "./proposals.mjs";
 import { handoff, receipt, overlay, reconcileWork } from "./handoff.mjs";
-import { assess, acceptance, usedProof } from "./review.mjs";
+import { assess, acceptance, snapshot, usedProof } from "./review.mjs";
 
 export const schema = 5;
 
@@ -27,7 +27,7 @@ function checkPRs(prs, issues, state, input, groups) {
   for (const c of checks.filter(c => !c.expired)) {
     const p = prs.find(p => p.number === c.pr);
     if (!p || key(p) !== c.key || (c.group && !groups.some(g => g.id === c.group)) || (!p.merged_at && p.state !== "open") ||
-      (c.kind === "infrastructure" && issues.some(i => linked(i, c.pr)?.direct))) c.expired = true;
+      (["infrastructure", "release-process", "version-only"].includes(c.kind) && issues.some(i => linked(i, c.pr)?.direct))) c.expired = true;
   }
   if (input) {
     const { pr, head, kind, proof, issues: numbers, checked, source } = input;
@@ -37,8 +37,13 @@ function checkPRs(prs, issues, state, input, groups) {
     const { group } = input;
     if (group !== undefined) {
       assert(hash(group) && p.merged_at && !numbers.length && input.audited === true);
-      assert(["management", "released-sync"].includes(kind) && groups.some(g =>
-        g.id === group && g.kind === kind && g.pr === pr && g.merge === p.merge_commit_sha && g.head === head));
+      const target = groups.find(g => g.id === group && g.kind === kind && g.pr === pr &&
+        g.merge === p.merge_commit_sha && g.head === head);
+      assert(target && ["management", "released-sync", "release-process", "version-only"].includes(kind));
+      if (kind === "release-process" || kind === "version-only") {
+        assert(target.net.files?.length && !issues.some(i => linked(i, pr)?.direct));
+        assert.deepEqual(input.files, target.net.files);
+      }
     } else {
       assert(p.state === "open" && !p.docsOnly && !issues.some(i => linked(i, pr)?.direct));
       if (kind === "infrastructure") assert(!numbers.length);
@@ -130,7 +135,7 @@ export function refresh(source, history, state, command = "once", input = null, 
   report.newDrafts = report.tasks.filter(t => !t.work && t.role === "临时实施" && !state.seen[t.id]).map(t => t.id);
   for (const id of report.newDrafts) state.seen[id] = true;
   report.sheet = freezeSheet(state, report);
-  state.report = report;
+  state.report = snapshot(report);
   if (checking) Object.assign(ledger, state);
   return report;
 }

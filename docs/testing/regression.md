@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | core.baseline | ab | 确认对端角色、D 和 G，核候选来源、提交、运行构建和测试身份，记录历史与设置基线 | 同头互测时逐端核实候选，官方对照另列；分别核测试身份和会话；各自历史锚点与设置初值可复查 | 两侧身份别名、各候选 SHA 和构建、官方端版本（适用时）、历史锚点与初值 |
 | core.private | ab | 先核 A、B 的 D 和空闲状态，各发一条不同 T。后台留未读，遮挡再露出末条，只读核对确认回执 | 双方提交前全文与目标正确；双向实收正文各一次且顺序相符；后台及遮挡中不代读；末条可见后确认一次，读位与未读相符 | 按对端角色分列收发顺序、双方回执和读位前后 |
-| core.group | ab | 在 G 由 B 发唯一 T，A 选 B 提及并引用回复，分别核双端可见内容和受控成员规则通知。另跑 controller 与 group-notices 的数值提及和规则对照 | 目标成员与提及文字准确；双方引文与原项一致；成员规则命中一次，无重复；对照 数值 at=1 按规则提醒，普通文本不冒充结构化提及 | 双方提及与引文、实际次数及规则对照结果 |
+| core.group | ab | 在 G 由 B 发唯一 T，A 选 B 提及并引用回复，分别核双端可见内容和受控成员规则通知。另跑 controller 与 group-notices 的数值提及和规则对照 | 目标成员与提及文字准确；双方引文与原项一致；成员规则命中一次，无重复；对照 正文昵称渲染、数值 at=1 的提及徽标、按用户规则提示分别核，文本 @ 不代替数值标志 | 双方提及与引文、实际次数及规则对照结果 |
 | core.media | ab | 在授权范围收发图片与文件，预览图片并保存核对文件 | 双端图片预览与原件一致；文件可打开且摘要吻合 | 收取、预览和文件比对结果 |
 | core.history | ab | 搜索、展开历史，定位原消息并返回 | 搜索命中对应会话；历史展开无漏重；定位到准确原文；返回出发位置 | 命中、展开、定位及返回各步实见 |
 | core.tools | provider | 改一项可逆设置，用随包 CLI 和获准的 Agent 分别只读核对，再唤回原生窗口 | 可逆设置生效；随包 CLI 身份、目标与返回内容正确；Agent 仅读指定范围且结果可核；原生窗口可唤回继续操作 | 设置前后、两份工具回执和窗口实见分别留证 |
@@ -36,12 +36,12 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| install.fresh | package | ui:BuildStamp host:runtime host:lib api:desktop/health test:desktop-runtime | 对照 SHA256SUMS，Mac 14+ 按 arm64/x86_64 拖入 DMG 内应用，Windows 按 x64/arm64 运行 EXE 向导，离开源码目录冷启动，再启动一次 | 哈希匹配；记录实际签名提示；主窗版本和构建吻合；无需系统 Node；无第二个写库服务 | 包摘要、系统架构、版本角标、启动次数 |
+| install.fresh | package | ui:BuildStamp host:runtime host:lib api:desktop/health test:desktop-runtime | 对照 SHA256SUMS，Mac 14+ 按 arm64/x86_64 拖入 DMG 内应用，Windows 按 x64/arm64 运行 EXE 向导，离开源码目录冷启动，再启动一次 | 哈希匹配；记录实际签名提示；设置页脚可直接核对版本、短提交和构建时间，均与受测包相符；无需系统 Node；无第二个写库服务 | 包摘要、系统架构、页脚分档（完整可见、仅版本、仅服务、不可见，后三者未核齐）、启动次数 |
 | install.dock | mac/native | +host:lib | 移动缩放窗口，关闭后点 Dock 重开，再用系统退出重启 | 关闭仍在运行；主窗可重获焦点；位置尺寸恢复；退出释放服务 | 窗框、进程前后 |
 | install.tray | win/native | host:windows_desktop +host:lib | 普通和最大化分别最小化，核对 Alt+Tab、任务栏恢复、×、Alt+F4，托盘点击、菜单和二次启动恢复同一窗口，最大化后最小化并托盘退出重开 | 最小化与隐藏可区分；无第二主窗；托盘退出后服务停止；重开保留尺寸与最大化状态 | 任务栏、托盘和进程变化 |
 | install.log | native | ui:DiagnosticsDialog native:reveal_desktop_log host:desktop_log +test:upstream-log | 在诊断信息复制摘要，定位日志并重启再定位，核对反馈问题预填后关闭，不提交。空 VM 用受控空监听占端口再启动 | 摘要含版本、系统、CPU 和构建；日志轮转保留上次；冲突可诊断且不加载占位服务 | 摘要字段名、轮转结果和启动提示，不存原日志 |
 | install.check | package | ui:DesktopUpdateControl native:check_desktop_update | 用获准通道对照最新版和旧版，仅隔离机关闭网络再恢复，等错误提示后重查 | 最新版提示已最新；旧版端列出正确目标；断网有可重试错误；恢复后能检查，不自行安装 | 三种提示和目标版本 |
-| install.upgrade | package | native:install_desktop_update host:update | 从旧版点安装并重启，核对版本后再检查。另一空 VM 使用维护者提供的校验失败包 | 更新签名验证通过才进入新版；重启核对版本与构建；坏签名包被拒，旧版未替换；冷启后能重新检查。数据延续见 backup.upgrade | 更新前后版本及失败后冷启 |
+| install.upgrade | package | native:install_desktop_update host:update | 从旧版点安装并重启，核对版本后再检查。另一空 VM 使用维护者提供的校验失败包 | 更新签名验证通过才进入新版；重启按 install.fresh 同档核对设置页脚与新包；坏签名包被拒，旧版未替换；冷启后能重新检查。数据延续见 backup.upgrade | 更新前后版本及失败后冷启 |
 
 ## login 登录、失效与账号切换
 
@@ -75,7 +75,7 @@
 | inbox.menu | ab | ui:MessageActionMenu ui:TextActionMenu test:e2e/context-menus test:e2e/shared-post-card | 对 B 的链接、微博卡片、普通正文右键，复制选区、全文、地址，打开已批准的安全链接 | 剪贴板各自精确；卡片标题封面或降级可辨；外部链接不替换聊天页；B 无新消息 | 复制比对及目标域一致性 |
 | inbox.history | ab | api:weibo/messages api:weibo/timeline test:timeline test:e2e/history-pagination +test:e2e/quote-jump +test:controller +test:history-upgrade +api:weibo/poll | 从最新上翻跨页，搜索定位后向两侧翻，取消加载后再读。B 发 T，分别返回引用处和最新处再上翻，核普通列表与搜索。离线复核分页停滞和迟到响应 | 跨页无跳漏，到顶有边界；旧位置有新消息提示，回底仅一条 T；返回两处后原文顺序及搜索各一次；主动滚动接管，焦点能回退；对照 停滞保留游标，手动单次重试，迟到页无漏重 | 前后锚点序号、重复数、最长等待和两种返回的命中数 |
 | inbox.load | ab | test:e2e/performance +ui:MessageSearch | 在已有万条历史的授权会话搜高频及稀有词，跳转首个旧命中再回最新 | 高频结果限制可见；稀有项与 B 序号相符；图片不随全部历史同时加载；持续可操作 | 已加载数量、检索耗时与资源变化，另记自动预算 |
-| inbox.gap | ab | test:store test:route-integration test:astro-contracts +test:controller +test:history-upgrade +api:weibo/poll | 预备 B 可核的多页 D/G 区间，A 隔离断网重启，核缓存与空列表。恢复加载时在可控分页边界中断，重入后单次恢复，核对前后台和锚点。另跑历史升级与分页对照 | 离线提示、上次同步与已缓存内容可见；中断重入后同号可核区间无漏重；后台群不代读；已确认撤回不复现；对照 预览领先或回落时不丢正文和提及，旧确认不清新未读；对照 分页停滞后保留游标，手动重试一次，引用与搜索定位可回退 | 双端区间、缺失计数、重启前后未读 |
+| inbox.gap | ab | test:store test:route-integration test:astro-contracts +test:controller +test:history-upgrade +api:weibo/poll | 预备 B 可核的多页 D/G 区间，A 隔离断网重启，核缓存与空列表。恢复加载时在可控分页边界中断，重入后单次恢复，核对前后台和锚点。另用受控分页响应核历史升级、停滞和两种 502 | 离线提示、上次同步与已缓存内容可见；中断重入后同号可核区间无漏重；后台群不代读；已确认撤回不复现；对照 预览领先或回落时不丢正文和提及，旧确认不清新未读；对照 分页停滞后保留游标，手动重试一次，引用与搜索定位可回退；对照 首次后台补拉遇 502 未写停滞，下轮仍可自动取同游标；对照 空页或仅重复已停滞，手动重试原游标遇 502 不自动重发，恢复后双击只发一次，旧提醒不重放 | 两种游标状态与请求次数、双端区间、缺失计数、重启前后未读 |
 | inbox.logs | ab | test:upstream-log +ui:DiagnosticsDialog | 隔离端离线刷新再联机，比对 B 到达顺序。用 upstream-log 的受控时钟核持续故障 | 断连与恢复各有阶段记录；无凭证、路径、账号或会话号泄漏；对照 持续失败心跳按分钟限频 | 事件种类和脱敏核对结果，不留原日志 |
 | inbox.search | ab | ui:MessageSearch test:domain-search +test:controller +test:history-upgrade +api:weibo/poll | Cmd/Ctrl+F 搜 B 的表情与同文，修改关键词，继续搜索更早消息，方向键回车跳转，Tab 操作按钮、Esc 关闭 | 显示已加载范围；旧请求不覆盖新词；结果时间作者正确；选中项定位高亮；关闭可继续阅读 | 范围和命中序号 |
 | inbox.trace | ab | ui:useHistoryTrace | Cmd/Ctrl+Shift+D 开启本次诊断，切换 7/8 级，上翻后生成复制快照，停止并重开 | 默认无采集；开启后有滚动记录；可停止；B 无新消息 | 级别、记录条数及停止状态，勿提交快照 |
@@ -147,7 +147,7 @@
 | notify.mute | ab | ui:NotificationToast test:e2e/notification-toast | A 切换私聊及全局免打扰，B 发普通消息与群关键词对照；恢复后在约定条数内核提醒，缩窄、滚动并关闭。另核数值提及 | 静音时普通消息仍可读；本人不自提醒；最新提醒与关闭按钮可见；对照 数值提及标识保留 | 分状态记录应用内、系统、声音和未读 |
 | notify.local | ab | ui:DesktopReminderEditor ui:MemberPicker api:weibo/group-members test:group-notifications | 群设置选全部再静音，清例外，按昵称选 B 等多人再移除。分轮只保留成员、大小写关键词、提及开关，B 发命中及对照并重开。提及单独用固定输入 | 清空后普通消息静音；仅指定成员和关键词命中提醒；其他群和 B 不变；重开规则与开关保留；对照 提及按独立开关判定 | 每轮规则、命中数和对照 |
 | notify.cloud | ab | ui:GroupNotificationSettings api:weibo/group-notifications test:group-notification-route test:e2e/group-notifications | 打开微博账号通知设置，依次保存全部、免打扰、自定义特别提醒和具备资格的类型，清空子项。重开及同账号手机核对，查看扫码管理入口，断网重读 | 实际可选项随群资格；空自定义转免打扰；服务回读类型集合一致；手机差异独记；本机名单不被覆盖；B 设置不变 | 桌面与手机回读、失败提示 |
-| notify.special | ab | test:group-notices +test:controller +test:history-upgrade +api:weibo/poll +test:domain-im | 在获准 G 设置特别提醒，B 发关键词与普通对照，核通知中心及重开结果。另以 controller、group-notices 复核数值提及、红包和空降类型 | 命中实际提醒一次；普通对照仍静音；重开不重报；对照 数值 at=1 和昵称文本回退分别核，at=0 且无昵称不触发，类型开关生效；对照 结构化红包和空降只认相应类型，摘要与正文不双报 | 命中、对照及分类型次数，实测与离线分列 |
+| notify.special | ab | test:group-notices +test:controller +test:history-upgrade +api:weibo/poll +test:domain-im | 在获准 G 设置特别提醒，B 发关键词与普通对照，核通知中心及重开结果。另以 controller、group-notices 复核数值提及、红包和空降类型 | 命中实际提醒一次；普通对照仍静音；重开不重报；对照 数值 at=1 徽标、正文昵称渲染与规则提示（含昵称回退）分别核，at=0 且无昵称不触发，类型开关生效；对照 结构化红包和空降只认相应类型，摘要与正文不双报 | 命中、对照及分类型次数，实测与离线分列 |
 | notify.banner | ab | ui:GroupSettings api:weibo/banner-filter test:banner-filter test:e2e/banner-menu | 从列表右键进入群设置，勾选类别，再右键横幅复制并隐藏模板或编号，预览示例后取消再确认，撤销并重启 | 本群同类横幅、提醒与本机未读一起排除；其他类别、群及 B 不变；撤销恢复 | 过滤前后示例和计数 |
 
 ## backup 备份、换机与升级

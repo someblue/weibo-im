@@ -227,7 +227,21 @@ test("a matching incident invalidates a cached candidate immediately and follows
   const fresh = review();
   fresh.audit.proof = digest("new audit");
   fresh.regression.proof = digest("new regression");
-  assert.match(run("review", fresh).release, /Minor/);
+  const accepted = run("review", fresh);
+  assert.match(accepted.release, /Minor/);
+  assert.ok(!state.report.check && !state.report.review);
+  // A pre-upgrade cached action must not grant an unrelated incident an old recommendation.
+  const cached = structuredClone(state);
+  cached.report = structuredClone(accepted);
+  const other = execFileSync("git", ["-c", "user.name=Example", "-c", "user.email=example@users.noreply.github.com",
+    "commit-tree", "HEAD^{tree}", "-m", "other #9"], { encoding: "utf8" }).trim();
+  cached.report.issues.push({ number: 9, links: [] });
+  for (let i = 0; i < 2; i++) {
+    const result = observe(cached, { source: "manager-history", result: "fail", issues: [9], tickets: [90],
+      implementation: "other-dev", audit: "other-audit", repair: "other-repair", candidate: other });
+    assert.ok(!result.check && !result.review?.bump && !cached.report.review?.bump);
+    assert.doesNotMatch(result.release, /Minor/);
+  }
   const record = { source: "manager-history", result: "fail", issues: [1], tickets: [900],
     implementation: "example-dev", audit: "example-audit", repair: "example-repair", candidate };
   assert.match(observe(state, record).release, /待验/);

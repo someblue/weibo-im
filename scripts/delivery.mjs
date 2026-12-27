@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { collect, github, history, run, remoteName } from "./delivery/github.mjs";
 import { refresh, brief, daily, schema } from "./delivery/manager.mjs";
 import { freezeSheet, prepare, hash, checklist, reconcileReplies } from "./delivery/decisions.mjs";
-import { acceptance } from "./delivery/review.mjs";
+import { acceptance, snapshot } from "./delivery/review.mjs";
 import { observe } from "./delivery/handoff.mjs";
 import { transact } from "./delivery/store.mjs";
 
@@ -39,6 +39,7 @@ try {
   } else if (["once", "show", "decide", "confirm", "verify-pr", "preflight", "review", "accept", "handoff", "receipt", "observe", "prepare", "sheet"].includes(command)) {
     const input = ["once", "show"].includes(command) ? null : JSON.parse(readFileSync(0, "utf8"));
     const report = transact(command, token, state => {
+      if (state.report) state.report = snapshot(state.report);
       if (["show", "observe", "prepare"].includes(command) && state.report?.issues && state.report.schema !== schema) {
         assert(command !== "observe"); // refresh before using legacy PR associations
         state.report.repository ??= remoteName();
@@ -54,13 +55,7 @@ try {
       }
       if (command === "show") {
         assert(state.report);
-        const cached = { ...state.report, cached: true, newDrafts: [] };
-        delete cached.check;
-        if (cached.review?.bump) {
-          cached.review = null;
-          cached.release = "离线快照，重新对账原轮回归记录";
-        }
-        return cached;
+        return { ...state.report, cached: true, newDrafts: [] };
       }
       if (command === "observe") return observe(state, input);
       if (command === "sheet" || command === "prepare") {

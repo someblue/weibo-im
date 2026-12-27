@@ -21,6 +21,8 @@ const SOUND_TIMEOUT_MS = 10_000;
 export class MessageSounds<T> {
   private active = new Map<() => void, T | undefined>();
 
+  get hasActive() { return this.active.size > 0; }
+
   cancelWhere(matches: (source: T | undefined) => boolean) {
     for (const [cancel, source] of this.active) if (matches(source)) cancel();
   }

@@ -423,6 +423,14 @@ export class ImController {
     }
     if (merged.toastSession !== this.snapshot.toastSession || patch.accountId === "") this.sounds.clear();
     else if (patch.contacts) this.recheckSounds(merged.contacts);
+    // All accepted pages meet here, including reloads and gap repairs. An empty or
+    // trimmed window says nothing about a missing message; only a recall retires it.
+    if (patch.conversations && (this.sounds.hasActive || this.awaitingGroupNotice.size)) {
+      for (const [key, view] of Object.entries(patch.conversations)) {
+        if (view.messages === this.snapshot.conversations[key]?.messages) continue;
+        for (const message of view.messages) this.forgetWithdrawn(key, message);
+      }
+    }
     merged.upstream = sameUpstreamSummary(this.snapshot.upstream, summary)
       ? this.snapshot.upstream
       : summary;
@@ -1044,7 +1052,6 @@ export class ImController {
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       const incoming = mergeMessages([], result.newMessages);
-      incoming.forEach(message => this.forgetWithdrawn(key, message));
       const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
       const activeView = this.snapshot.conversations[key];
       const awaitingBodyId = pendingBody(activeView.awaitingBodyId, incoming, result.upstream);
@@ -1293,7 +1300,7 @@ export class ImController {
   }
 
   private forgetWithdrawn(key: string, message: WeiboMessage) {
-    if (message.kind === "recalled" || message.isRecalled) {
+    if (isMessageRecalled(message)) {
       this.awaitingGroupNotice.delete(key + ":" + (message.mid ?? message.id));
       this.sounds.cancelWhere(source => source?.key === key && getMessageId(source.message) === getMessageId(message));
     }

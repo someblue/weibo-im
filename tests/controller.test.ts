@@ -1083,6 +1083,10 @@ it.each(["scroll", "extend", "in-flight", "unstable", "churn", "second window", 
     await pending;
     expect(stale).toEqual([]);
     expect(windows[0]).toEqual(rows.slice(-240).map(row => row.id));
+    if (!changedHead) {
+      expect(windows).toHaveLength(1);
+      expect(view().messages).toEqual(store.filter(row => Number(row.id) >= 61));
+    }
     await vi.advanceTimersByTimeAsync(4000);
     if (mode === "churn") {
       expect(windows.map(ids => ids.length)).toEqual([240, 240, 20, 20]);

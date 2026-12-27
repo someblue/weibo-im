@@ -103,7 +103,9 @@ test("cross-run imports, extra files, placeholder or mismatched manual proof can
   const meta = load(join(dir, "run.json"));
   const bundle = join(dir, "manifest.json");
   const valid = manifest(meta, "darwin-arm64");
-  for (const change of [{ dirty: true }, { revision: "0".repeat(40) }, { platform: "win32-x64" }]) {
+  for (const change of [{ dirty: true }, { revision: "0".repeat(40) }, { platform: "win32-x64" },
+    { qaSlot: "test" }, { qaPort: 51234 }, { qaSlot: "test", qaPort: 51234 }, { qaSlot: "", qaPort: 51234 },
+    ...["", 0, false, null].flatMap(value => [{ qaSlot: value }, { qaPort: value }])]) {
     put(bundle, { ...valid, ...change });
     assert.equal(run("bind", dir, bundle).status, 64);
   }
@@ -647,6 +649,19 @@ test("six distinct frozen payloads cover four installers and four updates, count
       assert.throws(() => frozenPackages(meta), /载荷复用/, source + " -> " + target);
     }
   }
+});
+
+test("matching fixture hashes cannot make a QA runtime eligible for release binding or preview", t => {
+  const { inputs, batch, original, ticketFile, ticket } = packages(t);
+  const [runtime] = inputs[0];
+  put(runtime, { ...load(runtime), qaPort: 51234 });
+  batch.packages["macos-release-arm64"].identity.runtime = hash(readFileSync(runtime));
+  put(original, batch);
+  put(ticketFile, { ...ticket, manifest: hash(readFileSync(original)) });
+  const dir = start(t, "release", "--round", round, "--actor", actor);
+  assert.equal(run("bind", dir, ...inputs[0]).status, 64);
+  const preview = run("status", dir, "--card", "all");
+  assert.deepEqual([preview.status, preview.stdout], [64, ""]);
 });
 
 test("a management round binds actual installer and runtime bytes to an independent freeze", t => {

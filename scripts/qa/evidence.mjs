@@ -126,7 +126,8 @@ export function pin(dir, rows, meta, path, installer) {
   const manifest = JSON.parse(bytes.toString("utf8"));
   const row = rows.find(r => r.kind !== "service" && native(r.platform) === manifest.platform);
   check(row && manifest.revision === meta.revision && buildId(manifest.buildId) &&
-    manifest.dirty === false && !manifest.qaSlot, "需要本轮指定平台的干净产品 manifest");
+    manifest.dirty === false && !Object.hasOwn(manifest, "qaSlot") && !Object.hasOwn(manifest, "qaPort"),
+    "需要本轮指定平台的干净产品 manifest");
   const binding = {
     run: meta.id, scope: digest(meta), platform: row.platform, revision: meta.revision,
     buildId: manifest.buildId, manifest: hash(bytes), ...(meta.round && { package: packageHash(installer) }),

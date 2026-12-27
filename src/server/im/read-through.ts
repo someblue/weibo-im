@@ -1,11 +1,11 @@
 import { historyProgress } from "@/server/store/history-state";
 import { singleFlight } from "./history-queue";
 import {
-  GROUP_HISTORY_PAGE_LIMIT, fetchAndStorePage, historyPage, messageIdOf, messagesScope, toUpsert, visibleMessage,
+  GROUP_HISTORY_PAGE_LIMIT, fetchAndStorePage, historyPage, messageIdOf, messagesScope, storedPayload, toUpsert, visibleMessage, type PageOutcome,
 } from "./history";
 export { visibleMessage } from "./history";
 import { offlineAttachments } from "@/server/backup/history";
-import type { ConversationKey, SearchHit, UpstreamStatus } from "@/types/api";
+import type { ConversationKey, PollResponse, SearchHit, UpstreamStatus } from "@/types/api";
 import type { WeiboContact, WeiboMessage } from "@/types/im";
 import { isArchivableContactType } from "@/domain/im/conversation";
 import {
@@ -26,7 +26,7 @@ import {
   sanitizeErrorMessage,
 } from "@/server/weibo/errors";
 import { buildConversationKey } from "@/server/weibo/validation";
-import { storedMessage } from "@/server/store/messages";
+import { selectNeighbors, storedMessage, type StoredMessageRow } from "@/server/store/messages";
 import { rememberQuoteSource } from "@/server/store/migrations/quote-sources";
 import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
 import { getDatabase } from "@/server/store/db";
@@ -192,14 +192,7 @@ export async function readQuoteRecord(session: ServerSession, key: ConversationK
   const window = range && ord < BigInt("9223372036854775807")
     ? selectMessageWindow(session.accountId, key, ord + BigInt(1), 20).filter(row => row.ord >= range.minOrd)
     : [target];
-  const files = offlineAttachments(session.accountId, key, window.map(row => row.messageId));
-  return window.flatMap(row => {
-    const message = visibleMessage(row, session.ownUserId);
-    if (!message) return [];
-    const attachments = files.get(row.messageId);
-    if (attachments) message.offlineAttachments = attachments;
-    return [message];
-  });
+  return projectWindow(session, key, window);
 }
 
 /** Search only backwards from this reply. The final upstream page may straddle
@@ -307,6 +300,8 @@ export interface ReadMessagesParams {
 }
 
 export interface ReadMessagesResult {
+  readMid?: string;
+  leadingPreview?: WeiboMessage;
   conversationKey: ConversationKey;
   messages: WeiboMessage[];
   hasMore: boolean;
@@ -325,28 +320,32 @@ export interface ReadMessagesResult {
  * outcome at a boundary and never means the conversation start: `hasMore` is derived from the
  * stored rows and intervals below, never from how many rows this page happened to hold.
  */
-function clampWindowToItsInterval(
+function historyWindow(
   accountId: string,
   conversationKey: string,
-  window: StoredWindowRow[]
+  before: bigint | null,
+  count: number,
+  onLeadingPreview?: (row: StoredWindowRow) => void
 ): StoredWindowRow[] {
-  let topOrd: bigint | null = null;
-  for (const row of window) {
-    if (topOrd === null || row.ord > topOrd) {
-      topOrd = row.ord;
+  const rows = selectMessageWindow(accountId, conversationKey, before, count);
+  if (!rows.length) return rows;
+  const top = rows.reduce((max, row) => row.ord > max.ord ? row : max);
+  const range = findRangeContaining(accountId, conversationKey, top.ord);
+  const lower = range?.minOrd ?? top.ord;
+  // A contact preview may lead history, even after the contact regresses.
+  // Start the latest window in the actual page chain when the preview lies
+  // outside it. The exclusive bound is a local seek, never a coverage claim.
+  if (before === null && top.summaryOnly) {
+    const head = historyProgress(accountId, conversationKey)?.head;
+    if (head && BigInt(head) < lower) {
+      onLeadingPreview?.(top);
+      return historyWindow(accountId, conversationKey, BigInt(head) + BigInt(1), count);
     }
   }
-  if (topOrd === null) {
-    return window;
-  }
-  const topRange = findRangeContaining(accountId, conversationKey, topOrd);
-  if (!topRange) {
-    return window.filter(row => row.ord === topOrd);
-  }
-  return window.filter((row) => row.ord >= topRange.minOrd);
+  return rows.filter(row => row.ord >= lower);
 }
 
-/** Revalidate exactly the visible rows; a metadata refresh cannot change range coverage. */
+/** A revalidation can reveal late arrivals inside the window, but cannot extend coverage. */
 async function refreshCachedGroupPage(
   session: ServerSession,
   groupId: string,
@@ -362,7 +361,6 @@ async function refreshCachedGroupPage(
   const scope = messagesScope(session.accountId, conversationKey);
   await singleFlight(`${scope}:metadata:${before}:${rows.length}`, async () => {
     const pending = new Set(rows.map(row => row.messageId));
-    const updates: MessageUpsert[] = [];
     const oldestOrd = rows.reduce((lowest, row) => minOrd(lowest, row.ord), rows[0].ord);
     let cursor = before;
     // The group endpoint normally excludes max_mid. Allow one repeated anchor per page too.
@@ -373,13 +371,19 @@ async function refreshCachedGroupPage(
         const raw = await historyPage(session, {
           id: groupId, isGroup: true, maxMid: cursor, count,
         }, 3000);
-        let next = messageOrdFromId(cursor);
+        const upper = messageOrdFromId(cursor);
+        let next = upper;
+        const updates: MessageUpsert[] = [];
         for (const message of raw) {
           const id = messageIdOf(message);
-          next = minOrd(next, messageOrdFromId(id));
-          if (pending.delete(id)) updates.push(toUpsert(message));
+          const ord = messageOrdFromId(id);
+          next = minOrd(next, ord);
+          if (ord < oldestOrd || ord >= upper) continue;
+          pending.delete(id);
+          updates.push(toUpsert(message));
         }
-        if (!pending.size || raw.length < count || next <= oldestOrd || next === messageOrdFromId(cursor)) break;
+        upsertMessages(session.accountId, conversationKey, updates, nowSeconds());
+        if (!pending.size || raw.length < count || next <= oldestOrd || next === upper) break;
         cursor = String(next);
       }
     } catch (error) {
@@ -387,7 +391,6 @@ async function refreshCachedGroupPage(
       globals.historyRefreshFailure = { accountId: session.accountId, retryAt: Date.now() + HISTORY_RETRY_MS, error: failure };
       throw failure;
     }
-    upsertMessages(session.accountId, conversationKey, updates, nowSeconds());
   });
 }
 
@@ -424,6 +427,7 @@ export async function readMessages(
 
   let failure: WeiboApiError | null = null;
   let shortPageHint = false;
+  let readPage: PageOutcome["readPage"];
   let stalled = false;
   // A store-only read is not evidence about upstream either way, so it must not clear or
   // extend the failure streak the log tracks.
@@ -459,6 +463,7 @@ export async function readMessages(
         }
         return pageOutcome;
       });
+      if (params.background && params.isGroup && beforeOrd === null) readPage = outcome.readPage;
       stalled = beforeOrd !== null && outcome.minOrd === null;
       shortPageHint = outcome.shortPage;
     } catch (error: unknown) {
@@ -474,11 +479,16 @@ export async function readMessages(
       fetchedAtSeconds(scope) !== null;
   }
 
-  const storedWindow = () => clampWindowToItsInterval(
-    session.accountId,
-    conversationKey,
-    selectMessageWindow(session.accountId, conversationKey, beforeOrd, params.count)
-  );
+  let leadingPreview: WeiboMessage | undefined;
+  const storedWindow = () => historyWindow(session.accountId, conversationKey, beforeOrd, params.count, row => {
+    // The old latest window would have delivered this exact summary. It is
+    // eligible for notification, never for rendering or advancing the cursor.
+    if (!readPage) return;
+    const raw = storedPayload(row.rawJson, row.messageId);
+    if (raw && (raw.gid === undefined || String(raw.gid) === params.id)) {
+      leadingPreview = visibleMessage(row, session.ownUserId) ?? undefined;
+    }
+  });
   // A legacy cache without page evidence is still readable offline. Do not
   // manufacture an interval or suppress the next upstream attempt.
   const localOnly = failure && (beforeOrd === null || !listRanges(session.accountId, conversationKey).length);
@@ -490,10 +500,10 @@ export async function readMessages(
     attemptedUpstream = true;
     try {
       await refreshCachedGroupPage(session, params.id, conversationKey, String(beforeOrd), window);
-      window = storedWindow();
     } catch (error) {
       failure = classifyFailure(error, window.length > 0);
     }
+    window = storedWindow();
   }
   if (attemptedUpstream) recordUpstreamOutcome(scope, "messages", failure);
 
@@ -531,45 +541,101 @@ export async function readMessages(
     hasMore = range ? !range.reachedStart && !paused : !shortPageHint;
   }
 
-  const offline = offlineAttachments(session.accountId, conversationKey, window.map(row => row.messageId));
+  const upstream = upstreamStatusFor(scope, failure);
+  if (beforeOrd === null && !fetchPage) upstream.cacheOnly = true;
+  // A local window can include cached or concurrently replaced rows. Only a
+  // poll projecting the actual response may carry that response's read bound.
+  let exactPage = false;
+  if (readPage && !failure && window.length && readPage.rows.length === window.length) {
+    const raw = new Map(readPage.rows.map(row => [row.messageId, row.rawJson]));
+    exactPage = window.every(row => !row.summaryOnly && raw.get(row.messageId) === row.rawJson);
+  }
   return {
+    readMid: exactPage ? readPage?.mid : undefined,
+    leadingPreview: exactPage ? leadingPreview : undefined,
     conversationKey,
-    messages: window
-      .map(row => {
-        const message = visibleMessage(row, session.ownUserId);
-        const attachments = offline.get(row.messageId);
-        if (message && attachments) message.offlineAttachments = attachments;
-        return message;
-      })
-      .filter((message) => message !== null),
+    messages: projectWindow(session, conversationKey, window),
     hasMore,
     // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.
     nextCursor: windowMinId,
-    upstream: upstreamStatusFor(scope, failure),
+    upstream,
   };
 }
 
-export interface ReadPollResult {
-  conversationKey: ConversationKey;
-  newMessages: WeiboMessage[];
-  upstream: UpstreamStatus;
+function projectWindow(session: ServerSession, key: ConversationKey, rows: StoredMessageRow[]) {
+  const offline = offlineAttachments(session.accountId, key, rows.map(row => row.messageId));
+  const messages: WeiboMessage[] = [];
+  for (const row of rows) {
+    const message = visibleMessage(row, session.ownUserId);
+    if (!message) continue;
+    const attachments = offline.get(row.messageId);
+    if (attachments) message.offlineAttachments = attachments;
+    messages.push(message);
+  }
+  return messages;
 }
+
+export type ReadPollResult = Omit<PollResponse, "ok" | "accountId">;
 
 export async function readLatestMessages(
   session: ServerSession,
-  params: { id: string; isGroup: boolean }
+  params: { id: string; isGroup: boolean; after?: string; gap?: { before: string; head: string } }
 ): Promise<ReadPollResult> {
+  const after = params.after ? messageOrdFromId(params.after) : null;
+  const previous = params.gap && { before: messageOrdFromId(params.gap.before), head: messageOrdFromId(params.gap.head) };
   const result = await readMessages(session, {
     id: params.id,
     isGroup: params.isGroup,
     before: null,
     count: POLL_PAGE_COUNT, background: true,
   });
-  return {
+  const poll: ReadPollResult = {
     conversationKey: result.conversationKey,
     newMessages: result.messages,
+    readMid: result.readMid,
+    leadingPreview: result.leadingPreview,
     upstream: result.upstream,
   };
+  if (!result.nextCursor || result.upstream.status !== "ok") return poll;
+  if (after === null) {
+    if (result.hasMore) poll.olderCursor = result.nextCursor;
+    return poll;
+  }
+  const edge = messageOrdFromId(result.nextCursor);
+  if (edge <= after) return poll;
+  // While the lower end is unknown, walk down the already stored upper interval.
+  // Reuse its cursor only if this head overlaps the last one. A second disjoint
+  // burst must start from the new edge. Neither cursor is coverage evidence.
+  const range = findRangeContaining(session.accountId, result.conversationKey, edge);
+  const limit = 100;
+  const lower = range?.minOrd ?? edge;
+  const upper = previous && previous.head >= edge && previous.before <= edge &&
+    previous.before >= lower && previous.before > after ? previous.before : edge;
+  if (lower > after || upper < edge) {
+    const rows = selectNeighbors(session.accountId, result.conversationKey, upper,
+      maxOrd(lower, after + BigInt(1)), "older", limit + 1);
+    const batch = rows.slice(-limit);
+    const before = batch[0]?.messageId ?? String(upper);
+    const pending = lower > after || rows.length > limit;
+    const head = result.messages.reduce((max, message) => maxOrd(max, messageOrdFromId(String(message.id))), edge);
+    poll.backfill = {
+      messages: projectWindow(session, result.conversationKey, batch),
+      resumeAfter: pending ? String(after) : result.messages.length ? null : String(edge),
+      gap: pending ? {
+        before, head: String(head),
+        // At the stored edge there may be no worker (for instance after a
+        // failed walk) and therefore no persisted empty-page marker either.
+        stalled: before === String(lower) && !storeGlobals().backfills.has(messagesScope(session.accountId, result.conversationKey)),
+      } : undefined,
+    };
+    return poll;
+  }
+  const rows = selectNeighbors(session.accountId, result.conversationKey, after, edge - BigInt(1), "newer", limit + 1);
+  poll.backfill = {
+    messages: projectWindow(session, result.conversationKey, rows.slice(0, limit)),
+    resumeAfter: rows.length > limit ? rows[limit - 1].messageId : result.messages.length ? null : result.nextCursor,
+  };
+  return poll;
 }
 
 function toContactSnapshotRow(

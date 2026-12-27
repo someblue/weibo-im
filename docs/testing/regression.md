@@ -61,7 +61,7 @@
 | inbox.load | ab | test:e2e/performance +ui:MessageSearch | 在已有万条历史的授权会话搜高频及稀有词，跳转首个旧命中再回最新 | 高频结果限制可见，稀有项与 B 序号相符，图片不随全部历史同时加载，持续可操作 | 已加载数量、检索耗时与资源变化，另记自动预算 |
 | inbox.gap | ab | test:store test:route-integration test:astro-contracts | A 断网重启核对已缓存列表及空列表，B 端核对已授权时间段多页 D/G。A 恢复后最新页出现即中断，再重启，先后台收群再打开 D/G | 离线提示和上次同步可见，已缓存可读，恢复后中间页与 B 可提供的序列一致，群后台不代读，撤回不复原 | 双端区间、缺失计数、重启前后未读 |
 | inbox.logs | ab | test:upstream-log +ui:DiagnosticsDialog | A 保持离线超过一分钟，多次刷新再恢复，核对日志事件与 B 到达时序 | 断连、持续故障、恢复按阶段记录，无凭证、路径、账号或会话号泄漏 | 事件种类和脱敏核对结果，不留原日志 |
-| inbox.search | ab | ui:MessageSearch test:domain-search | Cmd/Ctrl+F 搜 B 的表情与同文，修改关键词，继续搜索更早消息，方向键回车跳转，Tab 操作按钮、Esc 关闭 | 显示已加载范围，旧请求不覆盖新词，结果时间作者正确，选中项定位高亮，关闭可继续阅读 | 范围和命中序号 |
+| inbox.search | ab | ui:MessageSearch test:domain-search test:conversation-search test:e2e/local-search | D、G 分别用 Cmd/Ctrl+F 空查，再搜 B 的表情与同文，改词、翻页，方向键选中、回车跳转后返回，Tab 操作按钮，Esc 关闭再开。完全退出后断网重启，复查首屏外已存消息。联网后搜本地尚缺的更早标记，点「继续搜索更早消息」，再断网重启复查 | 首次、重开和重启均覆盖当前账号本会话全部本地可见消息。空查显示总数和最早时间，不列匹配项。已存消息无需补拉，只补缺页。标记入库即从零命中变为一次，重叠翻页和离线重启后仍为一次。旧请求不覆盖新词，结果时间和作者正确，选中项定位高亮，返回和关闭后可继续阅读 | 各次范围、命中数和序号、返回位置 |
 | inbox.trace | ab | ui:useHistoryTrace | Cmd/Ctrl+Shift+D 开启本次诊断，切换 7/8 级，上翻后生成复制快照，停止并重开 | 默认无采集，开启后有滚动记录，可停止，B 无新消息 | 级别、记录条数及停止状态，勿提交快照 |
 
 ## compose 起草与发送

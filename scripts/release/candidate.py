@@ -100,7 +100,7 @@ def check_sums(files, expected):
     require(found == expected, "wrong checksum set")
 
 
-def inventory(api, source, sealed):
+def inventory(api, source, sealed, *, building=False):
     run_id, sha, attempt = source["run"], source["main"], source["attempt"]
     path = f"/actions/runs/{run_id}"
     run = api.get(path)
@@ -119,6 +119,9 @@ def inventory(api, source, sealed):
     data = api.get(path + "/artifacts?per_page=100")
     expected = set(TARGETS) | ({BUNDLE} if sealed else set())
     items = {a["name"]: a for a in data["artifacts"]}
+    if building:
+        require(not sealed and set(items) <= set(TARGETS), "unexpected production artifacts")
+        expected = set(items)
     require(set(items) == expected and len(expected) == data["total_count"] == len(data["artifacts"])
             == len({number(a["id"]) for a in items.values()}), "wrong artifact set")
     now = datetime.now(timezone.utc).timestamp()
@@ -136,6 +139,9 @@ def inventory(api, source, sealed):
 def history(api, source, job_name):
     run, attempt = source["run"], source["attempt"]
     require(2 <= number(attempt) <= 4, "production retry limit exceeded")
+    if job_name:
+        require(job_name in {v[-1] for v in TARGETS.values()}, "unknown producer")
+    originals = {}
     for prior in range(2, attempt):
         path = f"/actions/runs/{run}/attempts/{prior}"
         previous = api.get(path)
@@ -149,15 +155,22 @@ def history(api, source, job_name):
             require(row["run_id"] == run and row["run_attempt"] == prior and row["head_sha"] == source["main"]
                     and row["status"] == "completed" and row["conclusion"] == "skipped" and row["steps"] == [],
                     "signing or freeze already attempted")
-        if job_name:
-            row, = [j for j in old["jobs"] if j["name"] == job_name]
+        for target, (_, _, _, name) in TARGETS.items():
+            row, = [j for j in old["jobs"] if j["name"] == name]
             require(row["run_id"] == run and row["run_attempt"] == prior and row["head_sha"] == source["main"]
-                    and row["status"] == "completed" and row["conclusion"] in ("failure", "cancelled", "timed_out"),
+                    and row["status"] == "completed", "wrong prior producer")
+            if row["conclusion"] == "success":
+                require(name != job_name, "producer already succeeded")
+                # Later attempts may give a copied success a fresh ID. Keep the first actual upload.
+                originals.setdefault(target, prior)
+                continue
+            require(target not in originals and row["conclusion"] in ("failure", "cancelled", "timed_out"),
                     "missing failed producer")
             if row["steps"] == [] and row["conclusion"] == "cancelled" and row["runner_id"] == 0:
                 continue
             upload, = [step for step in row["steps"] if step["name"] == "Upload sealed artifact"]
             require(upload["conclusion"] == "skipped", "previous upload possible")
+    return originals
 
 
 def job_window(api, source, name, attempt):
@@ -195,6 +208,12 @@ def producer(api, source, item, job_name, attempt):
     if job_name == "Freeze":
         signer = job_window(api, source, "Sign updates", attempt)
         require(timestamp(signer["completed_at"]) <= timestamp(prior["started_at"]), "freeze predates signing")
+    else:
+        check = completed_step(job, "Recheck native upload")
+        require(timestamp(prior["completed_at"]) <= timestamp(check["started_at"]) and
+                timestamp(check["completed_at"]) <= timestamp(step["started_at"]), "missing upload check")
+        receipt = completed_step(job, f"Sealed {item['id']} {item['digest'][7:]}")
+        require(timestamp(step["completed_at"]) <= timestamp(receipt["started_at"]), "invalid upload receipt")
     require(timestamp(step["started_at"]) <= timestamp(item["created_at"]) <= timestamp(step["completed_at"]),
             "artifact outside successful upload")
     return {"job": number(job["id"]), "name": job_name, "attempt": attempt}
@@ -204,38 +223,57 @@ def update_name(suffix):
     return "Weibo-IM-" + suffix + (".app.tar.gz" if suffix.startswith("macOS") else ".exe")
 
 
+def native_package(api, source, name, item):
+    target, runtime, suffix, job = TARGETS[name]
+    mac = target.startswith("darwin")
+    update = update_name(suffix)
+    files = {update, "signing-mode.txt"}
+    if mac:
+        dmg = "Weibo-IM-" + suffix + ".dmg"
+        files.update((dmg, "notes.md", "body.md"))
+    raw = unpack(api, item, files | {"SHA256SUMS", "identity.json"})
+    check_sums(raw, files)
+    identity = parse(raw["identity.json"])
+    require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "approval"}
+            and identity["approval"] == source["approval"] and identity["revision"] == source["sha"]
+            and identity["platform"] == runtime and identity["tag"] == source["tag"]
+            and identity["run"] == source["run"] and re.fullmatch(r"[A-Za-z0-9_-]{6,128}", identity["buildId"])
+            and re.fullmatch(HEX, identity["runtime"]), "wrong producer identity")
+    mode = "release-adhoc" if mac else "unsigned-publisher"
+    require(raw["signing-mode.txt"].decode("ascii").splitlines() == [mode], "unexpected signing mode")
+    proof = producer(api, source, item, job, identity["attempt"])
+    require(proof["job"] == number(identity["job"]), "wrong producing job")
+    return raw, {"artifact": item, "identity": identity, "files": summary(raw), "mode": mode,
+                 "producer": proof}
+
+
+def distinct_payloads(records):
+    # The Windows installer is also its update. Each Mac has two different payloads.
+    hashes = []
+    for name, (_, _, suffix, _) in TARGETS.items():
+        files = records[name]["files"]
+        hashes.append(files[update_name(suffix)]["sha256"])
+        if suffix.startswith("macOS"):
+            hashes.append(files["Weibo-IM-" + suffix + ".dmg"]["sha256"])
+    require(len(set(hashes)) == 6, "duplicate desktop payload")
+    require(len({r["identity"]["runtime"] for r in records.values()}) == 4, "duplicate runtime identity")
+
+
 def collect(api, source, items):
     assets, records = {}, {}
     notes = body = None
-    for name, (target, runtime, suffix, job) in TARGETS.items():
-        mac = target.startswith("darwin")
-        update = update_name(suffix)
-        files = {update, "signing-mode.txt"}
-        if mac:
-            dmg = "Weibo-IM-" + suffix + ".dmg"
-            files.update((dmg, "notes.md", "body.md"))
-        item = items[name]
-        raw = unpack(api, item, files | {"SHA256SUMS", "identity.json"})
-        check_sums(raw, files)
-        identity = parse(raw["identity.json"])
-        require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "approval"}
-                and identity["approval"] == source["approval"] and identity["revision"] == source["sha"]
-                and identity["platform"] == runtime and identity["tag"] == source["tag"]
-                and identity["run"] == source["run"] and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity["buildId"])
-                and re.fullmatch(HEX, identity["runtime"]), "wrong producer identity")
-        mode = "release-adhoc" if mac else "unsigned-publisher"
-        require(raw["signing-mode.txt"].decode("ascii").splitlines() == [mode], "unexpected signing mode")
-        if mac:
+    for name, (_, _, suffix, _) in TARGETS.items():
+        raw, records[name] = native_package(api, source, name, items[name])
+        if suffix.startswith("macOS"):
             if notes is None:
                 notes, body = raw["notes.md"], raw["body.md"]
             require(raw["notes.md"] == notes and raw["body.md"] == body and body.endswith(notes), "different notes")
+            dmg = "Weibo-IM-" + suffix + ".dmg"
             assets[dmg] = raw[dmg]
+        update = update_name(suffix)
         assets[update] = raw[update]
-        proof = producer(api, source, item, job, identity["attempt"])
-        require(proof["job"] == number(identity["job"]), "wrong producing job")
-        records[name] = {"artifact": item, "identity": identity, "files": summary(raw), "mode": mode,
-                         "producer": proof}
     require(len({r["producer"]["job"] for r in records.values()}) == 4, "mixed batch")
+    distinct_payloads(records)
     return assets, records, notes, body
 
 

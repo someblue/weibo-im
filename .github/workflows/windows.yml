@@ -101,7 +101,14 @@ jobs:
       - name: Record producer identity
         if: inputs.release
         run: node scripts/release/identity.mjs
+      - name: Recheck native upload
+        if: inputs.release
+        run: python -B scripts/release/run.py before-upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: windows-release-${{ matrix.arch }}
       - name: Upload sealed artifact
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.release
         with:
@@ -110,3 +117,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+      - name: Sealed ${{ steps.upload.outputs.artifact-id }} ${{ steps.upload.outputs.artifact-digest }}
+        if: inputs.release
+        run: echo "Recorded native upload"

@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from candidate import BUNDLE, check_key, digest, freeze, number, verify
+from candidate import BUNDLE, check_key, digest, freeze, inventory, number, verify
 from control import approval, authorize, check_ticket, checkout_policy, content, current, recheck, trusted
 from github import GitHub, Publisher, encode, parse, require
 from publish import preflight_window, promote
@@ -63,18 +63,27 @@ def main(command):
             raise
         return
     require(context["action"] == "build", "not the production workflow")
-    print("Approval commit", recheck(api, context, payload, attempt, planned, native=command == "producer"))
+    native = command in ("producer", "before-upload")
+    print("Approval commit", recheck(api, context, payload, attempt, planned, native=native))
     run = context["run"]
     source = dict(ticket, main=context["main"], run=run, attempt=attempt, approval=planned)
-    if command == "producer":
+    if native:
         job_id = start_producer(api, source, os.environ["TARGET"])
+        if command == "before-upload":
+            require(str(job_id) == os.environ["PRODUCER_JOB"], "producer changed before upload")
+        recheck(api, context, payload, attempt, planned, native=True)
+        if command == "before-upload":
+            return
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             print("PRODUCER_JOB=" + str(job_id), file=output)
         return
     if command in ("before-signing", "sign"):
         folder = Path(os.environ["RUNNER_TEMP"]) / "payloads"
         if command == "before-signing":
-            prepare(api, source, folder)
+            prepared = prepare(api, source, folder)
+            recheck(api, context, payload, attempt, planned)
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print("inputs=" + prepared, file=output)
         else:
             result = sign(api, context, payload, source, folder)
             with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -87,6 +96,10 @@ def main(command):
         folder.mkdir(parents=True)
         for name, data in raw.items():
             (folder / name).write_bytes(data)
+        frozen = parse(raw["manifest.json"])["packages"]
+        require(inventory(api, source, False) == {k: v["artifact"] for k, v in frozen.items()},
+                "inventory changed during freeze")
+        recheck(api, context, payload, attempt, planned)
         return
     require(command == "receipt", "unknown command")
     jobs = api.get(f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100")

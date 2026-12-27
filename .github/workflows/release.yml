@@ -102,7 +102,13 @@ jobs:
       - run: bash scripts/package-macos.sh release-adhoc dist/release
       - name: Record producer identity
         run: node scripts/release/identity.mjs
+      - name: Recheck native upload
+        run: python3 -B scripts/release/run.py before-upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: macos-release-${{ matrix.arch }}
       - name: Upload sealed artifact
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-release-${{ matrix.arch }}
@@ -110,6 +116,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+      - name: Sealed ${{ steps.upload.outputs.artifact-id }} ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "Recorded native upload"
   package-windows:
     needs: [plan, version]
     uses: ./.github/workflows/windows.yml
@@ -141,7 +149,8 @@ jobs:
             scripts/release
           sparse-checkout-cone-mode: false
       - run: bash scripts/release/install-signer.sh
-      - run: python3 -B scripts/release/run.py before-signing
+      - id: prepare
+        run: python3 -B scripts/release/run.py before-signing
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' || secrets.APPLE_CERTIFICATE_PASSWORD != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
@@ -151,6 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' || secrets.APPLE_CERTIFICATE_PASSWORD != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+          PREPARED_INPUTS: ${{ steps.prepare.outputs.inputs }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
   freeze:

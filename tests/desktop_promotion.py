@@ -21,15 +21,31 @@ import github as gh
 import publish
 import run
 
-# Public prehashed example from minisign-verify 0.2.5 (Frank Denis). No private material.
-KEY = b"""untrusted comment: minisign public key E7620F1842B4E81F
-RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
-"""
-SIGNED = base64.b64encode(b"""untrusted comment: signature from minisign secret key
-RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=
-trusted comment: timestamp:1633700835\tfile:test\tprehashed
-wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==
-""")
+# Public, precomputed Minisign fixtures for the four literal platform names.
+# The fixture seed is all zeroes. These signatures cannot authorize any desktop release.
+KEY = b"untrusted comment: public test vector\nRWR0ZXN0b25seTtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop\n"
+SIGNED = {
+    "darwin-aarch64": base64.b64encode(
+        b"untrusted comment: fixture only\n"
+        b"RUR0ZXN0b25seRePXsguykOFoKLcH7D+7LIFmlWpZUsHyk9R52Wuf92qGdV0B99uEiVq4SNqLHjqK2kumMJ/soFLGmxTPp8dbgg=\n"
+        b"trusted comment: fixture darwin-aarch64\n"
+        b"8fIFWMMadV20ccog3X4Yd/fh5XEdOmPiURbl3OU3oM2sy+Zz5iJ5MU2LPHYDcaqORslkLNDb9hxfd4GeC+5ZBA==\n"),
+    "darwin-x86_64": base64.b64encode(
+        b"untrusted comment: fixture only\n"
+        b"RUR0ZXN0b25seVvSpX8NAdMDjgJsjXOR3Xyejjhfuswgjb0uwqfT+fpRNV2s4Tce4288Ii2JPyC+gtSvRqtnUJiij437ZamDrg8=\n"
+        b"trusted comment: fixture darwin-x86_64\n"
+        b"1ZMEkRdYZpJYmWXzX6EWjHur5yyRmL40rizdVfykiQAutZy/9tx8j58KWzE8pOWHQey6hfushRRXreyzcDIpBQ==\n"),
+    "windows-aarch64": base64.b64encode(
+        b"untrusted comment: fixture only\n"
+        b"RUR0ZXN0b25seQIUptYDnedGus3nmdh8hVDL9ytJgwQ3TLTiiWC50X9Wd0wzrWM62GsM51RFDoZhiK8M0IrlJA+8QXb10ekzfAE=\n"
+        b"trusted comment: fixture windows-aarch64\n"
+        b"4m+YyGHzAlh3YlBsXCDnzZXBTHxRRxmeIwRBIX42ULa/2q9wMdGCEYRU0Nm4yuoRwI0bWdpFuI83UKkLOgQDBw==\n"),
+    "windows-x86_64": base64.b64encode(
+        b"untrusted comment: fixture only\n"
+        b"RUR0ZXN0b25secXymfNducd/AarnudvowDAnJsN3cK57R7JMNY9J6QiwVpaZ3Qb5Adm4obkPIqKDZgJJLpc8aXAtstntl+NpRA4=\n"
+        b"trusted comment: fixture windows-x86_64\n"
+        b"wX6eh9WKXrABR7HizR4SsS9u9c3mf6EC2/R0VrJVmfq6AAs8Yufi9tDfZG31KOQTtJXMAiEnj1CqKyTgjIcSDQ==\n"),
+}
 TAG = "v9.8.7"
 SHA = "a" * 40
 MAIN = "b" * 40
@@ -60,7 +76,7 @@ def package(name, job_id, attempt):
     mac = platform.startswith("darwin")
     base = "Weibo-IM-" + suffix
     update = base + (".app.tar.gz" if mac else ".exe")
-    files = {update: b"test", "signing-mode.txt": b"unsigned-publisher\r\n"}
+    files = {update: platform.encode(), "signing-mode.txt": b"unsigned-publisher\r\n"}
     if mac:
         files[base + ".dmg"] = name.encode()
         files.update({"signing-mode.txt": b"release-adhoc\n", "notes.md": b"notes\n",
@@ -68,7 +84,7 @@ def package(name, job_id, attempt):
     prefix, end = ("./", "\n") if mac else ("", "\r\n")
     files["SHA256SUMS"] = "".join(c.digest(v) + "  " + prefix + k + end for k, v in files.items()).encode()
     files["identity.json"] = gh.encode(dict(job=job_id, revision=SHA, platform=runtime, run=100, tag=TAG,
-                                            approval=SOURCE["approval"], buildId=name, runtime="e"*64, attempt=attempt))
+                                            approval=SOURCE["approval"], buildId=name, runtime=c.digest(runtime.encode()), attempt=attempt))
     return files
 
 
@@ -126,7 +142,7 @@ class Memory:
         items = c.inventory(self, SOURCE, False)
         records = c.collect(self, SOURCE, items)[1]
         return dict(job=80, inputs=c.digest(gh.encode(records)),
-                    signatures={v[0]:SIGNED.decode() for v in c.TARGETS.values()})
+                    signatures={v[0]:SIGNED[v[0]].decode() for v in c.TARGETS.values()})
 
     def add(self, name, job, attempt, files):
         index = len(self.items)
@@ -142,8 +158,14 @@ class Memory:
         if name == c.BUNDLE:
             prior.update(started_at=utc(-0.60), completed_at=utc(-0.56))
             step.update(started_at=utc(-0.55))
+        steps = [prior,step]
+        if name != c.BUNDLE:
+            steps.insert(1,dict(name="Recheck native upload",conclusion="success",
+                                started_at=prior["completed_at"],completed_at=step["started_at"]))
+            steps.append(dict(name=f"Sealed {index+1} {c.digest(raw)}", conclusion="success",
+                              started_at=step["completed_at"], completed_at=step["completed_at"]))
         self.jobs.append(dict(name=job, runner_id=index+10, labels=[c.RUNNERS[job]], run_id=100, head_sha=MAIN, run_attempt=attempt, status="completed",
-                              id=index+10, conclusion="success", steps=[prior,step], created_at=utc(-2.5),
+                              id=index+10, conclusion="success", steps=steps, created_at=utc(-2.5),
                               started_at=utc(-2.2), completed_at=utc()))
 
     def get(self, path):
@@ -399,6 +421,8 @@ class Rehearsal(unittest.TestCase):
         context = dict(api.context, action="build", run=100)
         payload = dict(ticket=dict(tag=TAG, sha=SHA))
         api.record = control.approval(context, payload)
+        api.run.update(status="in_progress", conclusion=None)
+        api.approved = SOURCE["approval"]
         api.jobs[0].update(status="in_progress")
         api.jobs = [j for j in api.jobs if j["name"] != "Mac arm64" or j["run_attempt"] != 2]
         api.items.pop()
@@ -406,7 +430,7 @@ class Rehearsal(unittest.TestCase):
                 patch.object(run, "GitHub", return_value=api), \
                 patch.object(run, "current", return_value=(context, payload, 3)), \
                 patch.object(control, "checkout_head", return_value=SHA), \
-                patch.dict(os.environ, TARGET=target, GITHUB_ENV=folder + "/out", PLANNED_APPROVAL=PLANNED):
+                patch.dict(os.environ, TARGET=target, GITHUB_ENV=folder + "/out", PLANNED_APPROVAL=SOURCE["approval"]):
             with self.assertRaises(ValueError):
                 run.main("producer")
             api.items.pop(0)
@@ -422,6 +446,143 @@ class Rehearsal(unittest.TestCase):
             run.main("producer")
             self.assertEqual(Path(folder + "/out").read_text(), "PRODUCER_JOB=10\n")
 
+    def test_duplicate_payloads_rejected_before_signing_freeze_and_inspection(self):
+        import tempfile
+        import sign
+        mac1 = "Weibo-IM-macOS-arm64"
+        mac2 = "Weibo-IM-macOS-x86_64"
+        win1 = "Weibo-IM-Windows-arm64.exe"
+        win2 = "Weibo-IM-Windows-x64.exe"
+        for dst, src in [(mac1+".app.tar.gz",mac2+".app.tar.gz"), (mac1+".dmg",mac2+".dmg"),
+                         (mac1+".dmg",mac1+".app.tar.gz"), (mac1+".dmg",win2), (win1,win2)]:
+            with self.subTest(dst=dst,src=src):
+                api = deepcopy(self.original)
+                i = 2 if dst == win1 else 0
+                item = api.items[i]
+                with zipfile.ZipFile(io.BytesIO(api.zips[item["id"]])) as z:
+                    files = {k:z.read(k) for k in z.namelist()}
+                files[dst] = api.final[dst] = api.final[src]
+                files["SHA256SUMS"] = "".join(f"{c.digest(v)}  {k}\n" for k,v in files.items()
+                                               if k not in {"identity.json","SHA256SUMS"}).encode()
+                raw = api.zips[item["id"]] = archive(files)
+                item.update(size_in_bytes=len(raw),digest="sha256:"+c.digest(raw))
+                api.jobs[i]["steps"][-1]["name"] = f"Sealed {item['id']} {c.digest(raw)}"
+                bundle = api.items.pop()
+                api.run.update(status="in_progress",conclusion=None)
+                with tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)/"validated"
+                    with self.assertRaisesRegex(ValueError,"duplicate desktop payload"):
+                        sign.prepare(api,SOURCE,folder)
+                    self.assertFalse(folder.exists())
+                with self.assertRaisesRegex(ValueError,"duplicate desktop payload"):
+                    c.freeze(api,SOURCE,KEY,{})
+                # Bind the changed ZIP and outer seal too. A freshly approved digest alone is insufficient.
+                manifest = gh.parse(api.final["manifest.json"])
+                record = manifest["packages"][item["name"]]
+                record.update(files=c.summary(files),artifact=c.inventory(api,SOURCE,False)[item["name"]])
+                manifest["assets"][dst] = manifest["assets"][src]
+                api.final["manifest.json"] = gh.encode(manifest)
+                api.zips[5] = raw = archive(api.final)
+                bundle.update(size_in_bytes=len(raw),digest="sha256:"+c.digest(raw))
+                api.items.append(bundle)
+                api.run.update(status="completed",conclusion="success")
+                api.payload["ticket"].update(zip=c.digest(raw),bytes=len(raw),manifest=c.digest(api.final["manifest.json"]))
+                with self.assertRaisesRegex(ValueError,"duplicate desktop payload"):
+                    run.inspect(api,api.payload["ticket"])
+                self.assertFalse(api.writes)
+
+    def test_retry_checks_original_peer_receipts_and_live_bytes(self):
+        import sign
+        api = self.api
+        api.run.update(status="in_progress",conclusion=None)
+        api.items.pop()
+        api.items.pop(0)
+        api.jobs[0].update(status="in_progress")
+        target = "macos-release-arm64"
+        self.assertEqual(sign.start_producer(api,SOURCE,target),10)
+        for label, change in {
+            "missing":lambda a:a.items.pop(),
+            "all missing":lambda a:a.items.clear(),
+            "expired":lambda a:a.items[0].update(expired=True),
+            "short retention":lambda a:a.items[0].update(expires_at=utc()),
+            "wrong run":lambda a:a.items[0]["workflow_run"].update(id=4),
+            "wrong attempt":lambda a:a.jobs[1].update(run_attempt=3),
+            "lost old job":lambda a:a.jobs.pop(1),
+            "lost receipt":lambda a:a.jobs[1]["steps"].pop(),
+            "lost upload check":lambda a:a.jobs[1]["steps"].pop(1),
+            "missing bytes":lambda a:a.zips.update({2:b"bad"}),
+            "upload after failure":lambda a:a.jobs[1].update(conclusion="failure"),
+            "wrong runner":lambda a:a.jobs[1].update(labels=["other"]),
+            "wrong time":lambda a:a.items[0].update(created_at=utc(-2.3)),
+            "same bytes new ID":lambda a:(a.zips.update({91:a.zips[2]}),a.items[0].update(id=91)),
+        }.items():
+            with self.subTest(reason=label):
+                damaged = deepcopy(api)
+                change(damaged)
+                with self.assertRaises(ValueError):
+                    sign.start_producer(damaged,SOURCE,target)
+        # A different producer that never got a runner has no original ZIP to require.
+        api.jobs[1].update(steps=[],runner_id=0,conclusion="cancelled")
+        api.items.pop(0)
+        api.jobs.append(dict(api.jobs[1],run_attempt=3,status="in_progress",conclusion=None))
+        self.assertEqual(sign.start_producer(api,SOURCE,target),10)
+
+    def test_second_retry_uses_first_success_not_inherited_ids(self):
+        import sign
+        api = self.api
+        api.run.update(status="in_progress",conclusion=None,run_attempt=4)
+        api.items.pop()
+        api.items.pop(0)
+        target = "macos-release-arm64"
+        current = dict(api.jobs[0],status="in_progress",run_attempt=4,id=500)
+        jobs = [j for j in api.jobs if j["run_attempt"] == 2]
+        copied = [dict(j, run_attempt=3,id=idx+50) for idx,j in enumerate(jobs)]
+        api.jobs = jobs + copied + [current]
+        def attempts(path):
+            if path == "/actions/runs/100/attempts/4":
+                return dict(id=100,run_attempt=4,head_sha=MAIN,run_started_at=utc(-3))
+            data = Memory.get(api,path)
+            if path == "/actions/runs/100/attempts/3":
+                data.update(conclusion="failure")
+            return data
+        source = dict(SOURCE,attempt=4)
+        with patch.object(api,"get",attempts):
+            self.assertEqual(sign.start_producer(api,source,target),500)
+            # The copied row cannot replace lost evidence in the original attempt.
+            jobs[0]["steps"] = []
+            with self.assertRaises(ValueError):
+                sign.start_producer(api,source,target)
+
+    def test_revoked_during_native_work_or_freeze_cannot_upload(self):
+        import tempfile
+        api = self.api
+        api.run.update(status="in_progress",conclusion=None)
+        api.items.pop()
+        context = dict(api.context, action="build", run=100)
+        payload = dict(ticket=dict(tag=TAG,sha=SHA))
+        api.record = control.approval(context,payload)
+        api.approved = SOURCE["approval"]
+        signed = gh.encode(api.signed()).decode()
+        def revoke(item):
+            api.approved = "8"*40
+            return Memory.archive(api,item)
+        with patch.object(run,"GitHub",return_value=api), patch.object(run,"current",return_value=(context,payload,3)), \
+                patch.dict(os.environ,PLANNED_APPROVAL=SOURCE["approval"],SIGNED=signed,
+                           TARGET="macos-release-arm64",PRODUCER_JOB="10"), redirect_stdout(io.StringIO()):
+            with patch.object(control,"checkout_head",return_value=MAIN), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(run,"Path",return_value=Path(tmp)/"candidate"), patch.object(api,"archive",revoke), \
+                    self.assertRaisesRegex(ValueError,"replaced"):
+                run.main("freeze")
+            api.jobs[0].update(status="in_progress")
+            api.items.pop(0)
+            with patch.object(control,"checkout_head",return_value=SHA):
+                with self.assertRaisesRegex(ValueError,"replaced"):
+                    run.main("before-upload")
+                api.approved = SOURCE["approval"]
+                run.main("before-upload")
+                with patch.object(api,"archive",revoke), self.assertRaisesRegex(ValueError,"replaced"):
+                    run.main("before-upload")
+
     def test_read_only_candidate_before_tag(self):
         api = self.api
         api.tag = None
@@ -432,7 +593,7 @@ class Rehearsal(unittest.TestCase):
         self.assertFalse(api.writes)
 
     def test_inner_mismatch_even_with_fresh_zip_hash(self):
-        for label in ("extra", "notes", "sum", "identity", "mode", "duplicate key", "approval"):
+        for label in ("extra", "notes", "sum", "identity", "mode", "duplicate key", "approval", "runtime", "short build"):
             with self.subTest(label=label):
                 api = deepcopy(self.original)
                 files = package("macos-release-arm64", 10, 3)
@@ -444,6 +605,13 @@ class Rehearsal(unittest.TestCase):
                     files["identity.json"] = files["identity.json"].replace(SOURCE["approval"].encode(), MAIN.encode())
                 elif label == "identity":
                     files["identity.json"] = files["identity.json"].replace(SHA.encode(), MAIN.encode())
+                elif label in ("runtime","short build"):
+                    identity = gh.parse(files["identity.json"])
+                    if label == "runtime":
+                        identity["runtime"] = c.digest(b"darwin-x64")
+                    else:
+                        identity["buildId"] = "short"
+                    files["identity.json"] = gh.encode(identity)
                 elif label == "mode":
                     files["signing-mode.txt"] = b"release\n"
                 elif label == "duplicate key":
@@ -454,6 +622,7 @@ class Rehearsal(unittest.TestCase):
                     files["SHA256SUMS"] += files["SHA256SUMS"]
                 api.zips[1] = raw = archive(files)
                 api.items[0].update(size_in_bytes=len(raw), digest="sha256:" + c.digest(raw))
+                api.jobs[0]["steps"][-1]["name"] = f"Sealed 1 {c.digest(raw)}"
                 items = c.inventory(api, SOURCE, True)
                 with self.assertRaises(ValueError):
                     c.collect(api, SOURCE, items)
@@ -539,8 +708,8 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(pinned, PLANNED)
         with self.assertRaises(ValueError):
             run.plan(api, context, payload, 3, "")
-        for command in ("producer", "before-signing", "sign", "freeze"):
-            head = SHA if command == "producer" else MAIN
+        for command in ("producer", "before-upload", "before-signing", "sign", "freeze"):
+            head = SHA if command in ("producer", "before-upload") else MAIN
             with patch.object(run, "GitHub", return_value=api), patch.object(control, "checkout_head", return_value=head), \
                     patch.object(run, "current", return_value=(context, payload, 3)), \
                     patch.dict(os.environ, APPLE_CONFIGURED="false", PLANNED_APPROVAL=pinned):
@@ -579,30 +748,37 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(args[0], "node")
             self.assertTrue(args[1].endswith("/signer/node_modules/@tauri-apps/cli/tauri.js"))
             self.assertEqual(args[2:4], ["signer","sign"])
-            self.assertEqual((cwd / args[4]).read_bytes(), b"test")
+            platform, = [p for p, _, suffix, _ in c.TARGETS.values() if c.update_name(suffix) == args[4]]
+            self.assertEqual((cwd / args[4]).read_bytes(), platform.encode())
             calls.append(args[4])
-            (cwd / (args[4]+".sig")).write_bytes(SIGNED)
+            (cwd / (args[4]+".sig")).write_bytes(SIGNED[platform])
         with tempfile.TemporaryDirectory() as temp, patch.object(run, "GitHub", return_value=api), \
                 patch.object(control, "checkout_head", return_value=MAIN), redirect_stdout(io.StringIO()), \
                 patch.object(run, "current", return_value=(context,payload,3)), \
                 patch.dict(os.environ, PLANNED_APPROVAL=SOURCE["approval"], APPLE_CONFIGURED="false",
                            RUNNER_TEMP=temp, GITHUB_OUTPUT=temp+"/output", GH_TOKEN="dummy"):
             run.main("before-signing")
+            os.environ["PREPARED_INPUTS"] = (Path(temp)/"output").read_text().strip().removeprefix("inputs=")
+            os.environ["GITHUB_OUTPUT"] = temp+"/signed"
             folder = Path(temp)/"payloads"
             self.assertEqual(len(list(folder.iterdir())),5)
             with self.assertRaisesRegex(ValueError,"missing updater"):
                 run.main("sign")
             with patch.dict(os.environ, TAURI_SIGNING_PRIVATE_KEY="dummy", TAURI_SIGNING_PRIVATE_KEY_PASSWORD="dummy"):
+                with patch.dict(os.environ, PREPARED_INPUTS=""), self.assertRaisesRegex(ValueError,"records changed"):
+                    run.main("sign")
                 with patch("subprocess.run", fake_sign):
                     run.main("sign")
                 self.assertEqual(len(set(calls)),4)
-                result = gh.parse((Path(temp)/"output").read_text().removeprefix("signed="))
+                result = gh.parse((Path(temp)/"signed").read_text().removeprefix("signed="))
                 self.assertEqual(result,api.signed())
-                file = folder / calls[0]
+                file = folder / calls[-1]
+                original = file.read_bytes()
                 file.write_bytes(b"fail")
                 with patch("subprocess.run", fake_sign), self.assertRaisesRegex(ValueError,"input changed"):
                     run.main("sign")
-                file.write_bytes(b"test")
+                self.assertEqual(len(calls),4)
+                file.write_bytes(original)
                 def revoke(*args, **kwargs):
                     fake_sign(*args, **kwargs)
                     api.record = {}
@@ -731,6 +907,8 @@ class Rehearsal(unittest.TestCase):
             self.assertIn("SOURCE_SHA: ${{ inputs.source }}", producer)
             self.assertIn("node scripts/release/identity.mjs", producer)
             self.assertIn("PLANNED_APPROVAL:", producer)
+            self.assertLess(producer.index("run.py before-upload"), producer.index("name: Upload sealed artifact"))
+            self.assertIn("name: Sealed ${{ steps.upload.outputs.artifact-id }} ${{ steps.upload.outputs.artifact-digest }}", producer)
             self.assertNotIn("retention-days: 3\n", producer)
         self.assertNotIn("secrets.",windows)
         self.assertNotIn("TAURI_SIGNING",old.split("  sign:")[0])

@@ -10,6 +10,7 @@ if (![GITHUB_RUN_ATTEMPT, GITHUB_RUN_ID, PRODUCER_JOB].every(id => /^[1-9][0-9]*
   throw new Error("Missing producer metadata");
 }
 if (dirty !== false || revision !== SOURCE_SHA || platform !== process.platform + "-" + process.arch ||
+    typeof buildId !== "string" || !/^[A-Za-z0-9_-]{6,128}$/.test(buildId) ||
     buildId !== readFileSync(".next/BUILD_ID", "utf8").trim()) {
   throw new Error("Unexpected runtime identity");
 }

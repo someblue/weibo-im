@@ -30,7 +30,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     setError(null);
   }, []);
 
-  const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal) => {
+  const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal, localOnly = false) => {
     if (!key) return false;
     cancel();
     const task = new AbortController();
@@ -38,13 +38,14 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     const stop = () => task.abort();
     signal?.addEventListener("abort", stop, { once: true });
     try {
-      const index = (messages: WeiboMessage[]) => messages.findIndex(m => getMessageId(m) === id && !m.summaryOnly);
+      const index = (messages: WeiboMessage[], includeSummary = false) =>
+        messages.findIndex(m => getMessageId(m) === id && (includeSummary || !m.summaryOnly));
       const inPage = page ? index(page.messages) : -1;
       const inLive = index(live);
       let destination = inPage >= 0 ? page : null;
       if (inPage < 0 && (inLive < 0 || (inLive === 0 && hasOlder))) {
-        destination = await fetchTimeline(accountId, key, id, "around", task.signal);
-        if (!destination || index(destination.messages) < 0) return false;
+        destination = await fetchTimeline(accountId, key, id, "around", task.signal, localOnly);
+        if (!destination || index(destination.messages, localOnly) < 0) return false;
       }
       if (task.signal.aborted || signal?.aborted) return false;
       if (origin) setStack(frames => [...frames, { page, position: origin }]);

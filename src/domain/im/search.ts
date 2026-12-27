@@ -3,7 +3,7 @@ import { getMessageBodyText } from "./message-content";
 import { getMessageId, getRecallNotice } from "./message";
 
 /**
- * In-conversation keyword search over the messages already loaded for the active conversation.
+ * In-conversation keyword search over visible messages in the active conversation.
  *
  * Search uses the source text of the same segments the message pane displays. Inline labels,
  * emoticons and link cards retain their original strings for searching and snippet offsets.
@@ -51,6 +51,12 @@ export function getMessageSearchText(message: WeiboMessage): string {
   const text = (!message.hasRecallArchive && getRecallNotice(message)) || getMessageBodyText(message);
   searchableTextCache.set(message, text);
   return text;
+}
+
+/** Compile once per local scan. Only the displayed page needs highlight offsets. */
+export function messageMatches(query: string) {
+  const needle = foldCase(query.trim());
+  return (message: WeiboMessage) => needle.length > 0 && foldCase(getMessageSearchText(message)).includes(needle);
 }
 
 /**

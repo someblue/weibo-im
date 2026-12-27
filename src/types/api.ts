@@ -50,6 +50,8 @@ export interface MessagesResponse {
   /** Oldest first, recall text already restored from the store. */
   messages: WeiboMessage[];
   hasMore: boolean;
+  /** Only for explicit search extensions. A separate cursor skips stored intervals. */
+  searchCursor?: string | null;
   nextCursor: string | null;
   upstream: UpstreamStatus;
 }
@@ -66,6 +68,14 @@ export interface ReadResponse {
   ok: true;
   accountId: string;
   conversationKey: ConversationKey;
+}
+
+export interface ConversationSearchPage {
+  total: number;
+  earliest: number;
+  olderCursor: string | null;
+  matchCount: number;
+  hits: { messageId: string; time: number; sender: string; text: string }[];
 }
 
 export interface SearchHit {

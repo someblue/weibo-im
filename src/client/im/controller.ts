@@ -685,26 +685,21 @@ export class ImController {
     }
   };
 
-  /**
-   * Pull older pages until at least `targetCount` messages have been appended, or history runs out,
-   * so an in-conversation search can widen the window it searches over.
-   *
-   * Re-entrancy: a call made while an extension is already running is a no-op — the running one owns
-   * the cursor, and cancelling it would just refetch the same page. `loadHistory` is excluded the
-   * same way, so the two never share a cursor. The view is patched after every page, so the reader
-   * watches the searched window grow. A page failure ends the run with `searchExtendError` set and
-   * keeps everything fetched so far; it deliberately does not set the conversation-level `error`,
-   * which the message pane renders as a load failure.
-   *
-   * Per ADR-0001 a run that is aborted or outlives its conversation writes nothing at all, so a
-   * cancelled run can leave `searchExtending` true on the conversation it was serving; re-selecting
-   * that conversation resets the whole view from EMPTY_VIEW.
-   */
-  extendHistory = async (targetCount = 500, stopAfterPage?: (messages: WeiboMessage[], cursor: string | null) => boolean, signal?: AbortSignal) => {
+  /** Search may already cover thousands of stored rows beyond the chat
+   * cursor. Never splice a disjoint extension into the live window. */
+  extendSearch = (cursor: string, refresh: () => void) =>
+    this.extendHistory(500, undefined, undefined, { cursor, refresh });
+
+  extendHistory = async (
+    targetCount = 500,
+    stopAfterPage?: (messages: WeiboMessage[], cursor: string | null) => boolean,
+    signal?: AbortSignal,
+    search?: { cursor: string; refresh: () => void },
+  ) => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
     if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
-        !view.hasMoreHistory || !view.nextCursor) return;
+        (!search && (!view.hasMoreHistory || !view.nextCursor))) return;
     const { request, current } = this.begin("extend");
     const cancel = () => {
       if (!current()) return;
@@ -716,22 +711,33 @@ export class ImController {
     const pageBudget = Math.max(1, Math.ceil(targetCount / EXTEND_PAGE_SIZE)) * EXTEND_PAGE_BUDGET_FACTOR;
     let appended = 0;
     let pages = 0;
+    let edge = search?.cursor;
     try {
       while (!signal?.aborted && appended < targetCount && pages < pageBudget) {
         if (!current()) return;
         const active = this.snapshot.conversations[key];
-        const cursor = active?.nextCursor;
-        if (!active || !active.hasMoreHistory || !cursor) break;
+        const cursor = search ? edge : active?.nextCursor;
+        if (!active || (!search && !active.hasMoreHistory) || !cursor) break;
         pages += 1;
         const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
-          count: EXTEND_PAGE_SIZE, signal: request.signal, expectedAccountId: this.snapshot.accountId });
+          searchExtension: !!search, count: EXTEND_PAGE_SIZE, signal: request.signal, expectedAccountId: this.snapshot.accountId });
         if (!current()) return;
-        const before = this.snapshot.conversations[key].messages;
-        const messages = mergeMessages(before, result.messages);
-        appended += messages.length - before.length;
         this.publish({ messagesUpstream: result.upstream });
-        this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
-          nextCursor: result.nextCursor });
+        if (search) {
+          if (result.upstream.status !== "ok") throw new Error("暂时无法读取更早的历史，请重试");
+          search.refresh();
+          edge = result.searchCursor ?? undefined;
+        }
+        const currentView = this.snapshot.conversations[key];
+        if (!search || cursor === currentView.nextCursor) {
+          const messages = mergeMessages(currentView.messages, result.messages);
+          appended += messages.length - currentView.messages.length;
+          this.patchView(key, { messages, hasMoreHistory: result.hasMore && result.nextCursor !== cursor,
+            nextCursor: result.nextCursor });
+        } else {
+          appended += result.messages.length;
+        }
+        if (search && (!edge || !newerThan(cursor, edge))) break;
         if (stopAfterPage?.(result.messages, result.nextCursor)) break;
         if (signal && result.upstream.status !== "ok") throw new Error(result.upstream.error?.message || "无法加载更早的聊天记录。");
         if (signal && result.nextCursor && /^\d+$/.test(cursor) && /^\d+$/.test(result.nextCursor) &&
@@ -741,6 +747,7 @@ export class ImController {
       this.patchView(key, { searchExtending: false });
     } catch (error) {
       if (!current()) return;
+      search?.refresh();
       const message = this.handleFailure(error);
       if (current()) this.patchView(key, { searchExtending: false, searchExtendError: message });
     } finally {

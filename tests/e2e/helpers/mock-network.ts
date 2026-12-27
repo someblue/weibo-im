@@ -1,4 +1,5 @@
 import { Page, Route, Request } from "@playwright/test";
+import type { WeiboMessage } from "../../../src/types/im";
 import {
   SYNTHETIC_ACCOUNT_ID,
   SYNTHETIC_CONTACTS_RESPONSE,
@@ -17,6 +18,7 @@ export interface RecordedReadCall {
 export interface NetworkMockOptions {
   contactsResponse?: Record<string, unknown>;
   messagesMap?: Record<string, Record<string, unknown>>;
+  savedMessages?: Record<string, WeiboMessage[]>;
   historyMessagesMap?: Record<string, Record<string, unknown>>;
   pollResponseMap?: Record<string, Record<string, unknown>>;
   readFailureIds?: Set<string>;
@@ -87,16 +89,38 @@ export async function setupDeterministicMocks(
     });
   });
 
+  const saved = new Map<string, WeiboMessage[]>();
+  const cursors = new Map<string, string | null>();
+  for (const payload of Object.values(defaultMessagesMap)) {
+    const key = String(payload.conversationKey);
+    saved.set(key, options.savedMessages?.[key] ?? payload.messages as WeiboMessage[]);
+    cursors.set(key, payload.hasMore ? String(payload.nextCursor) : null);
+  }
+  await page.route("**/api/weibo/search", route => {
+    const { accountId, conversationKey, query, offset } = route.request().postDataJSON();
+    const rows = saved.get(conversationKey) ?? [];
+    const hits = query ? rows.filter(m => (m.text || m.content || "").toLowerCase().includes(query.toLowerCase())).reverse() : [];
+    return route.fulfill({ json: { ok: true, accountId, conversationKey, total: rows.length,
+      earliest: rows[0]?.time ?? 0, matchCount: hits.length, olderCursor: cursors.get(conversationKey) ?? null,
+      hits: hits.slice(offset, offset + 100).map(m => ({ messageId: m.id, time: m.time,
+        text: m.text || m.content, sender: m.sender_screen_name || "成员" })) } });
+  });
+
   await page.route("**/api/weibo/messages*", async (route: Route, requestItem: Request) => {
     const urlObject = new URL(requestItem.url());
     const targetId = urlObject.searchParams.get("id") || "";
     const maxMid = urlObject.searchParams.get("maxMid") || "0";
 
     if (maxMid !== "0" && options.historyMessagesMap?.[targetId]) {
+      const older = options.historyMessagesMap[targetId];
+      const key = String(older.conversationKey);
+      const rows = [...older.messages as WeiboMessage[], ...(saved.get(key) ?? [])];
+      saved.set(key, [...new Map(rows.map(m => [m.id, m])).values()]);
+      cursors.set(key, older.hasMore ? String(older.nextCursor) : null);
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(withEnvelope(options.historyMessagesMap[targetId])),
+        body: JSON.stringify(withEnvelope({ ...older, searchCursor: cursors.get(key) })),
       });
       return;
     }

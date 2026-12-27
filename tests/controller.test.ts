@@ -530,6 +530,18 @@ describe("Search-scoped history extension", () => {
     hasMore, nextCursor: cursor,
   });
 
+  it("extends from SQLite across a gap without overwriting the live cursor", async () => {
+    const refresh = vi.fn();
+    const before = controller.getSnapshot().conversations["group:101"];
+    const fetch = vi.mocked(transport.fetchMessages);
+    fetch.mockResolvedValueOnce({ ...olderPage("first", 5, "36"), searchCursor: "12" })
+      .mockResolvedValueOnce({ ...olderPage("second", 2, "10"), searchCursor: null });
+    await controller.extendSearch("41", refresh);
+    expect(fetch.mock.calls.slice(1).map(([params]) => params.maxMid)).toEqual(["41", "12"]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().conversations["group:101"]).toEqual(before);
+  });
+
   it("pages until the requested message count is appended, then stops", async () => {
     let requested = 0;
     vi.mocked(transport.fetchMessages).mockImplementation(async () => {

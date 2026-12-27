@@ -12,7 +12,7 @@ const SIDE = 24;
 /** Both cursors belong to the displayed interval. Never borrow the latest page's
  * cursor, or treat a contact snapshot in a hole as the next message. */
 export async function readTimeline(session: ServerSession, key: ConversationKey, anchor: string,
-  direction: "around" | "older" | "newer", signal: AbortSignal) {
+  direction: "around" | "older" | "newer", signal: AbortSignal, localOnly = false) {
   const account = session.accountId;
   adoptCookieNamespaces(account);
   const ord = messageOrdFromId(anchor);
@@ -31,7 +31,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
     range = coverage();
     return page;
   };
-  if (direction !== "newer" && (!range || (!range.reachedStart && range.minOrd === ord))) {
+  if (!localOnly && direction !== "newer" && (!range || (!range.reachedStart && range.minOrd === ord))) {
     try {
       await fetchBefore(ord);
     } catch (error) {
@@ -41,7 +41,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
   // WebIM has only a backwards cursor. Seek across large gaps by halving the
   // range of possible cursors, rather than downloading every intervening page.
   // An artificial cursor never proves coverage. Only actual returned rows do.
-  if (direction !== "older" && range?.maxOrd === ord) {
+  if (!localOnly && direction !== "older" && range?.maxOrd === ord) {
     const upper = nextRange();
     if (upper && !upper.reachedStart) {
       let lower = ord;

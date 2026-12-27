@@ -361,3 +361,26 @@ export function selectHistoryDates(account: string, key: string, start: number, 
   query.setReadBigInts(true);
   return (query.all(account, key, start, end) as unknown as RawMessageRecord[]).map(toStoredRow);
 }
+
+/** Read every interval, including old imports without range evidence. The date
+ * index keeps each batch bounded without rounding 64-bit message identities. */
+export async function* conversationSearchRows(account: string, key: string, signal: AbortSignal) {
+  const size = 256;
+  let before: StoredMessageRow | undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    const query: SearchQuery = {
+      sql: `select conversation_key, ${SELECT_COLUMNS} from messages
+        where account_id=? and conversation_key=?
+        ${before ? "and (time,message_ord,message_id) < (?,cast(? as integer),?)" : ""}
+        order by time desc, message_ord desc, message_id desc limit ?`,
+      bindings: [account, key, ...(before ? [before.time, String(before.ord), before.messageId] : []), size],
+    };
+    const rows = await (searchFileDatabase(query) ?? querySearchRows(query));
+    signal.throwIfAborted();
+    const batch = rows.map(toStoredRow);
+    yield batch;
+    if (batch.length < size) return;
+    before = batch[size - 1];
+  }
+}

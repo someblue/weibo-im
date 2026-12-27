@@ -25,7 +25,7 @@ import { ContextMenu } from "@base-ui/react/context-menu";
 import { menuItemStyle } from "./MessageActionMenu";
 import { TextActionMenu } from "./TextActionMenu";
 import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
-import { canRevealMessage, filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
+import { filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,11 +45,7 @@ import {
   MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
 import { useConversationImages } from "@/client/im/useConversationImages";
-import {
-  SEARCH_RESULT_LIMIT,
-  searchLoadedMessages,
-  type SearchMatch,
-} from "@/domain/im/search";
+import { useConversationSearch } from "@/client/im/useConversationSearch";
 import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
@@ -78,7 +74,6 @@ import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-
 
 /** How long a jumped-to row stays tinted before the bubble's own transition fades it back. */
 const JUMP_FLASH_MS = 1600;
-const SEARCH_DEBOUNCE_MS = 50;
 /** A small lead time prevents a reader from visibly hitting the hard edge before the next page starts. */
 const NEWER_LOAD_THRESHOLD_PX = 96;
 const MAX_UNATTENDED_PAGES = 4;
@@ -181,8 +176,7 @@ interface MessagePaneProps {
   searchExtending?: boolean;
   /** Why the last extension stopped early; the pages fetched before it are kept. */
   searchExtendError?: string | null;
-  /** Widens the searched window by ~500 messages. Absent until the host wires the controller. */
-  onExtendHistory?: () => void;
+  onExtendHistory?: (cursor: string, refresh: () => void) => void;
 }
 
 export const MessagePane = React.memo(function MessagePane({
@@ -233,15 +227,16 @@ export const MessagePane = React.memo(function MessagePane({
     scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
   } | null>(null);
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
-  const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
-    ? live.filter(message => canRevealMessage(filter, message)) : live, [filter, live]);
   const messages = useMemo(() => filter?.enabled ? history.filter(m => !hidesBanner(filter, m) ||
     (!m.summaryOnly && reveal?.scope === scope && reveal.id === getMessageId(m))) : history, [filter, history, reveal, scope]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
+  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery,
+    live, history, JSON.stringify(filter ?? null));
+  const { setOffset, refresh: refreshSearch } = search;
+  const searchJump = useRef<AbortController | null>(null);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
@@ -324,19 +319,7 @@ export const MessagePane = React.memo(function MessagePane({
     dismissedJumpKey !== conversationKey &&
     messages.length > 0;
 
-  const isSearchPending = searchOpen && searchQuery.trim() !== executedSearchQuery.trim();
-  const candidateMatches = useMemo(
-    () => (searchOpen
-      ? searchLoadedMessages(searchableHistory, executedSearchQuery, SEARCH_RESULT_LIMIT + 1)
-      : []),
-    [executedSearchQuery, searchableHistory, searchOpen]
-  );
-  const searchResultsLimited = candidateMatches.length > SEARCH_RESULT_LIMIT;
-  const matches = isSearchPending ? [] : candidateMatches.slice(0, SEARCH_RESULT_LIMIT);
-  // The window can shrink under the cursor (a shorter query, a conversation reload), so the index
-  // is clamped on read rather than trusted to have been corrected by whoever last changed it.
-  const safeMatchIndex = matches.length === 0 ? 0 : Math.min(activeMatchIndex, matches.length - 1);
-  const highlightQuery = searchOpen && !isSearchPending ? executedSearchQuery : undefined;
+  const highlightQuery = searchOpen && search.page ? searchQuery.trim() : undefined;
   const renderEndMessageId = renderWindowState.conversationKey === conversationKey
     ? renderWindowState.endMessageId
     : null;
@@ -617,16 +600,6 @@ export const MessagePane = React.memo(function MessagePane({
     setPinnedToBottom,
     setWindowEnd,
   ]);
-
-  useEffect(() => {
-    if (!searchOpen || searchQuery.trim().length === 0) return;
-    const timer = window.setTimeout(() => {
-      setExecutedSearchQuery(searchQuery);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [searchOpen, searchQuery]);
 
   // A deferred target belongs to both a conversation and a user-intent generation. Clear the old
   // generation in a layout effect so it cannot run against the first painted frame of a newly
@@ -1030,16 +1003,18 @@ export const MessagePane = React.memo(function MessagePane({
     setReveal(current => current?.reason === "search-result" ? null : current);
     setSearchOpen(false);
     setSearchQuery("");
-    setExecutedSearchQuery("");
+    searchJump.current?.abort();
+    setOffset(0);
     setActiveMatchIndex(0);
     searchToggleRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [setOffset]);
 
   const handleQueryChange = useCallback((value: string) => {
     setSearchQuery(value);
-    if (value.trim().length === 0) setExecutedSearchQuery("");
+    searchJump.current?.abort();
+    setOffset(0);
     setActiveMatchIndex(0);
-  }, []);
+  }, [setOffset]);
 
   const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
@@ -1080,8 +1055,7 @@ export const MessagePane = React.memo(function MessagePane({
     });
   }, [advanceScrollIntent, focusMessageIndex, stopHistoryAdjustment]);
 
-  const handleJumpToMatch = useCallback((match: SearchMatch) => {
-    const id = match.messageId;
+  const handleJumpToMatch = useCallback((id: string) => {
     if (!id) return;
     quote.cancel();
     const container = streamContainerRef.current;
@@ -1094,13 +1068,18 @@ export const MessagePane = React.memo(function MessagePane({
     const row = originId ? document.getElementById(messageDomId(originId)) : null;
     const origin = originId && row && top !== undefined
       ? { id: originId, offset: row.getBoundingClientRect().top - top, fromSearch: true } : undefined;
-    void visit(id, origin).then(found => {
+    searchJump.current?.abort();
+    const jump = new AbortController();
+    searchJump.current = jump;
+    void visit(id, origin, jump.signal, true).then(found => {
+      if (jump.signal.aborted) return;
       if (found) setReveal({ scope, id, reason: "search-result" });
+      else refreshSearch();
     }).catch(() => {
       // A loaded search result remains navigable if its surrounding page is offline.
-      if (!page) setReveal({ scope, id, reason: "search-result" });
+      if (!jump.signal.aborted && !page) setReveal({ scope, id, reason: "search-result" });
     });
-  }, [scope, quote, visit, page, renderedWindow.messages]);
+  }, [scope, quote, visit, page, renderedWindow.messages, refreshSearch]);
 
   const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
@@ -1379,13 +1358,16 @@ export const MessagePane = React.memo(function MessagePane({
 
       {searchOpen && (
         <MessageSearch
-          messages={searchableHistory}
+          page={search.page}
+          offset={search.offset}
+          onPageChange={offset => {
+            searchJump.current?.abort();
+            setActiveMatchIndex(0);
+            setOffset(offset);
+          }}
+          onRetry={refreshSearch}
           query={searchQuery}
-          matches={matches}
-          activeIndex={safeMatchIndex}
-          searching={isSearchPending}
-          resultsLimited={searchResultsLimited}
-          hasMoreHistory={tailHasOlder}
+          activeIndex={Math.min(activeMatchIndex, Math.max(0, (search.page?.hits.length ?? 0) - 1))}
           searchExtending={searchExtending}
           searchExtendError={searchExtendError}
           busy={loading || tailLoading || loadingHistory}
@@ -1394,10 +1376,10 @@ export const MessagePane = React.memo(function MessagePane({
           onActiveIndexChange={setActiveMatchIndex}
           onJump={handleJumpToMatch}
           onExtendHistory={onExtendHistory ? () => {
-            if (loadingHistory || searchExtending) return;
+            if (loadingHistory || searchExtending || !search.page?.olderCursor) return;
             advanceScrollIntent("search-extension");
             captureReadingAnchor("page");
-            onExtendHistory();
+            onExtendHistory(search.page.olderCursor, refreshSearch);
           } : undefined}
           onClose={handleCloseSearch}
         />

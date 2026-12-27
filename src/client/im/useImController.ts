@@ -42,7 +42,7 @@ export function useImController(options: ControllerOptions) {
     sendMessage: controller.sendMessage,
     setLike: controller.setLike,
     loadHistory: controller.loadHistory,
-    extendHistory: controller.extendHistory,
+    extendSearch: controller.extendSearch,
     markCurrentConversationAsRead,
     readBlockedReason: readBlockedReason(snapshot) || (waitingForReadBody(activeState)
       ? "未读消息尚未加载，暂时无法标为已读。请等待自动刷新或重新打开会话。" : null),

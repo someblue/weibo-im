@@ -1143,7 +1143,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const coverage = page.getByTestId("message-search-coverage");
     await expect(coverage).toBeVisible();
-    await expect(coverage).toContainText("已加载消息最早至");
+    await expect(coverage).toContainText("本地消息最早至");
     // Unambiguous about the date it reached, not just the time of day.
     await expect(coverage).toContainText(/\d{4}年\d{1,2}月\d{1,2}日/);
 

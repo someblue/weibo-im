@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -36,6 +37,58 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("message sound", () => {
+  it("submits the first sound and later sounds independently, even if playback stalls or fails", async () => {
+    const { playMessageSound } = await import("@/client/im/notifications");
+    const coldStart = vi.fn();
+    const play = vi.fn<() => Promise<void>>()
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockRejectedValueOnce(new Error("playback denied"))
+      .mockImplementationOnce(() => { throw new Error("unavailable"); })
+      .mockResolvedValue(undefined);
+    const sources: string[] = [];
+    class Audio {
+      constructor(src: string) { sources.push(src); }
+      play = play;
+    }
+    const browser = { AudioContext: coldStart, webkitAudioContext: coldStart };
+    vi.stubGlobal("window", browser);
+    playMessageSound(); // no media element support
+    Object.assign(browser, { Audio });
+    for (let i = 0; i < 4; i++) playMessageSound();
+    expect(coldStart).not.toHaveBeenCalled();
+    expect(sources).toEqual(Array(4).fill("/message.wav"));
+    expect(play).toHaveBeenCalledTimes(4);
+  });
+
+  it("ships the original 150 ms sine sweep and exponential gain in a mono PCM file", () => {
+    const wave = readFileSync("public/message.wav");
+    expect(wave.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(wave.readUInt32LE(4)).toBe(wave.length - 8);
+    expect(wave.toString("ascii", 8, 16)).toBe("WAVEfmt ");
+    expect(wave.readUInt16LE(20)).toBe(1);
+    expect(wave.readUInt16LE(22)).toBe(1);
+    const rate = wave.readUInt32LE(24);
+    expect(rate).toBe(48_000);
+    expect(wave.readUInt16LE(34)).toBe(16);
+    expect(wave.toString("ascii", 36, 40)).toBe("data");
+    const samples = rate * 0.15;
+    expect(wave.readUInt32LE(40)).toBe(samples * 2);
+    expect(wave.length).toBe(44 + samples * 2);
+    // Integrate the original exponential 880 → 1320 Hz ramp, then hold 1320 Hz.
+    const k = Math.log(1320 / 880) / 0.08;
+    let maxError = 0;
+    for (let i = 0; i < samples; i++) {
+      const t = i / rate;
+      const cycles = 880 * Math.expm1(k * Math.min(t, 0.08)) / k + 1320 * Math.max(0, t - 0.08);
+      const gain = 0.08 * (0.001 / 0.08) ** (t / 0.15);
+      const sample = 32767 * gain * Math.sin(2 * Math.PI * cycles);
+      maxError = Math.max(maxError, Math.abs(wave.readInt16LE(44 + i * 2) - sample));
+    }
+    expect(maxError).toBeLessThanOrEqual(0.501);
+  });
 });
 
 describe("operating-system notifications", () => {

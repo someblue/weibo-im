@@ -2,6 +2,62 @@ import { expect, test } from "@playwright/test";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACT_GROUP_101 } from "../fixtures/synthetic-data";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 
+test("a pending first sound leaves the latest body, reminders, reads and next poll independent", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const calls = { contexts: 0, sounds: 0, banners: 0 };
+    class ColdContext {
+      constructor() { calls.contexts++; throw new Error("synchronous device lookup"); }
+    }
+    class Audio {
+      play() { calls.sounds++; return new Promise<void>(() => {}); }
+    }
+    class Notification {
+      static permission = "granted";
+      constructor() { calls.banners++; }
+    }
+    Object.assign(window, { soundProbe: calls, Audio, Notification, AudioContext: ColdContext, webkitAudioContext: ColdContext });
+  });
+  const calls = () => page.evaluate(() => Reflect.get(window, "soundProbe"));
+  const first = { ...SYNTHETIC_CONTACT_GROUP_101.message, id: "1004", mid: "1004",
+    time: 1700000101, text: "First arrival", content: "First arrival" };
+  const poll = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages: [first] };
+  const { getRecordedReads } = await setupDeterministicMocks(page, {
+    contactsResponse: { accountId: SYNTHETIC_ACCOUNT_ID, contacts: [{ ...SYNTHETIC_CONTACT_GROUP_101, unread_count: 0 }] },
+    pollResponseMap: { "101": poll },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("message-1003")).toBeInViewport();
+  await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.clock.runFor(4100);
+  const body = page.getByTestId("message-1004").locator('[data-slot="message-text"]');
+  await expect(body).toContainText("First arrival");
+  const hit = () => body.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+  await expect(body).toBeInViewport();
+  expect(await hit()).toBe(false);
+  await expect(page.getByRole("status", { includeHidden: true }).filter({ hasText: "First arrival" })).toBeAttached();
+  expect(await calls()).toEqual({ contexts: 0, sounds: 1, banners: 1 });
+  const replay = page.waitForResponse("**/api/weibo/poll*");
+  await page.clock.runFor(4100);
+  await replay;
+  expect(getRecordedReads()).toHaveLength(0);
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(hit).toBe(true);
+  await expect.poll(() => getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
+  expect(await calls()).toEqual({ contexts: 0, sounds: 1, banners: 1 });
+  poll.newMessages.push({ ...first, id: "1005", mid: "1005", time: first.time + 1,
+    text: "Next arrival", content: "Next arrival" });
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-1005")).toBeInViewport();
+  await expect.poll(() => getRecordedReads()).toHaveLength(2);
+  expect(await calls()).toEqual({ contexts: 0, sounds: 2, banners: 2 });
+});
+
 for (const [width, height, count, wrap] of [
   [840, 560, 8, false],
   [1080, 720, 10, false],
@@ -16,7 +72,7 @@ for (const [width, height, count, wrap] of [
     });
     await page.addInitScript(() => {
       Object.defineProperty(document, "visibilityState", { value: "hidden" });
-      for (const name of ["Notification", "AudioContext", "webkitAudioContext"]) {
+      for (const name of ["Notification", "Audio", "AudioContext", "webkitAudioContext"]) {
         Reflect.deleteProperty(window, name);
       }
     });

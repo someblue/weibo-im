@@ -14,35 +14,15 @@ import { isDesktopApp } from "@/client/desktop/login";
 import { IMSettings } from "@/types/im";
 
 export function playMessageSound(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
+  if (typeof window === "undefined") return;
   try {
-    const AudioConstructor =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioConstructor) {
-      return;
-    }
-    const audioContext = new AudioConstructor();
-    const oscillator = audioContext.createOscillator();
-    const gainNode = audioContext.createGain();
-
-    oscillator.type = "sine";
-    oscillator.frequency.setValueAtTime(880, audioContext.currentTime);
-    oscillator.frequency.exponentialRampToValueAtTime(1320, audioContext.currentTime + 0.08);
-
-    gainNode.gain.setValueAtTime(0.08, audioContext.currentTime);
-    gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.15);
-
-    oscillator.connect(gainNode);
-    gainNode.connect(audioContext.destination);
-
-    oscillator.start();
-    oscillator.onended = () => { void audioContext.close(); };
-    oscillator.stop(audioContext.currentTime + 0.15);
+    if (!window.Audio) return;
+    // A live AudioContext can synchronously wait for the output device's sample rate.
+    // Load the pre-rendered tone asynchronously, with an independent play request per arrival.
+    const sound = new window.Audio("/message.wav");
+    void sound.play().catch(() => {});
   } catch {
-    return;
+    // A missing or broken media backend must not interrupt notification delivery.
   }
 }
 

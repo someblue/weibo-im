@@ -892,6 +892,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
   test("removes the old message toast in the first DOM update showing a login prompt", async ({ page }) => {
     await page.addInitScript(() => {
       Object.defineProperty(window, "Notification", { value: { permission: "denied" } });
+      Object.defineProperty(window, "Audio", { value: undefined });
       Object.defineProperty(window, "AudioContext", { value: undefined });
     });
     const group = { ...SYNTHETIC_CONTACT_GROUP_202 };

@@ -597,11 +597,13 @@ export class ImController {
     });
   };
 
-  reconcileSearchTarget = (account: string, key: string, previous: WeiboMessage, target?: WeiboMessage) => {
+  reconcileSearchWindow = (account: string, key: string, changes: Map<WeiboMessage, WeiboMessage | null>) => {
     const view = this.snapshot.conversations[key];
-    if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key ||
-        !view?.messages.includes(previous)) return;
-    this.patchView(key, { messages: view.messages.flatMap(message => message === previous ? target ?? [] : message) });
+    if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key || !view) return;
+    // A concurrent poll can have replaced a row since the window read began.
+    if (view.messages.some(row => changes.has(row))) {
+      this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
+    }
   };
 
   setLike = async (messageId: string, selected: boolean) => {

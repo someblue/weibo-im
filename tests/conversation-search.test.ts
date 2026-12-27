@@ -6,8 +6,8 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/weibo/search/route";
 import { GET as messages } from "@/app/api/weibo/messages/route";
-import { GET as timeline } from "@/app/api/weibo/timeline/route";
-import { fetchConversationSearch, fetchMessages, fetchSearchRevision, fetchTimeline } from "@/client/im/transport";
+import { GET as timeline, POST as windowRoute } from "@/app/api/weibo/timeline/route";
+import { fetchConversationSearch, fetchMessages, fetchSearchRevision, fetchTimeline, fetchTimelineWindow } from "@/client/im/transport";
 import { saveBannerFilter } from "@/server/im/banner-filter";
 import { toUpsert } from "@/server/im/history";
 import { settleBackfillsForTests } from "@/server/im/read-through";
@@ -37,6 +37,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
     if (url === "/api/weibo/search") return POST(request(JSON.parse(String(init.body))));
     if (url.startsWith("/api/weibo/messages?")) return messages(new NextRequest(origin + url, { headers: init.headers }));
+    if (url === "/api/weibo/timeline") return windowRoute(request(JSON.parse(String(init.body))));
     if (url.startsWith("/api/weibo/timeline?")) return timeline(new NextRequest(origin + url));
     return upstream(url);
   });
@@ -280,4 +281,28 @@ it("adds change detection to a v17 history without rewriting rows or requiring a
   expect(await revision()).not.toBe(edited);
   expect((await search(group, "fixed")).matchCount).toBe(0);
   expect((await search("dm:901", "fixed")).matchCount).toBe(1);
+});
+
+it("reprojects a return window locally after edits, suppression, deletion and filter changes", async () => {
+  const ids = ["41", "42", "43", "44", "45", "46"];
+  const read = async () => (await fetchTimelineWindow(account, group, ids, new AbortController().signal)).messages;
+  upsertMessages(account, group, ids.slice(0, 4).map(id => toUpsert(row(Number(id)))), 1);
+  upsertMessages("uid:202", group, [toUpsert(row(45, "private"))], 1);
+  upsertMessages(account, "dm:901", [toUpsert(row(46, "other"))], 1);
+  expect(await read()).toHaveLength(4);
+  const writer = new DatabaseSync(path.join(dir, "history.sqlite"));
+  try {
+    writer.exec("delete from messages where message_id='41'");
+    writer.prepare("update messages set raw_json=? where message_id='42'").run(JSON.stringify({ ...row(42), type: 3 }));
+    writer.prepare("update messages set raw_json=? where message_id='43'").run(JSON.stringify(row(43, "corrected")));
+    writer.exec("update messages set summary_only=1 where message_id='44'");
+  } finally { writer.close(); }
+  saveBannerFilter(account, "901", { enabled: true, keys: ["known:join"] }, { enabled: false, keys: [] });
+  expect(await read()).toMatchObject([{ id: "43", content: "corrected" }]);
+  const body = { accountId: account, conversationKey: group, ids };
+  expect((await windowRoute(request(body, "https://example.org"))).status).toBe(403);
+  expect((await windowRoute(request({ ...body, accountId: "uid:202" }))).status).toBe(409);
+  expect((await windowRoute(request({ ...body, ids: Array(241).fill("1") }))).status).toBe(400);
+  expect((await windowRoute(request({ ...body, ids: ["invalid"] }))).status).toBe(400);
+  expect(upstream).not.toHaveBeenCalled();
 });

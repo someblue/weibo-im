@@ -136,6 +136,15 @@ export function upsertMessages(
 }
 
 
+/** Re-read an existing display window without inventing coverage across gaps. */
+export function storedWindow(account: string, key: string, ids: string[]) {
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_id in (select value from json_each(?))`);
+  query.setReadBigInts(true);
+  const rows = query.all(account, key, JSON.stringify(ids)) as unknown as RawMessageRecord[];
+  return rows.map(toStoredRow);
+}
+
 export function storedMessage(account: string, key: string, id: string) {
   const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
     where account_id=? and conversation_key=? and message_id=?`);

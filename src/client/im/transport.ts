@@ -211,6 +211,27 @@ export interface TimelinePage {
   newer: string | null;
 }
 
+export async function fetchTimelineWindow(accountId: string, conversationKey: string, ids: string[],
+  signal: AbortSignal): Promise<{ messages: WeiboMessage[]; revision: string }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch("/api/weibo/timeline", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ accountId, conversationKey, ids }),
+    });
+    if (!response.ok) throw new Error("本地消息读取失败");
+    const payload = await response.json();
+    assertIdentity(payload, accountId, conversationKey);
+    assertMessageList(payload.messages);
+    if (payload.ok !== true || typeof payload.revision !== "string" ||
+        payload.messages.some((row: WeiboMessage) => !ids.includes(String(row.id)))) {
+      throw new ImTransportError("Invalid timeline window", 502, "PROTOCOL_ERROR");
+    }
+    // A suspended navigation can outlive a committed edit or deletion.
+    if (payload.revision === await fetchSearchRevision(accountId, conversationKey, signal)) return payload;
+  }
+  throw new Error("本地消息已更新，请重试");
+}
+
 export async function fetchTimeline(accountId: string, conversationKey: string, messageId: string,
   direction: "around" | "older" | "newer", signal: AbortSignal, localOnly = false): Promise<TimelinePage | null> {
   const query = new URLSearchParams({ accountId, conversationKey, messageId, direction });

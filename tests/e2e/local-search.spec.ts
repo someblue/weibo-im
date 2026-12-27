@@ -154,7 +154,7 @@ test("a local correction replaces a cached search target and its return frame, a
   await expect(id("message-115")).toContainText("live correction");
   await back.click();
   await expect(id("message-115")).toContainText("live correction");
-  await page.route("**/api/weibo/timeline?*", route => {
+  await page.route("**/api/weibo/timeline", route => {
     saved.pop();
     return route.fallback();
   }, { times: 1 });
@@ -218,10 +218,123 @@ test("a late search jump cannot reveal a result removed during navigation", asyn
   await page.getByTestId("message-search-result").click();
   await expect.poll(() => requested).toBe(true);
   saved.shift();
-  await expect(page.getByTestId("message-search-count")).toHaveText("0 条匹配");
   release();
   await expect.poll(() => returned).toBe(true);
+  await expect(page.getByTestId("message-search-count")).toHaveText("0 条匹配");
   await expect(page.getByTestId("message-41")).toHaveCount(0);
   await expect(page.getByTestId("message-115")).toBeVisible();
   await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
+});
+
+test("nested search returns recheck the whole window, keep the anchor and allow retry after a failed read", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const saved = Array.from({ length: 115 }, (_, i) => ({
+    id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+  }));
+  await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: saved.slice(-20), hasMore: true, nextCursor: "96" } } });
+  const row = (id: number) => page.getByTestId("message-" + id);
+  const input = page.getByTestId("message-search-input");
+  const back = page.getByRole("button", { name: "返回原位置" });
+  const jump = async (id: number) => {
+    await input.fill("sample " + id);
+    await page.getByTestId("message-search-result").click();
+    await expect(row(id)).toBeInViewport();
+  };
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  await jump(41);
+  const anchor = () => page.getByRole("log").evaluate(stream => {
+    const top = stream.getBoundingClientRect().top;
+    const first = [...stream.querySelectorAll<HTMLElement>("[data-testid]")]
+      .find(element => /^message-\d+$/.test(element.dataset.testid!) && element.getBoundingClientRect().bottom > top)!;
+    return { id: first.dataset.testid, offset: first.getBoundingClientRect().top - top };
+  });
+  const original = await anchor();
+  await jump(88);
+  await expect(row(41)).toHaveCount(0);
+  await input.press("Escape");
+  saved[39] = { ...saved[39], text: "corrected neighbour" };
+  saved.splice(40, 1);
+  saved[saved.length - 1] = { ...saved.at(-1)!, text: "tail changed" };
+  await page.route("**/api/weibo/timeline", route => route.fulfill({ status: 503 }), { times: 1 });
+  await back.click();
+  await expect(row(88)).toBeVisible();
+  await expect(row(41)).toHaveCount(0);
+  await page.getByRole("button", { name: "返回失败，重试" }).click();
+  await expect(row(40)).toContainText("corrected neighbour");
+  await expect(row(41)).toHaveCount(0);
+  await expect(row(42)).toBeInViewport();
+  const restored = await anchor();
+  expect(restored.id).toBe(original.id);
+  expect(Math.abs(restored.offset - original.offset)).toBeLessThan(3);
+  await back.click();
+  await expect(row(115)).toContainText("tail changed");
+  await expect(back).toHaveCount(0);
+
+  await page.getByTestId("message-search-toggle").click();
+  await jump(42);
+  await input.press("Escape");
+  // The first response was already in flight when another writer deleted the tail.
+  await page.route("**/api/weibo/timeline", async route => {
+    const messages = saved.slice(-20);
+    saved.pop();
+    await route.fulfill({ json: { ok: true, ...scope, messages, revision: "stale" } });
+  }, { times: 1 });
+  await page.getByTitle("回到最新消息").click();
+  await expect(row(114)).toBeInViewport();
+  await expect(row(115)).toHaveCount(0);
+  await expect(back).toHaveCount(0);
+});
+
+test("switching conversations cancels a delayed search return", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const saved = Array.from({ length: 115 }, (_, i) => ({
+    id: String(i + 1), time: 1700000000 + i, text: "sample " + (i + 1),
+  }));
+  await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: saved.slice(-20), hasMore: true, nextCursor: "96" } } });
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  await page.getByTestId("message-search-input").fill("sample 41");
+  await page.getByTestId("message-search-result").click();
+  await expect(page.getByTestId("message-41")).toBeInViewport();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let requested = false;
+  await page.route("**/api/weibo/timeline", async route => {
+    requested = true;
+    await gate;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "返回原位置" }).click();
+  await expect.poll(() => requested).toBe(true);
+  await page.getByTestId("conversation-group-202").click();
+  release();
+  await expect(page.getByTestId("message-search-input")).toHaveCount(0);
+  await expect(page.getByTestId("message-115")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
+});
+
+test("deleting a row at the live window boundary cannot bring back a deleted neighbour", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const saved = Array.from({ length: 245 }, (_, i) => ({
+    id: String(i + 1), time: 1700000000 + i, text: i === 0 ? "early" : "sample",
+  }));
+  await setupDeterministicMocks(page, { savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: saved.slice(), hasMore: false, nextCursor: null } } });
+  await page.goto("/");
+  const input = page.getByTestId("message-search-input");
+  await expect(page.getByTestId("message-6")).toHaveCount(1);
+  await page.getByTestId("message-search-toggle").click();
+  await input.fill("early");
+  await page.getByTestId("message-search-result").click();
+  await expect(page.getByTestId("message-1")).toBeInViewport();
+  await input.press("Escape");
+  saved.splice(4, 2);
+  await page.getByTitle("回到最新消息").click();
+  await expect(page.getByTestId("message-245")).toBeInViewport();
+  await expect(page.getByTestId("message-5")).toHaveCount(0);
+  await expect(page.getByTestId("message-6")).toHaveCount(0);
+  await expect(page.getByTestId("message-4")).toHaveCount(1);
 });

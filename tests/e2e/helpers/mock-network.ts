@@ -115,6 +115,14 @@ export async function setupDeterministicMocks(
         text: m.text || m.content, sender: m.sender_screen_name || "成员" })) } });
   });
 
+  await page.route("**/api/weibo/timeline", route => {
+    const { accountId, conversationKey, ids } = route.request().postDataJSON();
+    const rows = saved.get(conversationKey) ?? [];
+    const revision = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    return route.fulfill({ json: { ok: true, accountId, conversationKey, revision,
+      messages: rows.filter(row => ids.includes(String(row.id))) } });
+  });
+
   await page.route("**/api/weibo/timeline?*", route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get("localOnly") !== "true") return route.fallback();

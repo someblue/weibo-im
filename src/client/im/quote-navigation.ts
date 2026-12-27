@@ -6,6 +6,7 @@ interface QuoteContext {
   messages(): WeiboMessage[];
   current(): boolean;
   canReveal(message: WeiboMessage): boolean;
+  recoverExact(message: WeiboMessage): void;
   probe(id: string, upstream: boolean, resolveReply: boolean): ReturnType<typeof fetchQuoteRecord>;
 }
 
@@ -15,16 +16,18 @@ function sameExcerpt(a: WeiboMessage, b: WeiboMessage) {
 
 async function revealExact(id: string, context: QuoteContext) {
   const visible = (message: WeiboMessage) => getMessageId(message) === id && context.canReveal(message);
-  if (context.messages().some(visible)) return id;
+  // A target in a visited interval may still be missing from the live list.
+  let target = context.messages().find(visible);
   for (const upstream of [false, true]) {
+    if (target) break;
     const { messages } = await context.probe(id, upstream, false);
     if (!context.current()) return null;
-    if (messages.some(visible)) {
-      return id;
-    }
+    target = messages.find(visible);
   }
   // An unavailable exact target must never fall through to text matching.
-  return null;
+  if (!target) return null;
+  context.recoverExact(target);
+  return id;
 }
 
 export async function navigateQuote(reply: WeiboMessage, context: QuoteContext): Promise<string | null> {

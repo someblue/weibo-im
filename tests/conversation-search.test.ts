@@ -6,6 +6,8 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/weibo/search/route";
 import { GET as messages } from "@/app/api/weibo/messages/route";
+import { GET as poll } from "@/app/api/weibo/poll/route";
+import { GET as quoteRecord } from "@/app/api/weibo/quote-record/route";
 import { GET as timeline, POST as windowRoute } from "@/app/api/weibo/timeline/route";
 import { fetchConversationSearch, fetchMessages, fetchSearchRevision, fetchTimeline, fetchTimelineWindow } from "@/client/im/transport";
 import { saveBannerFilter } from "@/server/im/banner-filter";
@@ -207,6 +209,23 @@ for (const change of ["edit", "delete", "insert", "same-count", "recall", "bound
 }
 
 const revision = () => fetchSearchRevision(account, group, new AbortController().signal);
+
+it("searches a polled arrival and an exact quote recovered inside the same page as soon as each route replies", async () => {
+  const tail = Array.from({ length: 21 }, (_, i) => 46 - i).filter(id => id !== 40)
+    .map(id => row(id, id === 28 ? "arrival" : "other"));
+  upstream.mockResolvedValueOnce(Response.json({ messages: tail }));
+  const result = await poll(new NextRequest(origin + "/api/weibo/poll?activeId=901&isGroup=true&sinceTime=0"));
+  expect((await result.json()).newMessages).toHaveLength(20);
+  expect(await search(group, "arrival")).toMatchObject({ total: 20, matchCount: 1, hits: [{ messageId: "28" }] });
+  expect(await search(group, "source")).toMatchObject({ matchCount: 0 });
+
+  upstream.mockResolvedValueOnce(Response.json({ messages: [row(40, "source")] }));
+  const params = new URLSearchParams({ accountId: account, conversationKey: group, messageId: "40", upstream: "true" });
+  const quote = await quoteRecord(new NextRequest(origin + "/api/weibo/quote-record?" + params));
+  expect((await quote.json()).messages).toContainEqual(expect.objectContaining({ id: "40" }));
+  expect(await search(group, "source")).toMatchObject({ total: 21, matchCount: 1, hits: [{ messageId: "40" }] });
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
 
 it("detects committed background pages despite a stationary tail and ignores duplicate polls without scanning", async () => {
   const rows = (lo: number, hi: number) =>

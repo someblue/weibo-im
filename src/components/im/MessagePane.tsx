@@ -22,6 +22,7 @@ import {
   Volume2,
 } from "lucide-react";
 import type { DesktopGroupReminder } from "@/types/im";
+import type { PollGap } from "@/types/api";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { menuItemStyle } from "./MessageActionMenu";
 import { TextActionMenu } from "./TextActionMenu";
@@ -145,6 +146,30 @@ interface PendingScrollTarget extends ScrollTarget {
   generation: number;
 }
 
+interface BackfillAnchorProps {
+  revision: number;
+  capture: () => ScrollTarget | null;
+  restore: (target: ScrollTarget) => void;
+}
+
+// Poll recovery can insert into the middle of the rendered list without a
+// preceding input event. Read the old DOM immediately before React mutates it.
+class BackfillAnchor extends React.Component<BackfillAnchorProps> {
+  getSnapshotBeforeUpdate(previous: BackfillAnchorProps) {
+    return this.props.revision > previous.revision ? this.props.capture() : null;
+  }
+
+  componentDidUpdate(_previous: BackfillAnchorProps, _state: unknown, target: ScrollTarget | null) {
+    if (target) this.props.restore(target);
+  }
+
+  render() { return null; }
+}
+
+function bubbleOrRow(row: HTMLElement) {
+  return row.querySelector<HTMLElement>('[data-slot="message-bubble"]') ?? row;
+}
+
 interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
@@ -159,6 +184,11 @@ interface MessagePaneProps {
   hasMoreHistory: boolean;
   nextCursor: string | null;
   error: string | null;
+  historyError?: string;
+  pollGap?: PollGap;
+  retryingGap?: boolean;
+  onRetryGap: () => void;
+  backfillRevision?: number;
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
   initialUnreadCount: number;
@@ -190,7 +220,12 @@ export const MessagePane = React.memo(function MessagePane({
   loadingHistory: tailLoading,
   hasMoreHistory: tailHasOlder,
   nextCursor: tailCursor,
-  error,
+  error: latestError,
+  historyError,
+  pollGap,
+  retryingGap,
+  onRetryGap,
+  backfillRevision = 0,
   readState,
   readError,
   initialUnreadCount,
@@ -212,6 +247,7 @@ export const MessagePane = React.memo(function MessagePane({
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter);
   const { page, extend, visit, moveWindow } = timeline;
+  const error = latestError ?? (page ? null : historyError);
   const history = page?.messages ?? live;
   const loadingHistory = page ? !!timeline.loading : tailLoading;
   const nextCursor = page ? page.older : tailCursor;
@@ -259,10 +295,10 @@ export const MessagePane = React.memo(function MessagePane({
   const flashTimerRef = useRef<number | null>(null);
   // A navigation may remount images and cards whose size settles after paint.
   // Only that explicit destination owns the viewport, until the next user input.
-  const destinationObserver = useRef<ResizeObserver | null>(null);
+  const destination = useRef<{ observer: ResizeObserver; anchor: HTMLElement | null } | null>(null);
   const releaseDestination = useCallback(() => {
-    destinationObserver.current?.disconnect();
-    destinationObserver.current = null;
+    destination.current?.observer.disconnect();
+    destination.current = null;
   }, []);
   useLayoutEffect(() => releaseDestination, [releaseDestination]);
   const pendingScrollTargetRef = useRef<PendingScrollTarget | null>(null);
@@ -377,7 +413,7 @@ export const MessagePane = React.memo(function MessagePane({
   const hasUnread = currentUnreadCount > 0 || !!contact?.hasMention;
   const readHintId = React.useId();
   const readHint = readBlockedReason || (loading ? "正在加载会话，暂时无法标为已读。" :
-    error ? "消息加载失败，请重试加载后再标为已读。" :
+    latestError ? "消息加载失败，请重试加载后再标为已读。" :
     !renderedWindow.messages.length ? "暂无可显示的消息，暂时无法标为已读。" : null);
 
   useEffect(() => {
@@ -392,20 +428,43 @@ export const MessagePane = React.memo(function MessagePane({
     const body = row.querySelector('[data-slot="message-bubble"] [data-slot="message-text"]') ??
       row.querySelector('[data-slot="message-bubble"]') ?? row;
     let frame = 0;
+    let uncover: MutationObserver | undefined;
     const observer = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
+      uncover?.disconnect();
       cancelAnimationFrame(frame);
       if (!entry?.isIntersecting || !entry.intersectionRect.height || !entry.intersectionRect.width) return;
       frame = requestAnimationFrame(() => {
         if (!stream.contains(body)) return;
         const bounds = stream.getBoundingClientRect();
         const rect = body.getBoundingClientRect();
-        if (rect.height && rect.width && rect.bottom > bounds.top && rect.top < bounds.bottom &&
-            rect.right > bounds.left && rect.left < bounds.right) onMarkRead(false);
+        // Intersection alone also accepts a body hidden behind an opaque control.
+        const left = Math.max(rect.left, bounds.left, 0);
+        const right = Math.min(rect.right, bounds.right, window.innerWidth);
+        const top = Math.max(rect.top, bounds.top, 0);
+        const bottom = Math.min(rect.bottom, bounds.bottom, window.innerHeight);
+        if (right <= left || bottom <= top) return;
+        const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        if (body.contains(hit)) return onMarkRead(false);
+
+        // Base UI overlays can cover a body without changing its intersection.
+        // Recheck the actual hit after removal, since another layer may still be in front.
+        const portal = hit?.closest('[data-slot="dialog-portal"], [data-base-ui-portal]');
+        if (!portal?.parentNode) return;
+        uncover = new MutationObserver(() => {
+          if (hit?.isConnected && !hit.closest("[hidden]")) return;
+          uncover?.disconnect();
+          observer.unobserve(body);
+          observer.observe(body);
+        });
+        uncover.observe(portal.parentNode, { childList: true });
+        // Select keeps its portal but removes the backdrop and hides the listbox.
+        uncover.observe(portal, { childList: true });
       });
     }, { root: stream, threshold: [0, 0.000001] });
     observer.observe(body);
     return () => {
+      uncover?.disconnect();
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
@@ -494,7 +553,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!container || !element || !container.contains(element)) return false;
     const position = () => {
       if (!container.contains(element)) return;
-      const rect = element.getBoundingClientRect();
+      const rect = (target.reason === "poll-backfill" ? bubbleOrRow(element) : element).getBoundingClientRect();
       const offset = target.offset ?? (target.block === "center" ? Math.max(0, (container.clientHeight - rect.height) / 2)
         : target.block === "end" ? container.clientHeight - rect.height : 0);
       const delta = target.reason === "explicit-bottom" ? container.scrollHeight - container.clientHeight - container.scrollTop
@@ -504,11 +563,12 @@ export const MessagePane = React.memo(function MessagePane({
     releaseDestination();
     position();
     if (target.focus) focusReadingTarget(container, element, target.focus);
-    if ((target.flashId && !loadingHistory && !searchExtending) || target.reason === "explicit-bottom") {
+    if ((target.flashId && !loadingHistory && !searchExtending) || target.reason === "explicit-bottom" ||
+        target.reason === "poll-backfill") {
       const observer = new ResizeObserver(() => {
-        if (destinationObserver.current === observer) position();
+        if (destination.current?.observer === observer) position();
       });
-      destinationObserver.current = observer;
+      destination.current = { observer, anchor: target.reason === "explicit-bottom" ? null : element };
       observer.observe(container);
       for (const child of Array.from(container.children)) observer.observe(child, { box: "border-box" });
     }
@@ -635,6 +695,40 @@ export const MessagePane = React.memo(function MessagePane({
     setWindowEnd,
   ]);
 
+  const captureBackfill = (): ScrollTarget | null => {
+    const container = streamContainerRef.current;
+    if (!container || pendingScrollTargetRef.current || historyPrepended ||
+        historyAdjustmentRef.current?.source === "window") return null;
+    const bounds = container.getBoundingClientRect();
+    // A sibling insertion moves the destination without resizing it. Keep the
+    // chosen bubble at its actual offset, without replaying focus or the flash.
+    const anchor = destination.current?.anchor;
+    if (anchor && container.contains(anchor)) {
+      const rect = bubbleOrRow(anchor).getBoundingClientRect();
+      if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+        return { id: anchor.id, offset: rect.top - bounds.top, block: "start", reason: "poll-backfill" };
+      }
+    }
+    if (pinnedToBottomRef.current) return null;
+    let first: ScrollTarget | null = null;
+    for (const row of container.querySelectorAll<HTMLElement>("[data-message-kind]")) {
+      const rect = bubbleOrRow(row).getBoundingClientRect();
+      if (rect.bottom <= bounds.top) continue;
+      if (rect.top >= bounds.bottom) break;
+      const target: ScrollTarget = { id: row.id, offset: rect.top - bounds.top, block: "start", reason: "poll-backfill" };
+      if (rect.top >= bounds.top || rect.bottom >= bounds.bottom) return target;
+      first ??= target;
+    }
+    return first;
+  };
+
+  const restoreBackfill = (target: ScrollTarget) => {
+    if (applyScrollTarget(target)) return;
+    // Recenter the bounded window before paint if recovery evicted the reader.
+    const index = messages.findIndex(message => messageDomId(getMessageId(message)) === target.id);
+    if (index >= 0) focusMessageIndex(index, target);
+  };
+
   // A deferred target belongs to both a conversation and a user-intent generation. Clear the old
   // generation in a layout effect so it cannot run against the first painted frame of a newly
   // selected conversation before passive reset effects have executed.
@@ -726,7 +820,7 @@ export const MessagePane = React.memo(function MessagePane({
         }
       }
     }
-  }, [page, reveal, conversationKey, messages, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
+  }, [page, reveal, conversationKey, messages, pollGap, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
 
   // Exactly one pre-paint compensation per committed prepend/window change. No timer,
   // ResizeObserver, forced repaint or multi-frame scroll writes participate in ownership.
@@ -985,6 +1079,7 @@ export const MessagePane = React.memo(function MessagePane({
     }
     const { scrollTop, scrollHeight, clientHeight } = streamContainerRef.current;
     const previousScrollTop = previousScrollTopRef.current;
+    if (previousScrollTop !== scrollTop) releaseDestination();
     const scrollingUp = previousScrollTop !== null && scrollTop < previousScrollTop;
     previousScrollTopRef.current = scrollTop;
     if (historyAdjustmentRef.current && previousScrollTop !== scrollTop) {
@@ -1003,7 +1098,7 @@ export const MessagePane = React.memo(function MessagePane({
       recordHistoryScrollDiagnostic("history-adjustment-cancelled", { reason: "user-reached-bottom" });
     }
     setPinnedToBottom(
-      renderedWindow.end === messages.length && distanceFromBottom < 100 &&
+      !destination.current?.anchor && renderedWindow.end === messages.length && distanceFromBottom < 100 &&
         (!historyAdjustmentRef.current || userReachedBottom),
       "scroll-derived"
     );
@@ -1463,8 +1558,9 @@ export const MessagePane = React.memo(function MessagePane({
             <span className="truncate">消息加载失败: {error}</span>
           </div>
           <Button type="button" size="xs" variant="outline" onClick={() => {
-            if (!page && olderKey && olderDemand.current.requested === olderKey) tryLoadHistory("retry");
-            else onRetryMessages();
+            if (latestError || page || !historyError) onRetryMessages();
+            else if (renderedWindow.start) loadTailHistory();
+            else tryLoadHistory("retry");
           }}>
             <RefreshCw className="h-3 w-3" />
             <span>重试加载</span>
@@ -1552,10 +1648,12 @@ export const MessagePane = React.memo(function MessagePane({
           // this ref and the element that actually scrolls.
           className="flex-1 overflow-y-auto p-4 select-text sm:p-6"
         >
+          {!page && !loading && <BackfillAnchor revision={backfillRevision}
+            capture={captureBackfill} restore={restoreBackfill} />}
           <div className="flex h-9 items-start justify-center text-xs text-muted-foreground" role="status">
             {loadingHistory && showLoadingHistory && !page ? "正在加载更早消息…"
-              : !renderedWindow.start && !error && !hasMoreHistory
-                ? messages.length ? "已到达最早历史消息起点" : "暂无消息"
+              : !renderedWindow.start && !error && !hasMoreHistory && (page || !pollGap)
+                ? messages.length ? "暂未加载到更早消息" : "暂无消息"
                 : null}
           </div>
           {renderedWindow.messages.map((messageItem, renderedIndex) => {
@@ -1697,41 +1795,52 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
 
-      {(timeline.error || (timeline.loading && showLoadingHistory)) && (
-        <div role="status" className="absolute bottom-4 left-6 z-20 rounded-lg bg-background p-2 text-sm">
-          {timeline.error ? <>聊天记录加载失败 <button onClick={() => {
-            if (timeline.error === "older") tryLoadHistory("retry");
-            else if (timeline.error === "newer") loadNewer();
-            else if (timeline.error) shiftWindow(timeline.error);
-          }}>重试</button></>
-            : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
-              olderDemand.current.active = false;
-              olderDemand.current.requested = "";
-              timeline.cancel();
-            }}>取消</button></>}
-        </div>
-      )}
-      {(timeline.returnLabel || timeline.failedReturn) && (
-        <Button type="button" size="sm" variant="outline"
-          onClick={timeline.failedReturn === "latest" ? handleScrollToBottom : handleReturn}
-          className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.failedReturn ? "返回失败，重试" : timeline.returnLabel}</Button>
-      )}
-      {(showScrollBottom || page || timeline.returnLabel) && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={handleScrollToBottom}
-          title="回到最新消息"
-          className={cn(
-            "absolute right-6 bottom-4 z-20 rounded-full text-sm font-medium shadow-md select-none",
-            "hover:scale-105 active:scale-95"
-          )}
-        >
-          <ChevronDown className="h-3.5 w-3.5 text-primary" />
-          <span>{timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}</span>
-        </Button>
-      )}
+      <div className="relative shrink-0">
+        {!page && pollGap && (
+          <div role="status" data-testid="poll-gap"
+            className="flex min-h-9 shrink-0 flex-wrap items-center justify-center gap-2 border-t px-3 py-1 text-xs text-muted-foreground">
+            {pollGap.stalled ? <>部分消息尚未补齐
+              <Button type="button" variant="outline" size="xs" disabled={retryingGap} onClick={onRetryGap}>
+                {retryingGap ? "正在重试…" : "重试补拉"}
+              </Button></> : "正在补拉消息…"}
+          </div>
+        )}
+        {(timeline.error || (timeline.loading && showLoadingHistory)) && (
+          <div role="status" className="absolute bottom-full mb-4 left-6 z-20 rounded-lg bg-background p-2 text-sm">
+            {timeline.error ? <>聊天记录加载失败 <button onClick={() => {
+              if (timeline.error === "older") tryLoadHistory("retry");
+              else if (timeline.error === "newer") loadNewer();
+              else if (timeline.error) shiftWindow(timeline.error);
+            }}>重试</button></>
+              : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
+                olderDemand.current.active = false;
+                olderDemand.current.requested = "";
+                timeline.cancel();
+              }}>取消</button></>}
+          </div>
+        )}
+        {(timeline.returnLabel || timeline.failedReturn) && (
+          <Button type="button" size="sm" variant="outline"
+            onClick={timeline.failedReturn === "latest" ? handleScrollToBottom : handleReturn}
+            className="absolute right-6 bottom-full mb-15 z-20 rounded-full shadow-md">{timeline.failedReturn ? "返回失败，重试" : timeline.returnLabel}</Button>
+        )}
+        {(showScrollBottom || page || timeline.returnLabel) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleScrollToBottom}
+            title="回到最新消息"
+            className={cn(
+              "absolute right-6 bottom-full mb-4 z-20 rounded-full text-sm font-medium shadow-md select-none",
+              "hover:scale-105 active:scale-95"
+            )}
+          >
+            <ChevronDown className="h-3.5 w-3.5 text-primary" />
+            <span>{timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}</span>
+          </Button>
+        )}
+      </div>
 
       <ImageViewerModal
         images={viewer.images}

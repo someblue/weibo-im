@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Page, Route, Request } from "@playwright/test";
+import { mergeMessages } from "../../../src/domain/im/message";
 import type { WeiboMessage } from "../../../src/types/im";
 import {
   SYNTHETIC_ACCOUNT_ID,
@@ -34,7 +35,7 @@ function withEnvelope(payload: Record<string, unknown>): Record<string, unknown>
 export async function setupDeterministicMocks(
   page: Page,
   options: NetworkMockOptions = {}
-): Promise<{ getRecordedReads: () => RecordedReadCall[] }> {
+) {
   const recordedReads: RecordedReadCall[] = [];
 
   const defaultMessagesMap: Record<string, Record<string, unknown>> = {
@@ -237,5 +238,10 @@ export async function setupDeterministicMocks(
 
   return {
     getRecordedReads: () => [...recordedReads],
+    // Custom poll and quote routes persist a successful page before replying,
+    // just like the routes that supply the local search and timeline APIs.
+    saveMessages(key: string, rows: Pick<WeiboMessage, "id" | "time" | "text" | "content">[]) {
+      saved.set(key, mergeMessages(saved.get(key) ?? [], rows));
+    },
   };
 }

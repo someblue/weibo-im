@@ -8,7 +8,7 @@ from candidate import BUNDLE, check_key, digest, freeze, inventory, number, veri
 from control import approval, authorize, check_ticket, checkout_policy, content, current, recheck, trusted
 from github import GitHub, Publisher, encode, parse, require
 from publish import preflight_window, promote
-from sign import prepare, sign, start_producer
+from sign import inspect_inputs, prepare, sign, start_producer
 
 
 def plan(api, context, payload, attempt, adhoc):
@@ -77,10 +77,10 @@ def main(command):
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
             print("PRODUCER_JOB=" + str(job_id), file=output)
         return
-    if command in ("before-signing", "sign"):
+    if command in ("inspect-inputs", "before-signing", "sign"):
         folder = Path(os.environ["RUNNER_TEMP"]) / "payloads"
-        if command == "before-signing":
-            prepared = prepare(api, source, folder)
+        if command != "sign":
+            prepared = inspect_inputs(api, source) if command == "inspect-inputs" else prepare(api, source, folder)
             recheck(api, context, payload, attempt, planned)
             with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                 print("inputs=" + prepared, file=output)

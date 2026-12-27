@@ -127,9 +127,33 @@ jobs:
       source: ${{ inputs.source }}
       tag: ${{ inputs.tag }}
       expires: ${{ inputs.expires }}
+  inspect:
+    name: Inspect payloads
+    needs: [plan, package, package-windows]
+    if: needs.plan.outputs.ready == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      inputs: ${{ steps.check.outputs.inputs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Check embedded identities
+        id: check
+        run: python3 -B scripts/release/run.py inspect-inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+      - name: Inspected ${{ steps.check.outputs.inputs }}
+        run: echo "Recorded payload inspection"
   sign:
     name: Sign updates
-    needs: [plan, package, package-windows]
+    needs: [plan, inspect]
     if: >-
       needs.plan.outputs.ready == 'yes' && github.ref == 'refs/heads/main' &&
       github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
@@ -138,6 +162,7 @@ jobs:
     timeout-minutes: 20
     env:
       PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+      INSPECTED_INPUTS: ${{ needs.inspect.outputs.inputs }}
     outputs:
       signed: ${{ steps.sign.outputs.signed }}
     steps:

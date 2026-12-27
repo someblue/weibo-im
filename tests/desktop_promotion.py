@@ -9,6 +9,9 @@ import io
 import os
 from pathlib import Path
 import re
+import plistlib
+import tarfile
+import tempfile
 import sys
 import unittest
 from unittest.mock import patch
@@ -88,6 +91,13 @@ def package(name, job_id, attempt):
     return files
 
 
+def fixture_payloads(assets, records):
+    # Only the public Minisign vectors stand in for actual platform bundles in transport tests.
+    for target, (platform, runtime, suffix, _) in c.TARGETS.items():
+        gh.require(assets[c.update_name(suffix)] == platform.encode()
+                   and records[target]["identity"]["runtime"] == c.digest(runtime.encode()), "wrong fixture")
+
+
 class Memory:
     def __init__(self):
         self.approved = PLANNED
@@ -116,7 +126,8 @@ class Memory:
             attempt = 2 if n else 3
             self.add(name, target[-1], attempt, package(name, 10 + n, attempt))
         self.signing_job()
-        self.final = c.freeze(self, SOURCE, KEY, self.signed())
+        with patch.object(c, "check_payloads", fixture_payloads):
+            self.final = c.freeze(self, SOURCE, KEY, self.signed())
         self.add(c.BUNDLE, "Freeze", 3, self.final)
         self.run.update(status="completed", conclusion="success")
         ticket = dict(SOURCE, bundle=5, job=14, zip=c.digest(self.zips[5]), bytes=len(self.zips[5]),
@@ -130,9 +141,16 @@ class Memory:
         self.record = control.approval(self.context, self.payload)
 
     def signing_job(self):
-        for name in ("Sign updates", "Freeze", "Mac arm64"):
+        for name in ("Inspect payloads", "Sign updates", "Freeze", "Mac arm64"):
             self.jobs.append(dict(name=name, run_attempt=2, run_id=100, head_sha=MAIN, status="completed",
                                   conclusion="cancelled" if name=="Mac arm64" else "skipped", runner_id=0, steps=[]))
+        self.jobs.append(dict(name="Inspect payloads", labels=["ubuntu-24.04"], runner_id=64, id=79,
+                              run_id=100, head_sha=MAIN, run_attempt=3, created_at=utc(-0.99),
+                              started_at=utc(-0.98), completed_at=utc(-0.91), status="completed", conclusion="success",
+                              steps=[dict(name="Check embedded identities", started_at=utc(-0.97),
+                                          completed_at=utc(-0.95), conclusion="success"),
+                                     dict(name="Inspected " + self.signed()["inputs"], started_at=utc(-0.94),
+                                          completed_at=utc(-0.93), conclusion="success")]))
         step = dict(name="Sign validated payloads", started_at=utc(-0.8), completed_at=utc(-0.7), conclusion="success")
         self.jobs.append(dict(name="Sign updates", labels=["ubuntu-24.04"], runner_id=65, id=80, run_id=100, head_sha=MAIN, run_attempt=3,
                               created_at=utc(-0.9), started_at=utc(-0.85), completed_at=utc(-0.65),
@@ -258,6 +276,103 @@ class Memory:
         self.payload["window"].update(latest=self.latest["id"], tag=self.latest["tag_name"])
         self.payload["resume"] = dict(release=99, assets={a["name"]:a["id"] for a in self.assets})
         self.record = control.approval(self.context, self.payload)
+
+
+class EmbeddedIdentity(unittest.TestCase):
+    @staticmethod
+    def fixture(platform):
+        arm = platform.endswith("arm64")
+        mac = platform.startswith("darwin")
+        if mac:
+            cpu = (0x0100000c if arm else 0x01000007).to_bytes(4, "little")
+            binary = b"\xcf\xfa\xed\xfe" + cpu + bytes(4) + b"\x02" + bytes(19)
+            root, node = "Resources/runtime/", "node"
+            files = {"MacOS/weibo-im":binary, "Info.plist":plistlib.dumps(dict(
+                CFBundleIdentifier="com.someblue.weibo-im", CFBundleExecutable="weibo-im",
+                CFBundleShortVersionString=TAG[1:], CFBundleVersion=TAG[1:]))}
+        else:
+            machine = b"\x64\xaa" if arm else b"\x64\x86"
+            binary = b"MZ" + bytes(58) + b"@\0\0\0PE\0\0" + machine + bytes(18) + b"\x0b\x02"
+            root, node = "runtime/", "node.exe"
+            files = {"weibo-im.exe":binary}
+        runtime = {node:binary, "server/.next/BUILD_ID":b"build-id", "server/package.json":gh.encode(dict(version=TAG[1:]))}
+        meta = dict(platform=platform, revision=SHA, buildId="build-id")
+        raw = gh.encode(dict(meta, dirty=False, files={k:c.digest(v) for k,v in runtime.items()}))
+        files[root+"manifest.json"] = raw
+        files.update({root+k:v for k,v in runtime.items()})
+        return files,dict(meta,tag=TAG,runtime=c.digest(raw))
+
+    @staticmethod
+    def mac_archive(files):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out,mode="w:gz") as bundle:
+            for name,data in files.items():
+                entry = tarfile.TarInfo("Weibo IM.app/Contents/"+name)
+                if data is None:
+                    entry.type,entry.linkname = tarfile.SYMTYPE,"other"
+                else:
+                    entry.size = len(data)
+                bundle.addfile(entry,io.BytesIO(data))
+        return out.getvalue()
+
+    def test_both_embedded_binaries_and_real_build_identity(self):
+        for _,platform,_,_ in c.TARGETS.values():
+            mac = platform.startswith("darwin")
+            other = platform.split("-")[0] + ("-x64" if platform.endswith("arm64") else "-arm64")
+            opposite = self.fixture(other)[0]
+            root = "Resources/runtime/" if mac else "runtime/"
+            files,identity = self.fixture(platform)
+
+            def check():
+                if mac:
+                    c.check_payload(self.mac_archive(files),platform,identity)
+                else:
+                    # Simulate the external archive reader only. Parse the actual PE and runtime vectors.
+                    def read(args, **opts):
+                        self.assertEqual(set(opts["env"]),{"PATH","LC_ALL"})
+                        self.assertIn("-tNSIS",args)
+                        self.assertIn("-mmt=1",args)
+                        listing = "".join("Path = " + k + "\n" for k in files).encode()
+                        opts["stdout"].write(listing if args[1]=="l" else files[args[4]])
+                    with patch("shutil.which",return_value="/usr/bin/7zz"), patch("subprocess.run",read):
+                        c.check_payload(b"fixture",platform,identity)
+
+            check()
+            for key in ("MacOS/weibo-im" if mac else "weibo-im.exe", root+("node" if mac else "node.exe")):
+                with self.subTest(platform=platform,file=key), patch.dict(files,{key:opposite[key]}), \
+                        self.assertRaisesRegex(ValueError,"architecture"):
+                    check()
+            for key in ("revision","platform","tag","runtime","buildId"):
+                with self.subTest(platform=platform,field=key), patch.dict(identity,{key:"wrong"}), self.assertRaises(ValueError):
+                    check()
+            for key in ("dirty","revision","buildId","platform","files"):
+                meta = gh.parse(files[root+"manifest.json"])
+                meta[key] = {"server/package.json":"x","server/.next/BUILD_ID":"x","node":"x","node.exe":"x"} if key=="files" else "wrong"
+                altered = gh.encode(meta)
+                with patch.dict(files,{root+"manifest.json":altered}), patch.dict(identity,runtime=c.digest(altered)), \
+                        self.assertRaises(ValueError):
+                    check()
+            with patch.dict(files,{root+"server/.next/BUILD_ID":b"other-build"}), self.assertRaises(ValueError):
+                check()
+            with patch.dict(files,{root+"server/package.json":gh.encode(dict(version="wrong"))}), self.assertRaises(ValueError):
+                check()
+            with patch.dict(files,{next(iter(files)).upper():b"alias"}), self.assertRaises(ValueError):
+                check()
+
+    def test_mac_member_limits_and_unsafe_paths(self):
+        files,identity = self.fixture("darwin-x64")
+        for extra in ({"MacOS":None},{"../outside":b"x"},{"MacOS/weibo-im":None},
+                      {"Info.plist":b"x"*(512*1024+1)},{"Resources/runtime/server/.next/BUILD_ID":b""}):
+            with patch.dict(files,extra), self.assertRaises(ValueError):
+                c.check_payload(self.mac_archive(files),"darwin-x64",identity)
+        with patch.object(c,"LIMIT",100), self.assertRaisesRegex(ValueError,"oversized Mac archive"):
+            c.check_payload(self.mac_archive(files),"darwin-x64",identity)
+
+    def test_no_inspection_with_signing_credentials_or_missing_reader(self):
+        with patch.dict(os.environ,TAURI_SIGNING_PRIVATE_KEY="dummy"), self.assertRaisesRegex(ValueError,"without signing"):
+            c.check_payloads({}, {})
+        with patch("shutil.which",return_value=None), self.assertRaisesRegex(ValueError,"7-Zip"):
+            c.nsis_members(b"fixture", {})
 
 
 class Rehearsal(unittest.TestCase):
@@ -408,14 +523,13 @@ class Rehearsal(unittest.TestCase):
                 patch.object(run, "current", return_value=(context, payload, 3)), redirect_stdout(io.StringIO()), \
                 patch.dict(os.environ, APPLE_CONFIGURED="false", PLANNED_APPROVAL=PLANNED,
                            SIGNED="{}", RUNNER_TEMP="unused"):
-            for name in ("Sign updates", "Freeze"):
+            for name in ("Inspect payloads", "Sign updates", "Freeze"):
                 old, = [j for j in api.jobs if j["name"] == name and j["run_attempt"] == 2]
-                for command in ("before-signing", "sign", "freeze"):
+                for command in ("inspect-inputs", "before-signing", "sign", "freeze"):
                     with patch.dict(old, conclusion="failure"), self.assertRaisesRegex(ValueError, "already attempted"):
                         run.main(command)
 
     def test_producer_retry_requires_missing_artifact_and_no_prior_success(self):
-        import tempfile
         api = self.api
         target = "macos-release-arm64"
         context = dict(api.context, action="build", run=100)
@@ -447,7 +561,6 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(Path(folder + "/out").read_text(), "PRODUCER_JOB=10\n")
 
     def test_duplicate_payloads_rejected_before_signing_freeze_and_inspection(self):
-        import tempfile
         import sign
         mac1 = "Weibo-IM-macOS-arm64"
         mac2 = "Weibo-IM-macOS-x86_64"
@@ -527,6 +640,93 @@ class Rehearsal(unittest.TestCase):
         api.jobs.append(dict(api.jobs[1],run_attempt=3,status="in_progress",conclusion=None))
         self.assertEqual(sign.start_producer(api,SOURCE,target),10)
 
+    def test_inventory_changes_during_last_download(self):
+        import sign
+        for command in ("producer","before-upload","inspect-inputs","before-signing"):
+            native = command in ("producer","before-upload")
+            for change in ("lost","replaced","wrong job","expired","target arrived") if native else ("lost","replaced","wrong job","expired"):
+                api = deepcopy(self.original)
+                api.run.update(status="in_progress",conclusion=None)
+                api.items.pop()
+                inputs = api.signed()["inputs"]
+                if native:
+                    current = api.items.pop(0)
+                    api.jobs[0].update(status="in_progress")
+                else:
+                    job, = [j for j in api.jobs if j["name"]=="Sign updates" and j["run_attempt"]==3]
+                    job.update(status="in_progress",conclusion=None)
+                context = dict(api.context,action="build",run=100)
+                payload = dict(ticket=dict(tag=TAG,sha=SHA))
+                api.record = control.approval(context,payload)
+                api.approved = SOURCE["approval"]
+                changed = []
+
+                def during_read(item):
+                    if item == 4:
+                        changed.append(change)
+                        if change == "lost":
+                            api.items.pop(0)
+                        elif change == "replaced":
+                            api.items[0]["id"] = 900
+                        elif change == "wrong job":
+                            api.jobs[1 if native else 0]["id"] = 901
+                        elif change == "expired":
+                            api.items[0]["expired"] = True
+                        else:
+                            api.items.append(current)
+                    return Memory.archive(api,item)
+
+                with self.subTest(command=command,change=change), tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(run,"GitHub",return_value=api), patch.object(run,"current",return_value=(context,payload,3)), \
+                        patch.object(control,"checkout_head",return_value=SHA if native else MAIN), \
+                        patch.object(sign,"check_payloads",fixture_payloads), patch.object(api,"archive",during_read), \
+                        patch.dict(os.environ,PLANNED_APPROVAL=SOURCE["approval"],APPLE_CONFIGURED="false",TARGET="macos-release-arm64",
+                                   PRODUCER_JOB="10",GITHUB_ENV=tmp+"/out",RUNNER_TEMP=tmp,GITHUB_OUTPUT=tmp+"/out",
+                                   INSPECTED_INPUTS=inputs), redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(ValueError,"changed during download|expired|expiring|wrong artifact set"):
+                        run.main(command)
+                    self.assertEqual(changed,[change])
+                    self.assertFalse((Path(tmp)/"out").exists())
+
+    def test_concurrent_new_peer_may_finish_during_retry(self):
+        import sign
+        api = self.api
+        api.items.pop()
+        api.items.pop(0)
+        peer = api.items.pop(0)
+        api.run.update(status="in_progress",conclusion=None)
+        api.jobs[0].update(status="in_progress")
+        api.jobs[1].update(steps=[],runner_id=0,conclusion="cancelled")
+        api.jobs.append(dict(api.jobs[1],run_attempt=3,status="in_progress",conclusion=None))
+
+        def during_read(item):
+            if item == 4:
+                api.items.append(dict(peer,id=99))
+            return Memory.archive(api,item)
+
+        with patch.object(api,"archive",during_read):
+            self.assertEqual(sign.start_producer(api,SOURCE,"macos-release-arm64"),10)
+        self.assertEqual(api.items[-1]["id"],99)
+
+    def test_inspection_receipt_must_match_and_precede_signing(self):
+        import sign
+        api = self.api
+        check, = [j for j in api.jobs if j["name"]=="Inspect payloads" and j["run_attempt"]==3]
+        signer, = [j for j in api.jobs if j["name"]=="Sign updates" and j["run_attempt"]==3]
+        inputs = c.digest(gh.encode(gh.parse(api.final["manifest.json"])["packages"]))
+        for mutation in (dict(steps=[]),dict(id=80),dict(completed_at=utc(-0.5)),dict(run_attempt=2),
+                         dict(steps=[check["steps"][0],dict(check["steps"][1],name="Inspected "+"f"*64)])):
+            with patch.dict(check,mutation):
+                with self.assertRaises(ValueError):
+                    api.promote()
+                self.assertFalse(api.writes)
+                with patch.dict(api.run,status="in_progress",conclusion=None), patch.object(api,"items",api.items[:-1]), \
+                        patch.dict(signer,status="in_progress",conclusion=None), tempfile.TemporaryDirectory() as tmp, \
+                        patch.dict(os.environ,INSPECTED_INPUTS=inputs):
+                    with self.assertRaises(ValueError):
+                        sign.prepare(api,SOURCE,Path(tmp)/"inputs")
+                    self.assertFalse((Path(tmp)/"inputs").exists())
+
     def test_second_retry_uses_first_success_not_inherited_ids(self):
         import sign
         api = self.api
@@ -554,7 +754,6 @@ class Rehearsal(unittest.TestCase):
                 sign.start_producer(api,source,target)
 
     def test_revoked_during_native_work_or_freeze_cannot_upload(self):
-        import tempfile
         api = self.api
         api.run.update(status="in_progress",conclusion=None)
         api.items.pop()
@@ -572,7 +771,8 @@ class Rehearsal(unittest.TestCase):
             with patch.object(control,"checkout_head",return_value=MAIN), tempfile.TemporaryDirectory() as tmp, \
                     patch.object(run,"Path",return_value=Path(tmp)/"candidate"), patch.object(api,"archive",revoke), \
                     self.assertRaisesRegex(ValueError,"replaced"):
-                run.main("freeze")
+                with patch.object(c, "check_payloads", fixture_payloads):
+                    run.main("freeze")
             api.jobs[0].update(status="in_progress")
             api.items.pop(0)
             with patch.object(control,"checkout_head",return_value=SHA):
@@ -587,7 +787,7 @@ class Rehearsal(unittest.TestCase):
         api = self.api
         api.tag = None
         api.record = None
-        with redirect_stdout(io.StringIO()) as log:
+        with redirect_stdout(io.StringIO()) as log, patch.object(c, "check_payloads", fixture_payloads):
             run.inspect(api, api.payload["ticket"])
         self.assertIn(api.payload["ticket"]["manifest"], log.getvalue())
         self.assertFalse(api.writes)
@@ -708,7 +908,7 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(pinned, PLANNED)
         with self.assertRaises(ValueError):
             run.plan(api, context, payload, 3, "")
-        for command in ("producer", "before-upload", "before-signing", "sign", "freeze"):
+        for command in ("producer", "before-upload", "inspect-inputs", "before-signing", "sign", "freeze"):
             head = SHA if command in ("producer", "before-upload") else MAIN
             with patch.object(run, "GitHub", return_value=api), patch.object(control, "checkout_head", return_value=head), \
                     patch.object(run, "current", return_value=(context, payload, 3)), \
@@ -732,7 +932,6 @@ class Rehearsal(unittest.TestCase):
                         run.main(command)
 
     def test_signer_only_gets_validated_bytes_and_rechecks_each_file(self):
-        import tempfile
         api = self.api
         context = dict(api.context, action="build", run=100)
         payload = dict(ticket=dict(tag=TAG, sha=SHA))
@@ -757,6 +956,9 @@ class Rehearsal(unittest.TestCase):
                 patch.object(run, "current", return_value=(context,payload,3)), \
                 patch.dict(os.environ, PLANNED_APPROVAL=SOURCE["approval"], APPLE_CONFIGURED="false",
                            RUNNER_TEMP=temp, GITHUB_OUTPUT=temp+"/output", GH_TOKEN="dummy"):
+            with self.assertRaisesRegex(ValueError,"uninspected"):
+                run.main("before-signing")
+            os.environ["INSPECTED_INPUTS"] = api.signed()["inputs"]
             run.main("before-signing")
             os.environ["PREPARED_INPUTS"] = (Path(temp)/"output").read_text().strip().removeprefix("inputs=")
             os.environ["GITHUB_OUTPUT"] = temp+"/signed"
@@ -767,6 +969,21 @@ class Rehearsal(unittest.TestCase):
             with patch.dict(os.environ, TAURI_SIGNING_PRIVATE_KEY="dummy", TAURI_SIGNING_PRIVATE_KEY_PASSWORD="dummy"):
                 with patch.dict(os.environ, PREPARED_INPUTS=""), self.assertRaisesRegex(ValueError,"records changed"):
                     run.main("sign")
+                first = folder / c.update_name(next(iter(c.TARGETS.values()))[2])
+                good = first.read_bytes()
+                def change_during_authorization(*args):
+                    control.recheck(*args)
+                    first.write_bytes(b"changed during network call")
+                with patch("sign.recheck", change_during_authorization), patch("subprocess.run") as cli, \
+                        self.assertRaisesRegex(ValueError,"input changed"):
+                    run.main("sign")
+                cli.assert_not_called()
+                first.write_bytes(good)
+                def change_during_cli(*args, **kwargs):
+                    first.write_bytes(b"changed after signing")
+                with patch("subprocess.run", change_during_cli), self.assertRaisesRegex(ValueError,"input changed"):
+                    run.main("sign")
+                first.write_bytes(good)
                 with patch("subprocess.run", fake_sign):
                     run.main("sign")
                 self.assertEqual(len(set(calls)),4)
@@ -792,7 +1009,7 @@ class Rehearsal(unittest.TestCase):
         job.update(created_at=utc(-0.5), started_at=utc(-2.2))
         with self.assertRaisesRegex(ValueError, "inherited"):
             c.producer(api, SOURCE, api.items[0], job["name"], 3)
-        for phase in ("Sign updates","Freeze"):
+        for phase in ("Inspect payloads","Sign updates","Freeze"):
             old, = [j for j in api.jobs if j["name"]==phase and j["run_attempt"]==2]
             with patch.dict(old, conclusion="failure"), self.assertRaisesRegex(ValueError,"already attempted"):
                 c.history(api,SOURCE,None)
@@ -913,6 +1130,12 @@ class Rehearsal(unittest.TestCase):
         self.assertNotIn("secrets.",windows)
         self.assertNotIn("TAURI_SIGNING",old.split("  sign:")[0])
         signer=old.split("  sign:")[1].split("  freeze:")[0]
+        inspect = old.split("  inspect:")[1].split("  sign:")[0]
+        self.assertNotRegex(inspect, r"secrets\.|inputs.source|install-signer|upload-artifact")
+        self.assertIn("run.py inspect-inputs", inspect)
+        self.assertIn("Inspected ${{ steps.check.outputs.inputs }}", inspect)
+        self.assertIn("INSPECTED_INPUTS: ${{ needs.inspect.outputs.inputs }}",signer)
+        self.assertIn("PREPARED_INPUTS: ${{ steps.prepare.outputs.inputs }}",signer)
         self.assertIn("sparse-checkout:",signer)
         self.assertNotRegex(signer,r"pnpm|package-macos|inputs.source|test:desktop")
         installer=Path("scripts/release/install-signer.sh").read_text()

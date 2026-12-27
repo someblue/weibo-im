@@ -1,12 +1,17 @@
 """Freeze once. Later compare the sealed files to their producers without extracting ZIP paths."""
 
 import base64
+import gzip
 import hashlib
 import io
 import os
+import plistlib
 import re
+import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import zipfile
 from datetime import datetime, timezone
@@ -29,7 +34,7 @@ TARGETS = {
 RUNNERS = {
     "Mac arm64": "macos-15", "Mac x86_64": "macos-15-intel",
     "package-windows / Windows arm64": "windows-11-arm", "package-windows / Windows x64": "windows-2022",
-    "Sign updates": "ubuntu-24.04", "Freeze": "ubuntu-24.04",
+    "Inspect payloads": "ubuntu-24.04", "Sign updates": "ubuntu-24.04", "Freeze": "ubuntu-24.04",
 }
 HEX = r"[0-9a-f]{64}"
 TAG = r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?"
@@ -150,11 +155,11 @@ def history(api, source, job_name):
                 previous["conclusion"] in ("failure", "cancelled", "timed_out"), "not a failed attempt")
         old = api.get(path + "/jobs?per_page=100")
         require(old["total_count"] == len(old["jobs"]), "missing production jobs")
-        for phase in ("Sign updates", "Freeze"):
+        for phase in ("Inspect payloads", "Sign updates", "Freeze"):
             row, = [j for j in old["jobs"] if j["name"] == phase]
             require(row["run_id"] == run and row["run_attempt"] == prior and row["head_sha"] == source["main"]
                     and row["status"] == "completed" and row["conclusion"] == "skipped" and row["steps"] == [],
-                    "signing or freeze already attempted")
+                    "inspection, signing or freeze already attempted")
         for target, (_, _, _, name) in TARGETS.items():
             row, = [j for j in old["jobs"] if j["name"] == name]
             require(row["run_id"] == run and row["run_attempt"] == prior and row["head_sha"] == source["main"]
@@ -277,8 +282,138 @@ def collect(api, source, items):
     return assets, records, notes, body
 
 
+def mac_members(data, limits):
+    # Inflate to one anonymous file. Never create paths supplied by an archive.
+    class ArchiveReader(io.BufferedReader):
+        def read(self, size=-1):
+            # Bound tar metadata reads too, before allocating for a declared PAX/long name size.
+            require(0 <= size <= 1024**2, "oversized tar read")
+            return super().read(size)
+
+    with tempfile.TemporaryFile(buffering=0) as raw:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            while chunk := stream.read(1024 * 1024):
+                require(raw.tell() + len(chunk) <= LIMIT, "oversized Mac archive")
+                raw.write(chunk)
+        raw.seek(0)
+        found = {}
+        root = "Weibo IM.app/Contents/"
+        paths = {root + name: name for name in limits}
+        parents = {str(parent).casefold() for name in paths for parent in Path(name).parents}
+        seen = set()
+        with ArchiveReader(raw) as reader, tarfile.open(fileobj=reader, mode="r:") as archive:
+            for index, entry in enumerate(archive):
+                path = entry.name
+                require(index < 10000 and len(path) <= 1024 and path.split("/")[0] == "Weibo IM.app"
+                        and not set(path.split("/")) & {"", ".", ".."} and path.casefold() not in seen,
+                        "invalid Mac archive path")
+                seen.add(path.casefold())
+                if path.casefold() in parents:
+                    require(entry.isdir(), "invalid Mac directory")
+                if path in paths:
+                    name = paths[path]
+                    require(name not in found and entry.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                            and not entry.issparse() and 0 < entry.size <= limits[name], "invalid Mac member")
+                    with archive.extractfile(entry) as stream:
+                        found[name] = b"".join(iter(lambda: stream.read(1024**2), b""))
+            require(not reader.read(1024**2).strip(b"\0") and not reader.read(1), "extra Mac archive data")
+        require(found.keys() == limits.keys(), "missing Mac member")
+        return found
+
+
+def nsis_members(data, limits):
+    # Only on a read-only POSIX runner. No shell, installer launch or disk extraction.
+    import resource
+    reader = shutil.which("7zz") or shutil.which("7z")
+    require(reader and os.path.isabs(reader), "missing trusted 7-Zip reader")
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "input.exe").write_bytes(data)
+
+        def read(args, limit):
+            def restrict():
+                resource.setrlimit(resource.RLIMIT_FSIZE, (limit + 1, limit + 1))
+                if sys.platform == "linux":
+                    resource.setrlimit(resource.RLIMIT_AS, (LIMIT, LIMIT))
+
+            with tempfile.TemporaryFile() as output:
+                subprocess.run([reader, *args, "-tNSIS", "-mmt=1", "-spd"], cwd=folder,
+                               env={"PATH": os.environ["PATH"], "LC_ALL": "C"}, timeout=45, check=True,
+                               stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                               preexec_fn=restrict)
+                output.seek(0)
+                data = output.read(limit + 1)
+                require(0 < len(data) <= limit, "invalid NSIS output size")
+                return data
+
+        listing = read(["l", "-ba", "-slt", "input.exe"], 4 * 1024**2).decode("utf-8")
+        paths = [line[7:] for line in listing.splitlines() if line.startswith("Path = ")]
+        require(len(paths) <= 10000 and set(limits) <= set(paths) and
+                len({p.casefold() for p in paths}) == len(paths) and
+                all("\\" not in p and ":" not in p and all(s and s == s.rstrip(" .") for s in p.split("/"))
+                    for p in paths), "ambiguous NSIS paths")
+        return {name: read(["e", "-so", "input.exe", name], limit) for name, limit in limits.items()}
+
+
+def check_payload(data, platform, identity):
+    mac = platform.startswith("darwin-")
+    root = "Resources/runtime/" if mac else "runtime/"
+    host = "MacOS/weibo-im" if mac else "weibo-im.exe"
+    node = "node" if mac else "node.exe"
+    build, package = "server/.next/BUILD_ID", "server/package.json"
+    limits = {host: 64 * 1024**2, root + node: 160 * 1024**2, root + "manifest.json": 512 * 1024,
+              root + build: 256, root + package: 512 * 1024}
+    if mac:
+        limits["Info.plist"] = 512 * 1024
+    files = (mac_members if mac else nsis_members)(data, limits)
+    require(all(0 < len(files[k]) <= n for k, n in limits.items()), "invalid embedded size")
+    for name in (host, root + node):
+        header = files[name][:4096]
+        if mac:
+            cpu = {"darwin-arm64": 0x0100000c, "darwin-x64": 0x01000007}[platform]
+            valid = (len(header) >= 32 and header[:4] == b"\xcf\xfa\xed\xfe" and
+                     int.from_bytes(header[4:8], "little") == cpu and int.from_bytes(header[12:16], "little") == 2)
+        else:
+            machine = {"win32-arm64": 0xaa64, "win32-x64": 0x8664}[platform]
+            off = int.from_bytes(header[60:64], "little")
+            valid = (header[:2] == b"MZ" and off >= 64 and header[off:off+4] == b"PE\0\0" and
+                     int.from_bytes(header[off+4:off+6], "little") == machine and header[off+24:off+26] == b"\x0b\x02")
+        require(valid, "wrong embedded architecture: " + name)
+    version = identity["tag"][1:]
+    if mac:
+        info = plistlib.loads(files["Info.plist"])
+        require(info["CFBundleIdentifier"] == "com.someblue.weibo-im" and info["CFBundleExecutable"] == "weibo-im"
+                and info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version, "wrong Mac app")
+    raw = files[root + "manifest.json"]
+    meta = parse(raw)
+    require(digest(raw) == identity["runtime"] and meta["platform"] == identity["platform"] == platform
+            and meta["revision"] == identity["revision"] and meta["dirty"] is False
+            and meta["buildId"] == identity["buildId"] == files[root + build].decode("ascii").strip()
+            and parse(files[root + package])["version"] == version, "wrong embedded identity")
+    for name in (node, build, package):
+        require(meta["files"][name] == digest(files[root + name]), "wrong embedded file hash")
+
+
+def check_payloads(assets, records):
+    require(not {"TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"} & os.environ.keys(),
+            "payload inspection must run without signing credentials")
+    for name, (_, platform, suffix, _) in TARGETS.items():
+        check_payload(assets[update_name(suffix)], platform, records[name]["identity"])
+
+
+def inspected(api, source, records, signer):
+    job = job_window(api, source, "Inspect payloads", source["attempt"])
+    check = completed_step(job, "Check embedded identities")
+    receipt = completed_step(job, "Inspected " + digest(encode(records)))
+    require(timestamp(check["completed_at"]) <= timestamp(receipt["started_at"]) and
+            timestamp(job["completed_at"]) <= timestamp(signer["started_at"]) and number(job["id"]) != signer["id"]
+            and all(r["producer"]["job"] != job["id"] and
+                    timestamp(r["artifact"]["created_at"]) <= timestamp(check["started_at"])
+                    for r in records.values()), "wrong payload inspection")
+
+
 def signed_feed(api, source, key, assets, records, notes, signed):
     job = job_window(api, source, "Sign updates", source["attempt"])
+    inspected(api, source, records, job)
     step = completed_step(job, "Sign validated payloads")
     require(set(signed) == {"job", "inputs", "signatures"} and signed["job"] == number(job["id"]) and signed["inputs"] == digest(encode(records)) and
             all(timestamp(r["artifact"]["created_at"]) <= timestamp(step["started_at"]) and
@@ -304,6 +439,7 @@ def freeze(api, source, key, signed):
     history(api, source, None)
     items = inventory(api, source, False)
     assets, records, notes, body = collect(api, source, items)
+    check_payloads(assets, records)
     assets["latest.json"] = encode(signed_feed(api, source, key, assets, records, notes, signed))
     assets["SHA256SUMS"] = "".join(f"{digest(assets[n])}  {n}\n" for n in sorted(assets)).encode()
     return {**assets, "notes.md": body, "manifest.json": manifest(source, records, assets, body, key, signed["job"])}
@@ -342,4 +478,6 @@ def verify(api, ticket, key, adhoc):
     require(all(r["producer"]["job"] != seal["job"] for r in records.values()) and
             signed["job"] != seal["job"] and timestamp(expected["pub_date"]) <= timestamp(bundle["created_at"]) and
             original == manifest(source, records, assets, body, key, signed["job"]), "source or final bytes changed")
+    if adhoc is None:  # Independent read-only inspection. Publication always requires a string policy.
+        check_payloads(assets, records)
     return body.decode(), assets, items

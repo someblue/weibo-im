@@ -110,6 +110,11 @@ if [[ "$mode" == release-adhoc ]]; then
     codesign --verify --deep --strict "$bundle"
     codesign -dv --verbose=4 "$bundle" 2>&1 | grep -Fx 'Signature=adhoc'
   done
+  # Compare the actual mounted paths with the app about to enter the updater archive.
+  for member in Info.plist MacOS/weibo-im Resources/runtime/{node,manifest.json,server/package.json,server/.next/BUILD_ID}; do
+    cmp "$mount/Weibo IM.app/Contents/$member" "$stage/image/Weibo IM.app/Contents/$member"
+  done
+  cmp "$stage/image/Weibo IM.app/Contents/Resources/runtime/manifest.json" src-tauri/runtime/manifest.json
   archive="Weibo-IM-macOS-$arch.app.tar.gz"
   COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$stage/image" "Weibo IM.app"
   printf '%s\n' "$mode" > "$out/signing-mode.txt"

@@ -331,14 +331,16 @@ test("returning to latest keeps an exact source between two already loaded messa
   const source = msg(80, "restored source");
   const older = Array.from({ length: 21 }, (_, i) => msg(70 + i, "older")).filter(m => m.id !== source.id);
   const latest = Array.from({ length: 19 }, (_, i) => msg(91 + i, "latest"));
-  await setupDeterministicMocks(page, {
+  const { saveMessages } = await setupDeterministicMocks(page, {
     messagesMap: { "101": { ...envelope, messages: [...latest, reply], hasMore: true, nextCursor: "91" } },
     historyMessagesMap: { "101": { ...envelope, messages: older, hasMore: false, nextCursor: "70" } },
   });
   await timeline(page, source);
-  await page.route("**/api/weibo/quote-record?*", route => route.fulfill({ json: {
-    ...envelope, ok: true, messages: new URL(route.request().url()).searchParams.get("upstream") === "true" ? [source] : [],
-  } }));
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const messages = new URL(route.request().url()).searchParams.get("upstream") === "true" ? [source] : [];
+    saveMessages(envelope.conversationKey, messages);
+    return route.fulfill({ json: { ...envelope, ok: true, messages } });
+  });
   await page.goto("/");
   const target = page.getByTestId("message-80");
   await expect(page.getByTestId("message-501")).toBeInViewport();

@@ -95,10 +95,19 @@ test("reopening a group shows corrected history and archived recalls beyond the 
   }));
   const current = CLASSIFICATION_MESSAGES.messages.filter(row => row.id !== "9102").map(row =>
     row.id === "9101" ? { ...row, text: "更正后", content: "更正后" } : row);
+  let checks = 0, windows = 0;
+  await page.route("**/api/weibo/search", route => {
+    const body = route.request().postDataJSON();
+    expect(body).toEqual({ accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", revisionOnly: true });
+    checks++;
+    return route.fulfill({ json: { ...body, ok: true, revision: "current" } });
+  });
   await page.route("**/api/weibo/timeline", route => {
     const { accountId, conversationKey, ids } = route.request().postDataJSON();
-    return route.fulfill({ json: { ok: true, accountId, conversationKey,
-      messages: current.filter(row => ids.includes(row.id)) } });
+    // A local write committed while the first window was in flight.
+    const stale = ++windows === 1;
+    return route.fulfill({ json: { ok: true, accountId, conversationKey, revision: stale ? "old" : "current",
+      messages: (stale ? CLASSIFICATION_MESSAGES.messages : current).filter(row => ids.includes(row.id)) } });
   });
   await page.route("**/api/weibo/messages?**", route => {
     if (new URL(route.request().url()).searchParams.get("id") !== "101") return route.fallback();
@@ -119,6 +128,7 @@ test("reopening a group shows corrected history and archived recalls beyond the 
   await expect(page.getByTestId("message-9124")).toBeAttached();
   await expect(page.getByTestId("message-9101")).toContainText("更正后");
   await expect(page.getByTestId("message-9102")).toHaveCount(0);
+  expect([windows, checks]).toEqual([2, 2]);
   expect(await oldRows.evaluate(({ observer, stale }) => { observer.disconnect(); return stale; })).toEqual([]);
   await row.scrollIntoViewIfNeeded();
   await expect(row.getByText("撤回前的原文")).toBeVisible();

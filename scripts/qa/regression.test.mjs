@@ -153,14 +153,15 @@ test("only complete scoped evidence can form a review fragment", t => {
   const builds = status().builds;
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
-      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 17, ports: [52001, 52002],
+      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 18, ports: [52001, 52002],
       whoami: "exit 4 SESSION_MISSING", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
       isolatedStoreProbe: true, survivorRechecked: true, cleanedPair: true };
     record(dir, row, meta, { state: "pass", evidence });
     const file = join(folder, row.key + ".json");
     const good = load(file);
     for (const bad of [ ...Object.keys(evidence).map(k => ({ [k]: undefined })), { ports: [55000, 55000] },
-      { ports: [43183, 51000] }, { schema: 0 }, { schema: 18 }, { crossTargetRefused: false }, { cleanedPair: 1 },
+      { ports: [43183, 51000] }, { schema: 0 }, { schema: 17 }, { schema: 19 }, { schema: "18" },
+      { crossTargetRefused: false }, { cleanedPair: 1 },
       { whoami: "exit 0" }, { run: "other" }, { buildId: "stale-build" }]) {
       put(file, { ...good, evidence: { ...evidence, ...bad } });
       assert.throws(status, /服务/);

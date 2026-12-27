@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
 import { MESSAGE_RENDER_WINDOW_SIZE } from "@/domain/im/message";
-import { projectWindow, readTimeline } from "@/server/im/timeline";
+import { searchRevision } from "@/server/im/conversation-search";
 import { runInTransaction } from "@/server/store";
 import { storedWindow } from "@/server/store/messages";
+import { projectWindow, readTimeline } from "@/server/im/timeline";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
@@ -18,27 +19,33 @@ export async function GET(request: NextRequest) {
     if (!key || (direction !== "around" && direction !== "older" && direction !== "newer")) {
       throw new InvalidParamsError("Invalid timeline query");
     }
-    const page = await readTimeline(session, key, id, direction, request.signal);
+    const page = await readTimeline(session, key, id, direction, request.signal, params.get("localOnly") === "true");
+    sessionForAccount(session.accountId);
     return jsonResponse({ ok: true, accountId: session.accountId, conversationKey: key, page });
   } catch (error) {
     return toErrorResponse(error);
   }
 }
 
-// Previously displayed IDs are not evidence of continuous history. Even if a
-// deletion invalidated a range, the other rows can still be read locally.
+// Reproject only the IDs of the window being restored. No older-page reads,
+// network requests, or assumptions about coverage after a deletion.
 export async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const input = await request.json().catch(() => null);
     const session = sessionForAccount(input?.accountId);
+    const accountId = session.accountId;
     const key = parseConversationKeyParam(input.conversationKey);
     if (!key || !Array.isArray(input.ids) || !input.ids.length || input.ids.length > MESSAGE_RENDER_WINDOW_SIZE) {
       throw new InvalidParamsError("Invalid timeline window");
     }
-    const ids = input.ids.map((value: unknown) => parseStringId(value, "messageId"));
-    const messages = runInTransaction(() => projectWindow(session, key, storedWindow(session.accountId, key, ids)));
-    return jsonResponse({ ok: true, accountId: session.accountId, conversationKey: key, messages });
+    const ids = input.ids.map((id: unknown) => parseStringId(id, "messageId"));
+    const result = runInTransaction(() => ({
+      messages: projectWindow(session, key, storedWindow(accountId, key, ids), true),
+      revision: searchRevision(accountId, key),
+    }));
+    sessionForAccount(accountId);
+    return jsonResponse({ ok: true, accountId, conversationKey: key, ...result });
   } catch (error) {
     return toErrorResponse(error);
   }

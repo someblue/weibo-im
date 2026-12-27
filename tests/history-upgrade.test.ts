@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as contactsRoute } from "@/app/api/weibo/contacts/route";
 import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
 import { POST as timelineWindow } from "@/app/api/weibo/timeline/route";
+import { POST as localRevision } from "@/app/api/weibo/search/route";
 import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { ImController } from "@/client/im/controller";
-import { fetchMessages } from "@/client/im/transport";
+import { fetchMessages, fetchTimelineWindow } from "@/client/im/transport";
 import { saveBannerFilter } from "@/server/im/banner-filter";
 import { archiveGroupPage, cachedHistory, traceHistory } from "@/server/im/history";
 import { readContacts, readLatestMessages, readMessages, searchMessages, settleBackfillsForTests } from "@/server/im/read-through";
@@ -77,6 +79,52 @@ it("reprojects only requested local IDs after deletion invalidates coverage", as
   expect((await request(["invalid"])).status).toBe(400);
   expect(status().intervals).toEqual([]);
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it("rechecks a detached window against a write committed before delivery without searching", async () => {
+  seed(241, 242, 243);
+  const writer = new DatabaseSync(path.join(dir, "legacy.sqlite"));
+  let reads = 0, checks = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const request = new NextRequest("http://localhost" + url, {
+      method: "POST", headers: { host: "localhost", origin: "http://localhost" }, body: String(init.body),
+    });
+    if (url === "/api/weibo/search") {
+      expect(JSON.parse(String(init.body))).toEqual({ accountId: account, conversationKey: key, revisionOnly: true });
+      checks++;
+      return localRevision(request);
+    }
+    expect(url).toBe("/api/weibo/timeline");
+    const response = await timelineWindow(request);
+    if (++reads === 1) {
+      writer.prepare("update messages set raw_json=? where message_id='241'").run(JSON.stringify({ ...row(241), content: "corrected" }));
+      writer.exec("delete from messages where message_id='242'");
+    }
+    return response;
+  });
+  try {
+    const { messages } = await fetchTimelineWindow(account, key, ["241", "242", "243"], new AbortController().signal);
+    expect([reads, checks]).toEqual([2, 2]);
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "241", content: "corrected" }), expect.objectContaining({ id: "243", content: "body-243" }),
+    ]));
+  } finally { writer.close(); }
+});
+
+it("rejects invalid local windows and preserves an account change during revision verification", async () => {
+  const scope = { ok: true, accountId: account, conversationKey: key, revision: "v1" };
+  const read = () => fetchTimelineWindow(account, key, ["241"], new AbortController().signal);
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...scope, messages: [row(241), row(241)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, messages: [row(242)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, conversationKey: "group:902", messages: [row(241)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, messages: [row(241)] }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "ACCOUNT_MISMATCH", message: "changed" } }, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  for (const code of ["PROTOCOL_ERROR", "PROTOCOL_ERROR", "CONVERSATION_MISMATCH", "ACCOUNT_MISMATCH"]) {
+    await expect(read()).rejects.toMatchObject({ code });
+  }
+  expect(fetch).toHaveBeenCalledTimes(5);
 });
 
 it("retains the desktop cursor when the group returns only the anchor above a known gap", async () => {

@@ -91,7 +91,7 @@ describe("Astro state-machine acceptance", () => {
     else {
       await controller.selectConversation("group:202");
       if (action === "reopen") {
-        vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ messages: [message("1013")] });
+        vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ revision: "1", messages: [message("1013")] });
         vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("1059")]), nextCursor: "1040" });
         await controller.selectConversation("group:101");
         expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({
@@ -246,7 +246,7 @@ describe("Astro state-machine acceptance", () => {
     expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 1, message: { id: "1015" } });
     const counts: number[] = [];
     const unsubscribe = controller.subscribe(() => counts.push(controller.getSnapshot().contacts[0].unread_count));
-    vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ messages: [message("1013")] });
+    vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ revision: "1", messages: [message("1013")] });
     vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [older]));
     await controller.selectConversation("group:101");
     unsubscribe();
@@ -846,53 +846,101 @@ describe("Astro state-machine acceptance", () => {
   });
 });
 
-it.each(["scroll", "extend"])("never republishes unchecked bubbles and verifies older IDs on demand (%s)", async mode => {
-  const rows = Array.from({ length: 300 }, (_, i) => message(String(i + 1), i + 1));
-  const latest = { ...page("101", rows.slice(-20)), nextCursor: "281" };
-  vi.mocked(transport.fetchMessages).mockResolvedValueOnce(latest)
-    .mockResolvedValueOnce({ ...page("101", rows.slice(0, 280)), hasMore: false, nextCursor: null });
-  await controller.loadConversation();
-  await controller.loadHistory();
-  await controller.selectConversation("group:202");
-  const store = rows.filter(row => row.id !== "242").map(row =>
-    row.id === "241" ? { ...row, content: "corrected" } : row);
-  const windows: string[][] = [];
-  vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
-    expect(url).toBe("/api/weibo/timeline");
-    const { ids, accountId, conversationKey } = JSON.parse(String(options.body));
-    windows.push(ids);
-    return Response.json({ ok: true, accountId, conversationKey, messages: store.filter(row => ids.includes(row.id)) });
-  });
-  const stale: string[] = [];
-  const view = () => controller.getSnapshot().conversations["group:101"];
-  const unsubscribe = controller.subscribe(() => {
-    if (controller.getSnapshot().selectedKey !== "group:101") return;
-    for (const row of view().messages) {
-      if (row.id === "242" || row.content === "message-241") stale.push(String(row.id));
+it.each(["scroll", "extend", "in-flight", "unstable", "second window", "search"])(
+  "never publishes stale local rows during re-entry (%s)", async mode => {
+    const rows = Array.from({ length: 300 }, (_, i) => message(String(i + 1), i + 1));
+    const latest = { ...page("101", rows.slice(-20)), nextCursor: "281" };
+    const fetch = vi.mocked(transport.fetchMessages);
+    fetch.mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ ...page("101", rows.slice(0, 280)), hasMore: false, nextCursor: null });
+    await controller.loadConversation();
+    await controller.loadHistory();
+    await controller.selectConversation("group:202");
+    const late = mode === "in-flight" || mode === "unstable" || mode === "second window";
+    const edit = mode === "second window" ? "31" : "241";
+    const remove = mode === "second window" ? "32" : "242";
+    const store = rows.filter(row => row.id !== remove).map(row =>
+      row.id === edit ? { ...row, content: "corrected" } : row);
+    let version = late ? 0 : 1;
+    let checks = 0;
+    const windows: string[][] = [];
+    const gate = deferred<void>();
+    const scope = { accountId: "test-account", conversationKey: "group:101" };
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body));
+      if (url === "/api/weibo/search") {
+        expect(body).toEqual({ ...scope, revisionOnly: true });
+        checks++;
+        return Response.json({ ...scope, ok: true, revision: String(version) });
+      }
+      expect(url).toBe("/api/weibo/timeline");
+      const ids: string[] = body.ids;
+      expect(body).toEqual({ ...scope, ids });
+      windows.push(ids);
+      const messages = (version === 0 ? rows : store).filter(row => ids.includes(String(row.id)));
+      const reply = Response.json({ ...scope, ok: true, revision: String(version), messages });
+      if (version === 0 && ids.includes(edit)) await gate.promise;
+      else if (mode === "unstable" && windows.length === 2) version++;
+      return reply;
+    });
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    const stale: string[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      for (const row of view().messages) {
+        if (row.id === remove || row.content === "message-" + edit) stale.push(String(row.id));
+      }
+    });
+    fetch.mockResolvedValueOnce(latest);
+    const pending = controller.selectConversation("group:101");
+    const release = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(windows.at(-1)).toContain(edit);
+      expect(view().messages.some(row => row.id === edit)).toBe(false);
+      if (mode !== "second window") {
+        await controller.acknowledge();
+        expect(transport.postRead).not.toHaveBeenCalled();
+      }
+      version++;
+      gate.resolve();
+    };
+    if (late && mode !== "second window") await release();
+    await pending;
+    expect(stale).toEqual([]);
+    expect(windows[0]).toEqual(rows.slice(40, 280).map(row => row.id));
+    await vi.advanceTimersByTimeAsync(4000);
+    if (mode === "unstable") {
+      expect(windows).toHaveLength(2);
+      expect(view().messages).toEqual(latest.messages);
+      expect(view().historyError).toContain("重试");
+      await controller.loadHistory();
+      expect(view().historyError).toBeUndefined();
     }
+    if (mode === "search") {
+      const refresh = vi.fn();
+      const before = view();
+      fetch.mockResolvedValueOnce({ ...page("101", [message("40")]), nextCursor: "40", searchCursor: null });
+      await controller.extendSearch("41", refresh);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(view()).toEqual(before);
+    }
+    const older = mode === "extend" ? controller.extendHistory() : controller.loadHistory();
+    if (mode === "second window") await release();
+    await older;
+    unsubscribe();
+    expect(stale).toEqual([]);
+    expect(windows).toHaveLength(mode === "unstable" ? 4 : late ? 3 : 2);
+    expect(checks).toBe(windows.length);
+    expect(view().messages).toEqual(store);
+    expect(view().hasMoreHistory).toBe(false);
   });
-  vi.mocked(transport.fetchMessages).mockResolvedValueOnce(latest);
-  await controller.selectConversation("group:101");
-  expect(stale).toEqual([]);
-  expect(view().messages.find(row => row.id === "241")?.content).toBe("corrected");
-  expect(windows).toHaveLength(1);
-  expect(windows[0].length).toBeLessThanOrEqual(240);
-  await vi.advanceTimersByTimeAsync(4000);
-  if (mode === "scroll") await controller.loadHistory();
-  else await controller.extendHistory();
-  unsubscribe();
-  expect(windows).toHaveLength(2);
-  expect(view().messages).toEqual(store);
-  expect(stale).toEqual([]);
-  expect(view().hasMoreHistory).toBe(false);
-});
+
 
 it("keeps an archived recall and its history cursor when switching back to an overlapping latest page", async () => {
   const recall = { ...message("98"), kind: "recalled" as const, hasRecallArchive: true, text: "captured original" };
   vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [recall]), nextCursor: "98" });
   await controller.loadHistory();
   await controller.selectConversation("group:202");
-  vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ messages: [recall] });
+  vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValueOnce({ revision: "1", messages: [recall] });
   vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", [message("1013"), message("1014")]), nextCursor: "1013" });
   await controller.selectConversation("group:101");
   const view = controller.getSnapshot().conversations["group:101"];
@@ -906,7 +954,7 @@ it("keeps a failed local read retryable through an empty poll without replaying 
   await controller.selectConversation("group:202");
   const restore = vi.spyOn(transport, "fetchTimelineWindow")
     .mockRejectedValueOnce(new Error("local read failed"))
-    .mockResolvedValueOnce({ messages: [{ ...message("98", 1), content: "corrected" }] });
+    .mockResolvedValueOnce({ revision: "1", messages: [{ ...message("98", 1), content: "corrected" }] });
   await controller.selectConversation("group:101");
   await vi.advanceTimersByTimeAsync(4000);
   const view = () => controller.getSnapshot().conversations["group:101"];
@@ -925,9 +973,9 @@ it("discards a late local read even after switching back to the very same group"
   const peer = page("202", [{ ...message("98", 1), content: "other group" }]);
   vi.mocked(transport.fetchMessages).mockResolvedValueOnce(peer);
   await controller.selectConversation("group:202");
-  const held = deferred<{ messages: WeiboMessage[] }>();
+  const held = deferred<{ revision: string; messages: WeiboMessage[] }>();
   const restore = vi.spyOn(transport, "fetchTimelineWindow").mockReturnValueOnce(held.promise)
-    .mockResolvedValueOnce({ messages: [] });
+    .mockResolvedValueOnce({ revision: "new", messages: [] });
   const first = controller.selectConversation("group:101");
   await vi.advanceTimersByTimeAsync(0);
   expect(restore).toHaveBeenCalledWith("test-account", "group:101", ["98"], expect.any(AbortSignal));
@@ -938,7 +986,7 @@ it("discards a late local read even after switching back to the very same group"
   const current = controller.getSnapshot();
   expect(current.conversations["group:101"].messages).toEqual([message("1013")]);
   expect(restore).toHaveBeenCalledTimes(2);
-  held.resolve({ messages: [message("98", 1)] });
+  held.resolve({ revision: "old", messages: [message("98", 1)] });
   await first;
   expect(controller.getSnapshot()).toBe(current);
 });
@@ -947,6 +995,18 @@ describe("Search-scoped history extension", () => {
   const olderPage = (label: string, size: number, cursor: string | null, hasMore = true): transport.MessagesResponse => ({
     ...page("101", Array.from({ length: size }, (_, offset) => message(`${label}-${offset}`, 1000 - offset))),
     hasMore, nextCursor: cursor,
+  });
+
+  it("extends from SQLite across a gap without overwriting the live cursor", async () => {
+    const refresh = vi.fn();
+    const before = controller.getSnapshot().conversations["group:101"];
+    const fetch = vi.mocked(transport.fetchMessages);
+    fetch.mockResolvedValueOnce({ ...olderPage("first", 5, "36"), searchCursor: "12" })
+      .mockResolvedValueOnce({ ...olderPage("second", 2, "10"), searchCursor: null });
+    await controller.extendSearch("41", refresh);
+    expect(fetch.mock.calls.slice(1).map(([params]) => params.maxMid)).toEqual(["41", "12"]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().conversations["group:101"]).toEqual(before);
   });
 
   it("pages until the requested message count is appended, then stops", async () => {

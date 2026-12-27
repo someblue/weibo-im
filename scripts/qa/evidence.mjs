@@ -29,7 +29,7 @@ export function validateService(e, meta, row) {
   const validPort = n => Number.isInteger(n) && n >= 49152 && n <= 65535;
   check(e?.run === meta.id && e.revision === meta.revision && e.version === meta.version &&
     e.platform === native(row.platform) && buildId(e.buildId) && /^v\d+\.\d+\.\d+$/.test(e.node) &&
-    Number(e.node.slice(1).split(".")[0]) >= 22 && e.schema === 17 &&
+    Number(e.node.slice(1).split(".")[0]) >= 22 && e.schema === 18 &&
     Array.isArray(e.ports) && e.ports.length === 2 && e.ports.every(validPort) && e.ports[0] !== e.ports[1] &&
     e.whoami === "exit 4 SESSION_MISSING" && e.concurrentOwners === 2 &&
     ["crossTargetRefused", "reboundRefused", "isolatedStoreProbe", "survivorRechecked", "cleanedPair"]

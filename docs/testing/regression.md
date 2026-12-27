@@ -147,7 +147,7 @@
 | notify.mute | ab | ui:NotificationToast test:e2e/notification-toast | A 切换私聊及全局免打扰，B 发普通消息与群关键词对照；恢复后在约定条数内核提醒，缩窄、滚动并关闭。另核数值提及 | 静音时普通消息仍可读；本人不自提醒；最新提醒与关闭按钮可见；对照 数值提及标识保留 | 分状态记录应用内、系统、声音和未读 |
 | notify.local | ab | ui:DesktopReminderEditor ui:MemberPicker api:weibo/group-members test:group-notifications | 群设置选全部再静音，清例外，按昵称选 B 等多人再移除。分轮只保留成员、大小写关键词、提及开关，B 发命中及对照并重开。提及单独用固定输入 | 清空后普通消息静音；仅指定成员和关键词命中提醒；其他群和 B 不变；重开规则与开关保留；对照 提及按独立开关判定 | 每轮规则、命中数和对照 |
 | notify.cloud | ab | ui:GroupNotificationSettings api:weibo/group-notifications test:group-notification-route test:e2e/group-notifications | 打开微博账号通知设置，依次保存全部、免打扰、自定义特别提醒和具备资格的类型，清空子项。重开及同账号手机核对，查看扫码管理入口，断网重读 | 实际可选项随群资格；空自定义转免打扰；服务回读类型集合一致；手机差异独记；本机名单不被覆盖；B 设置不变 | 桌面与手机回读、失败提示 |
-| notify.special | ab | test:group-notices +test:controller +test:history-upgrade +api:weibo/poll +test:domain-im | 在获准 G 设置特别提醒，B 发关键词与普通对照，核通知中心及重开结果。另以 controller、group-notices 复核数值提及、红包和空降类型 | 命中实际提醒一次；普通对照仍静音；重开不重报；对照 数值 at=1 徽标、正文昵称渲染与规则提示（含昵称回退）分别核，at=0 且无昵称不触发，类型开关生效；对照 结构化红包和空降只认相应类型，摘要与正文不双报 | 命中、对照及分类型次数，实测与离线分列 |
+| notify.special | ab | test:group-notices +test:controller +test:history-upgrade +api:weibo/poll +test:domain-im | 在获准 G 设置特别提醒，B 发关键词与普通对照，核通知中心及重开结果。另以固定消息分开核正文高亮、提及角标、规则与通知 | 命中实际提醒一次；普通对照仍静音；重开不重报；对照 正文匹配 @本人昵称可高亮，不据此认定提及或通知；对照 从无角标起分别核未读群消息，数值 at=1 点亮提及角标，at=0 时昵称文本不点亮角标；对照 成员或关键词独立命中可触发特别提醒，不算数值提及；对照 在自定义规则下允许通知并排除其他命中，数值提及开关启用时实报一次，关闭时不报；对照 结构化红包和空降只认相应类型，类型开关生效，摘要与正文不双报 | 高亮、角标、规则命中与分类型通知次数，实测与离线分列 |
 | notify.banner | ab | ui:GroupSettings api:weibo/banner-filter test:banner-filter test:e2e/banner-menu | 从列表右键进入群设置，勾选类别，再右键横幅复制并隐藏模板或编号，预览示例后取消再确认，撤销并重启 | 本群同类横幅、提醒与本机未读一起排除；其他类别、群及 B 不变；撤销恢复 | 过滤前后示例和计数 |
 
 ## backup 备份、换机与升级

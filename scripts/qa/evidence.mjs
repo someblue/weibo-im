@@ -60,7 +60,7 @@ export function frozenPackages(meta) {
     "生产来源、签名或冻结作业不符");
   const seal = digest([ticket.manifest, ticket.bundle, ticket.job, ticket.bytes, ticket.zip]);
   const expected = new Map(), jobs = new Set([batch.signer, ticket.job]), artifacts = new Set([ticket.bundle]);
-  const packages = new Set(), runtimes = new Set();
+  const payloads = new Set(), runtimes = new Set();
   for (const platform of platforms) {
     const mac = platform.startsWith("mac-");
     const arch = mac && platform === "mac-x64" ? "x86_64" : platform.split("-")[1];
@@ -80,15 +80,16 @@ export function frozenPackages(meta) {
     jobs.add(id.job);
     artifacts.add(artifact.id);
     runtimes.add(id.runtime);
+    // Windows installs and updates with one EXE. Each Mac ships two distinct files.
     for (const ext of mac ? [".dmg", ".app.tar.gz"] : [".exe"]) {
       const file = files[base + ext], asset = batch.assets[base + ext];
       check(number(file.bytes) && hex(file.sha256) && file.bytes === asset.bytes && file.sha256 === asset.sha256,
         "原件与汇总清单不符");
+      check(!payloads.has(file.sha256), "安装或更新载荷复用");
+      payloads.add(file.sha256);
     }
     const key = base + (mac ? ".dmg" : ".exe");
     const file = files[key];
-    check(!packages.has(file.sha256), "安装包跨平台复用");
-    packages.add(file.sha256);
     expected.set(platform, { name: key, bytes: file.bytes, package: file.sha256, manifest: id.runtime, buildId: id.buildId });
   }
   return { seal, manifest: ticket.manifest, expected };

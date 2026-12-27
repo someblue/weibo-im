@@ -382,7 +382,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
     "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
     "list4 read7 race4 body4 menu4 history5 load4 gap8 logs3 search5 trace4",
     "edit5 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
-    "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special5 banner3",
+    "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special8 banner3",
     "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",
     "find4 shell3 mac2 npm2 custom3 options4 ask5 cite4 permission5 history4 handoff3",
   ];
@@ -576,6 +576,25 @@ test("sibling plans bind actor, package and target, and report a failure despite
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /重复来源/);
   assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
+});
+
+test("six distinct frozen payloads cover four installers and four updates, counting each EXE once", t => {
+  const { batch, original, ticket, ticketFile } = packages(t);
+  const meta = { revision: ticket.sha, version: ticket.tag.slice(1) };
+  const files = Object.values(batch.packages).flatMap(p => Object.keys(p.files));
+  assert.equal(files.length, 6);
+  assert.equal(frozenPackages(meta).expected.size, 4);
+  // Even a matching test ticket and matching per-job summaries must not bless a reused payload.
+  for (const [i, target] of files.entries()) {
+    for (const source of files.slice(0, i)) {
+      const changed = structuredClone(batch);
+      const producer = Object.values(changed.packages).find(p => Object.hasOwn(p.files, target));
+      producer.files[target] = changed.assets[target] = changed.assets[source];
+      put(original, changed);
+      put(ticketFile, { ...ticket, manifest: hash(readFileSync(original)) });
+      assert.throws(() => frozenPackages(meta), /载荷复用/, source + " -> " + target);
+    }
+  }
 });
 
 test("a management round binds actual installer and runtime bytes to an independent freeze", t => {

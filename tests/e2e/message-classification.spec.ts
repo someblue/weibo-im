@@ -93,8 +93,9 @@ test("reopening a group shows corrected history and archived recalls beyond the 
   const latest = Array.from({ length: 20 }, (_, index) => ({
     id: String(9105 + index), time: 1700000550 + index, kind: "chat", content: "后续消息",
   }));
-  const current = CLASSIFICATION_MESSAGES.messages.filter(row => row.id !== "9102").map(row =>
-    row.id === "9101" ? { ...row, text: "更正后", content: "更正后" } : row);
+  const original = [...CLASSIFICATION_MESSAGES.messages.slice(0, 4), ...latest];
+  const current = original.filter(row => row.id !== "9102" && row.id !== "9114").map(row =>
+    row.id === "9101" || row.id === "9113" ? { ...row, text: "更正后", content: "更正后" } : row);
   let checks = 0, windows = 0;
   await page.route("**/api/weibo/search", route => {
     const body = route.request().postDataJSON();
@@ -107,7 +108,7 @@ test("reopening a group shows corrected history and archived recalls beyond the 
     // A local write committed while the first window was in flight.
     const stale = ++windows === 1;
     return route.fulfill({ json: { ok: true, accountId, conversationKey, revision: stale ? "old" : "current",
-      messages: (stale ? CLASSIFICATION_MESSAGES.messages : current).filter(row => ids.includes(row.id)) } });
+      messages: (stale ? original : current).filter(row => ids.includes(row.id)) } });
   });
   await page.route("**/api/weibo/messages?**", route => {
     if (new URL(route.request().url()).searchParams.get("id") !== "101") return route.fallback();
@@ -117,9 +118,13 @@ test("reopening a group shows corrected history and archived recalls beyond the 
     const stale: string[] = [];
     const observer = new MutationObserver(() => {
       const pane = document.querySelector('[data-testid="message-pane"][data-conversation-key="group:101"]');
-      const first = pane?.querySelector('[data-testid="message-9101"]');
-      if (first && !first.textContent?.includes("更正后")) stale.push("9101");
-      if (pane?.querySelector('[data-testid="message-9102"]')) stale.push("9102");
+      for (const id of ["9101", "9113"]) {
+        const item = pane?.querySelector('[data-testid="message-' + id + '"]');
+        if (item && !item.textContent?.includes("更正后")) stale.push(id);
+      }
+      for (const id of ["9102", "9114"]) {
+        if (pane?.querySelector('[data-testid="message-' + id + '"]')) stale.push(id);
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     return { observer, stale };
@@ -128,6 +133,8 @@ test("reopening a group shows corrected history and archived recalls beyond the 
   await expect(page.getByTestId("message-9124")).toBeAttached();
   await expect(page.getByTestId("message-9101")).toContainText("更正后");
   await expect(page.getByTestId("message-9102")).toHaveCount(0);
+  await expect(page.getByTestId("message-9113")).toContainText("更正后");
+  await expect(page.getByTestId("message-9114")).toHaveCount(0);
   expect([windows, checks]).toEqual([2, 2]);
   expect(await oldRows.evaluate(({ observer, stale }) => { observer.disconnect(); return stale; })).toEqual([]);
   await row.scrollIntoViewIfNeeded();

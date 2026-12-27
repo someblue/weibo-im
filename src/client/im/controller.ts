@@ -884,27 +884,43 @@ export class ImController {
         hasMore: keepTail ? tail.hasMore : result.hasMore,
         savedHistory: overlap && !reopening ? cached?.savedHistory : undefined,
       };
-      let messages = mergeMessages(overlap && cached ? cached.messages : [], result.messages);
+      let head = result.messages;
+      let messages: WeiboMessage[];
       let historyError: string | undefined;
-      if (ids.length) {
+      if (reopening && headIds.size) {
+        // The GET may have become stale while the local read was in flight.
+        // Project its IDs and the adjoining history in one bounded snapshot.
         const saved = { ids, nextCursor: history.nextCursor, hasMore: history.hasMore };
         try {
-          const restored = await this.restoreHistory(key, saved, request.signal);
+          const restored = await this.restoreHistory(key, { ...saved, ids: [...ids, ...headIds] }, request.signal);
           if (!current()) return;
-          messages = mergeMessages(messages, restored.messages);
+          messages = mergeMessages([], restored.messages);
+          head = messages.filter(row => headIds.has(getMessageId(row)));
           history.savedHistory = restored.savedHistory;
           history.nextCursor = restored.nextCursor;
           history.hasMore = restored.hasMore;
         } catch (error) {
           if (!current()) return;
           if (isIdentityFailure(error)) throw error;
-          // Keep the verified latest page readable. Retry only the failed local read.
+          // Try just the head once as a separate bounded window. If even
+          // that cannot be verified, retain the IDs for an explicit retry.
+          try {
+            if (!ids.length || headIds.size > MESSAGE_RENDER_WINDOW_SIZE) throw error;
+            const fresh = await transport.fetchTimelineWindow(this.snapshot.accountId, key, [...headIds], request.signal);
+            if (!current()) return;
+            head = messages = mergeMessages([], fresh.messages);
+          } catch (failure) {
+            if (!current()) return;
+            if (isIdentityFailure(failure)) throw failure;
+            this.patchView(key, { loading: false, error: this.handleFailure(failure), savedHistory: reopening });
+            return;
+          }
           historyError = this.handleFailure(error);
           history.savedHistory = saved;
-          history.nextCursor = result.nextCursor ?? getMessageId(messages[0]);
+          history.nextCursor = result.nextCursor ?? ids[ids.length - 1];
           history.hasMore = true;
         }
-      }
+      } else messages = mergeMessages(overlap && cached ? cached.messages : [], head);
       this.latestPageVerified = verifiesLatestPage(result.upstream);
       this.publish({ messagesUpstream: result.upstream });
       const active = this.snapshot.conversations[key];
@@ -914,11 +930,11 @@ export class ImController {
       for (const item of active.pendingPreviews ?? []) {
         if (!item.message.summaryOnly && (!target || newerThan(item.id, target))) target = item.id;
       }
-      this.patchView(key, { messages, loading: false, awaitingBodyId: pendingBody(target, result.messages, result.upstream),
-        unreadPreviewId: pendingBody(active.unreadPreviewId, result.messages, result.upstream),
+      this.patchView(key, { messages, loading: false, awaitingBodyId: pendingBody(target, head, result.upstream),
+        unreadPreviewId: pendingBody(active.unreadPreviewId, head, result.upstream),
         pendingPreviews: handOffPreviews(active.pendingPreviews, messages),
         pollGap, pollAfter: pollGap ? cached?.pollAfter :
-          (result.upstream.status === "ok" ? newestId(result.messages) : undefined) ?? result.nextCursor ?? undefined,
+          (result.upstream.status === "ok" ? newestId(head) : undefined) ?? result.nextCursor ?? undefined,
         savedHistory: history.savedHistory, hasMoreHistory: history.hasMore, nextCursor: history.nextCursor, historyError,
         openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });

@@ -338,6 +338,17 @@ class EmbeddedIdentity(unittest.TestCase):
                         c.check_payload(b"fixture",platform,identity)
 
             check()
+            for malformed in (b"{", b"null", b"[]"):
+                with self.subTest(platform=platform, malformed=malformed), patch.dict(files,{root+"manifest.json":malformed}), \
+                        patch.dict(identity,runtime=c.digest(malformed)), self.assertRaises(ValueError):
+                    check()
+            # Rebind the digest so only the presence of a QA field distinguishes these packages.
+            for markers in ({"qaSlot":"slot", "qaPort":51000}, {"qaSlot":"slot"}, {"qaPort":51000},
+                            {"qaSlot":""}, {"qaPort":0}, {"qaSlot":None}, {"qaPort":False}):
+                altered = gh.encode({**gh.parse(files[root+"manifest.json"]), **markers})
+                with self.subTest(platform=platform, markers=markers), patch.dict(files,{root+"manifest.json":altered}), \
+                        patch.dict(identity,runtime=c.digest(altered)), self.assertRaisesRegex(ValueError,"QA runtime"):
+                    check()
             for key in ("MacOS/weibo-im" if mac else "weibo-im.exe", root+("node" if mac else "node.exe")):
                 with self.subTest(platform=platform,file=key), patch.dict(files,{key:opposite[key]}), \
                         self.assertRaisesRegex(ValueError,"architecture"):
@@ -1120,6 +1131,16 @@ class Rehearsal(unittest.TestCase):
         self.assertIn("needs.plan.outputs.ready == 'yes' && github.run_attempt == '2'",new)
         self.assertNotIn("contents: write",old)
         windows = Path(".github/workflows/windows.yml").read_text()
+        build = Path("scripts/build-desktop.mjs").read_text()
+        guard = build.index('"scripts/release/identity.mjs", "--check-runtime", "src-tauri/runtime/manifest.json"')
+        self.assertLess(build.index('"@tauri-apps/cli/tauri.js"'), guard)
+        self.assertLess(guard, build.index('"scripts/sign-desktop.mjs"'))
+        mac = Path("scripts/package-macos.sh").read_text()
+        self.assertLess(mac.index('--check-runtime "$runtime/manifest.json"'), mac.index("hdiutil create"))
+        mounted = mac.index('--check-runtime "$mount/Weibo IM.app/Contents/Resources/runtime/manifest.json"')
+        self.assertLess(mac.index("hdiutil attach"), mounted)
+        self.assertLess(mounted, mac.index('"$mount/Weibo IM.app/Contents/MacOS/weibo-im" &'))
+        self.assertLess(mounted, mac.index("pnpm test:desktop"))
         for producer in (old,windows):
             self.assertIn("SOURCE_SHA: ${{ inputs.source }}", producer)
             self.assertIn("node scripts/release/identity.mjs", producer)

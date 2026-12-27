@@ -22,6 +22,7 @@ case "$mode" in
     : "${GITHUB_REPOSITORY:?}" "${RELEASE_TAG:?}"
     [[ "$RELEASE_TAG" == "v$version" && -z "${APPLE_SIGNING_IDENTITY:-}" &&
        -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]
+    node scripts/release/identity.mjs --check-runtime "$runtime/manifest.json"
     codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
     ;;
   candidate|preview) ;;
@@ -85,6 +86,9 @@ attached_id=$(stat -f '%d:%i' "$mount") || exit 1
 volume_id=$attached_id
 codesign --verify --deep --strict "$mount/Weibo IM.app"
 [[ $(readlink "$mount/Applications") == /Applications ]]
+if [[ "$mode" == release-adhoc ]]; then
+  node scripts/release/identity.mjs --check-runtime "$mount/Weibo IM.app/Contents/Resources/runtime/manifest.json"
+fi
 if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
   # An ephemeral macOS runner can start the exact mounted application on its production port.
   curl -fsS --max-time 1 http://127.0.0.1:43183/api/desktop/health >/dev/null 2>&1 && exit 1

@@ -385,6 +385,8 @@ def check_payload(data, platform, identity):
                 and info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version, "wrong Mac app")
     raw = files[root + "manifest.json"]
     meta = parse(raw)
+    require(isinstance(meta, dict), "invalid embedded manifest")
+    require("qaSlot" not in meta and "qaPort" not in meta, "QA runtime in production package")
     require(digest(raw) == identity["runtime"] and meta["platform"] == identity["platform"] == platform
             and meta["revision"] == identity["revision"] and meta["dirty"] is False
             and meta["buildId"] == identity["buildId"] == files[root + build].decode("ascii").strip()

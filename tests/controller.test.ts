@@ -942,10 +942,111 @@ it.each(["scroll", "extend", "in-flight", "unstable", "churn", "second window", 
     await older;
     unsubscribe();
     expect(stale).toEqual([]);
-    expect(windows).toHaveLength(mode === "churn" ? 6 : mode === "unstable" ? 5 : late ? 3 : 2);
+    if (mode === "second window") expect(windows.map(ids => ids[0])).toEqual(["61", "1", "1", "61"]);
+    else expect(windows).toHaveLength(mode === "churn" ? 6 : mode === "unstable" ? 5 : late ? 3 : 2);
     expect(checks).toBe(windows.length);
     expect(view().messages).toEqual(store);
     expect(view().hasMoreHistory).toBe(false);
+  });
+
+it.each(["scroll", "extend", "retry", "churn", "contact", "quote", "late poll"])(
+  "keeps a re-entry batch consistent with already observed changes (%s)", async mode => {
+    const quote = mode === "quote";
+    const rows = Array.from({ length: quote ? 301 : 300 }, (_, i) => message(String(i + 1), i + 1))
+      .filter(row => !quote || row.id !== "65");
+    const reply = rows.find(row => row.id === "69")!;
+    if (quote) reply.quote = { id: "65", text: "original", sender: "" };
+    const latest = { ...page("101", rows.slice(-20)), nextCursor: quote ? "282" : "281" };
+    const fetch = vi.mocked(transport.fetchMessages);
+    fetch.mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ ...page("101", rows.slice(0, -20)), hasMore: false, nextCursor: null });
+    await controller.loadConversation();
+    await controller.loadHistory();
+    await controller.selectConversation("group:202");
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    const held = deferred<void>();
+    const windows: string[][] = [];
+    let version = 0;
+    const edit = quote ? "51" : "241";
+    const recall = quote ? "53" : mode === "contact" ? "300" : "243";
+    const changed = rows.filter(row => quote || mode === "contact" || row.id !== "242").map(row =>
+      row.id === recall ? { ...row, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true } :
+      row.id === edit && mode !== "contact" ? { ...row, content: "corrected" } : row);
+    if (quote) changed.splice(64, 0, message("65", 65));
+    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+      const { accountId, conversationKey, ids, revisionOnly } = JSON.parse(String(options.body));
+      const scope = { accountId, conversationKey, ok: true, revision: String(version) };
+      if (revisionOnly) {
+        // The last verification has already read its response when a newer
+        // contact or exact quote page reaches the controller.
+        if (!version && (mode === "contact" || (quote && windows.length === 2))) await held.promise;
+        return Response.json(scope);
+      }
+      windows.push(ids);
+      if (mode === "churn" && [4, 6].includes(windows.length)) scope.revision = String(++version);
+      const response = Response.json({ ...scope, messages: (version ? changed : rows).filter(row => ids.includes(row.id)) });
+      if (!quote && mode !== "contact" && windows.length === 2) version++;
+      if (mode === "retry" && windows.length === 4) return new Response(null, { status: 503 });
+      return response;
+    });
+    const stale: string[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      const messages = view().messages;
+      if (mode !== "contact" && messages[0]?.id !== "1") return;
+      for (const row of messages) {
+        if ((row.id === recall && !row.isRecalled) || (mode !== "contact" &&
+          (row.content === "message-" + edit || (!quote && row.id === "242")))) stale.push(String(row.id));
+      }
+    });
+    fetch.mockResolvedValueOnce(latest);
+    const opening = controller.selectConversation("group:101");
+    if (mode === "contact") {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(windows).toHaveLength(1);
+      version++;
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [{ ...contacts[0], message: changed.at(-1)! }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+      held.resolve();
+    }
+    await opening;
+    const anchor = view().messages[0];
+    const poll = deferred<transport.PollResponse>();
+    if (mode === "late poll") {
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+      await vi.advanceTimersByTimeAsync(4000);
+    }
+    const older = mode === "extend" ? controller.extendHistory() : controller.loadHistory();
+    if (quote) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(windows[1]).toContain("51");
+      version++;
+      vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
+        .mockResolvedValueOnce({ messages: changed.slice(45, 65) });
+      expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("65");
+      held.resolve();
+    }
+    await older;
+    if (mode === "late poll") {
+      poll.resolve({ ok: true, accountId: "test-account", conversationKey: "group:101",
+        newMessages: rows.slice(240, 243), upstream: upstreamOk });
+    }
+    if (mode === "retry" || mode === "churn") {
+      expect(view().historyError).toBeTruthy();
+      expect(view().nextCursor).toBe("61");
+      expect(view().messages[0]).toBe(anchor);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(windows).toHaveLength(mode === "retry" ? 4 : 6);
+      await controller.loadHistory();
+    }
+    await vi.advanceTimersByTimeAsync(8000);
+    unsubscribe();
+    expect(stale).toEqual([]);
+    expect(view().messages).toEqual(changed);
+    expect(view().messages.find(row => row.id === anchor.id)).toBe(anchor);
+    expect(view()).toMatchObject({ hasMoreHistory: false, nextCursor: null, pollAfter: quote ? "301" : "300" });
+    expect(windows.every(ids => ids.length <= 240)).toBe(true);
+    expect(transport.postRead).not.toHaveBeenCalled();
   });
 
 it("rechecks later windows after an interrupted 1000-row restore and preserves the mounted rows", async () => {
@@ -992,10 +1093,11 @@ it("rechecks later windows after an interrupted 1000-row restore and preserves t
   for (let i = 0; i < 4; i++) await controller.loadHistory();
   await vi.advanceTimersByTimeAsync(4000);
   unsubscribe();
-  expect(windows.map(ids => ids[0])).toEqual(["761", "521", "521", "281", "41", "41", "1"]);
+  expect(windows.map(ids => ids[0])).toEqual(["761", "521", "521", "281", "41", "41", "281", "1"]);
   expect(windows.every(ids => ids.length <= 240)).toBe(true);
   expect(stale).toEqual([]);
   expect(view().messages.find(row => row.id === anchor.id)).toBe(anchor);
+  expect(view().verifyHistoryMoves).toBe(true);
   expect(view().messages).toEqual(store);
   expect(view().hasMoreHistory).toBe(false);
 });

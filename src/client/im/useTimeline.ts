@@ -82,7 +82,7 @@ function readingWindow(rows: WeiboMessage[], changes: Changes, target: WindowTar
 /** The tail remains owned by live sync. A reader can visit another continuous
  * interval without changing that tail, its cursor, or the search corpus. */
 export function useTimeline(accountId: string, key: string | null, live: WeiboMessage[], hasOlder: boolean,
-  reconcileSearchWindow: ReconcileSearchWindow, filter?: BannerFilter) {
+  reconcileSearchWindow: ReconcileSearchWindow, filter?: BannerFilter, verifyHistoryMoves = false) {
   const [visitedHead, setVisitedHead] = useState<string | undefined>();
   const latestId = live.length ? getMessageId(live[live.length - 1]) : undefined;
   const [page, setPage] = useState<TimelinePage | null>(null);
@@ -90,6 +90,9 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
   // Popping the last frame still leaves unverified cached neighbours. This
   // pane is keyed by account and conversation, including after search closes.
   const [hasSearchVisit, setHasSearchVisit] = useState(false);
+  // A changed re-entry revision invalidates unmounted neighbours too.
+  // Validate them on demand using the same path as a search return.
+  const verifyMoves = hasSearchVisit || verifyHistoryMoves;
   const [loading, setLoading] = useState<"older" | "newer" | null>(null);
   const [error, setError] = useState<"older" | "newer" | WindowMove | null>(null);
   const [failedReturn, setFailedReturn] = useState<ReturnTarget | null>(null);
@@ -147,7 +150,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
   // it a frame later. Share cancellation with visits, returns and retries.
   const moveWindow = useCallback(async (move: WindowMove, end: string, revealId: string | undefined,
     commit: (end: string | null, window?: WeiboMessage[]) => void) => {
-    if (!hasSearchVisit) return commit(end);
+    if (!verifyMoves) return commit(end);
     if (request.current) return;
     const task = new AbortController();
     request.current = task;
@@ -159,7 +162,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     } finally {
       if (request.current === task) request.current = null;
     }
-  }, [refreshVisible, hasSearchVisit]);
+  }, [refreshVisible, verifyMoves]);
 
   const restoreWindow = useCallback(async (source: TimelinePage | null, target: WindowTarget, signal: AbortSignal) => {
     const { messages, window, changes, id, endMessageId } = await readWindow(source?.messages ?? live, target, signal);
@@ -257,7 +260,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     request.current = task;
     try {
       let { page, position } = frame;
-      if (hasSearchVisit) {
+      if (verifyMoves) {
         const restored = await restoreWindow(page, position, task.signal);
         if (task.signal.aborted) return;
         if (toLatest) return position;
@@ -283,6 +286,6 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
 
   const hasArrivals = !!visitedHead && latestId !== visitedHead;
   const returnLabel = stack.length === 0 ? null : stack.at(-1)?.position.fromSearch ? "返回原位置" : "返回引用处";
-  return { page, hasArrivals, visit, back, latest, returnLabel, failedReturn, hasSearchVisit, refreshVisible,
+  return { page, hasArrivals, visit, back, latest, returnLabel, failedReturn, verifyMoves, refreshVisible,
     extend, moveWindow, loading, error, cancel };
 }

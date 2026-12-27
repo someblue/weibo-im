@@ -10,6 +10,7 @@ import {
   getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled, MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
 import { parseMessageContent } from "@/domain/im/message-content";
+import { areStructurallyEqual } from "@/domain/im/structural-equality";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
@@ -22,11 +23,13 @@ import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
 type UnreadPreview = { id: string; message: WeiboMessage; hasMention: boolean; countedByContact?: true };
 
 /** Older IDs to check locally before resuming the original history cursor. */
-type SavedHistory = { ids: string[]; nextCursor: string | null; hasMore: boolean };
+type SavedHistory = { ids: string[]; nextCursor: string | null; hasMore: boolean; revision?: string };
 
 export interface ConversationViewState {
   messages: WeiboMessage[];
   savedHistory?: SavedHistory;
+  /** A revision changed with older restored windows still outside the DOM. */
+  verifyHistoryMoves?: boolean;
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
@@ -297,6 +300,7 @@ export class ImController {
   private displaySnapshot = this.snapshot;
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
+  private restoring?: { ids: Set<string>; invalidated: boolean };
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
   private recheckReadAfterPoll = false;
@@ -437,6 +441,7 @@ export class ImController {
 
   private cancelSelection() {
     this.generation += 1;
+    this.restoring = undefined;
     this.latestPageVerified = false;
     this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
@@ -575,6 +580,9 @@ export class ImController {
       const active = selectedKey && conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
+        if (this.restoring && preview && !areStructurallyEqual(preview.message, existing.get(getContactConversationKey(preview))?.message)) {
+          this.observeRow(getMessageId(preview.message));
+        }
         const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
         const observed = groupPreview(preview);
         if (active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
@@ -734,7 +742,7 @@ export class ImController {
       const tail = view.savedHistory ?? { ids: [], nextCursor: view.nextCursor, hasMore: view.hasMoreHistory };
       const ids = [...new Set([...tail.ids, ...view.messages.map(getMessageId)])];
       views = { ...views, [key]: { ...view, messages: [], loading: true, nextCursor: null,
-        hasMoreHistory: false, savedHistory: { ...tail, ids } } };
+        hasMoreHistory: false, savedHistory: { ...tail, ids }, verifyHistoryMoves: false } };
     }
     this.publish({ selectedKey: key, contacts: this.displaySnapshot.contacts, conversations: views });
   }
@@ -795,9 +803,11 @@ export class ImController {
           backfillRevision: (view.backfillRevision ?? 0) + 1,
         });
       },
-      probe: (id, upstream, resolveReply) => {
+      probe: async (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
-        return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);
+        const result = await transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);
+        if (current()) for (const row of result.messages) this.observeRow(getMessageId(row));
+        return result;
       },
     });
   };
@@ -807,6 +817,7 @@ export class ImController {
     if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key || !view) return;
     // A concurrent poll can have replaced a row since the window read began.
     if (view.messages.some(row => changes.has(row))) {
+      for (const row of changes.keys()) this.observeRow(getMessageId(row));
       this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
     }
   };
@@ -819,6 +830,7 @@ export class ImController {
     const view = this.snapshot.conversations[key];
     if (!this.running || epoch !== this.sessionEpoch || !view) return;
     if (this.snapshot.selectedKey === key) {
+      this.observeRow(messageId);
       this.requests.get("poll")?.abort();
       this.schedulePoll();
     }
@@ -838,16 +850,49 @@ export class ImController {
     void this.refreshContacts();
   };
 
-  private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal) {
+  // A revision response can itself be in transit when another operation
+  // delivers a newer projection. Only invalidate the active batch it touches.
+  private observeRow(id: string) {
+    if (this.restoring?.ids.has(id)) this.restoring.invalidated = true;
+  }
+
+  private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal, mounted?: WeiboMessage[]) {
     const ids = saved.ids.slice(-MESSAGE_RENDER_WINDOW_SIZE);
-    const { messages } = await transport.fetchTimelineWindow(this.snapshot.accountId, key, ids, signal);
+    const account = this.snapshot.accountId;
     const remaining = saved.ids.length - ids.length;
-    return {
-      messages,
-      savedHistory: remaining ? { ...saved, ids: saved.ids.slice(0, remaining) } : undefined,
-      hasMore: !!remaining || saved.hasMore,
-      nextCursor: remaining ? ids[0] : saved.nextCursor,
-    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted();
+      const live = this.snapshot.conversations[key].messages;
+      const adjacent = (mounted ?? live).slice(0, MESSAGE_RENDER_WINDOW_SIZE);
+      const previousIds = adjacent.map(getMessageId);
+      const read = { ids: new Set([...ids, ...previousIds]), invalidated: false };
+      this.restoring = read;
+      try {
+        const { messages, revision } = await transport.fetchTimelineWindow(account, key, ids, signal);
+        if (read.invalidated) continue;
+        // The new batch is consistent by itself. If the conversation changed,
+        // join it only to a window verified at that very same revision.
+        const changes = new Map<WeiboMessage, WeiboMessage | null>();
+        if (adjacent.length && saved.revision !== revision) {
+          const previous = await transport.fetchTimelineWindow(account, key, previousIds, signal);
+          if (read.invalidated || previous.revision !== revision) continue;
+          const fresh = new Map(previous.messages.map(row => [getMessageId(row), row]));
+          for (const row of adjacent) {
+            const next = fresh.get(getMessageId(row));
+            if (!areStructurallyEqual(row, next)) changes.set(row, next ?? null);
+          }
+        }
+        return {
+          messages, revision, changes, verifyHistoryMoves: saved.revision !== revision && live.length > adjacent.length,
+          savedHistory: remaining ? { ...saved, revision, ids: saved.ids.slice(0, remaining) } : undefined,
+          hasMore: !!remaining || saved.hasMore,
+          nextCursor: remaining ? ids[0] : saved.nextCursor,
+        };
+      } finally {
+        if (this.restoring === read) this.restoring = undefined;
+      }
+    }
+    throw new Error("本地消息已更新，请重试");
   }
 
   loadConversation = async () => {
@@ -906,9 +951,10 @@ export class ImController {
           // that cannot be verified, retain the IDs for an explicit retry.
           try {
             if (!ids.length || headIds.size > MESSAGE_RENDER_WINDOW_SIZE) throw error;
-            const fresh = await transport.fetchTimelineWindow(this.snapshot.accountId, key, [...headIds], request.signal);
+            const fresh = await this.restoreHistory(key, { ...saved, ids: [...headIds] }, request.signal);
             if (!current()) return;
             head = messages = mergeMessages([], fresh.messages);
+            history.savedHistory = { ...saved, revision: fresh.revision };
           } catch (failure) {
             if (!current()) return;
             if (isIdentityFailure(failure)) throw failure;
@@ -916,7 +962,6 @@ export class ImController {
             return;
           }
           historyError = this.handleFailure(error);
-          history.savedHistory = saved;
           history.nextCursor = result.nextCursor ?? ids[ids.length - 1];
           history.hasMore = true;
         }
@@ -968,6 +1013,7 @@ export class ImController {
       // An upstream page can extend well past the missing interval. Leave
       // older rows to normal paging, even if they were not mounted before.
       const recovered = result.messages.filter(message => newerThan(getMessageId(message), after));
+      for (const row of recovered) this.observeRow(getMessageId(row));
       const messages = mergeMessages(active.messages, recovered);
       // Leave evidence of the join to the next scheduled poll. Never move
       // the older history cursor or issue a second poll from the retry.
@@ -980,17 +1026,34 @@ export class ImController {
     }
   };
 
-  private async olderPage(key: string, cursor: string, signal: AbortSignal, count?: number, searchExtension = false) {
+  private async olderPage(key: string, cursor: string, signal: AbortSignal,
+    { count, searchExtension = false, mounted }: { count?: number; searchExtension?: boolean; mounted?: WeiboMessage[] }) {
     const saved = this.snapshot.conversations[key].savedHistory;
     // A local batch advances by consuming IDs. Only a repeated server cursor
     // signals a stalled page, including when retrying the first local read.
-    if (saved && !searchExtension) return { ...await this.restoreHistory(key, saved, signal), upstream: undefined, searchCursor: undefined };
+    if (saved && !searchExtension) return { ...await this.restoreHistory(key, saved, signal, mounted), upstream: undefined, searchCursor: undefined };
     const result = await transport.fetchMessages({ ...parseConversationKey(key), maxMid: cursor,
       count, signal, searchExtension, expectedAccountId: this.snapshot.accountId });
-    return { ...result, hasMore: result.hasMore && result.nextCursor !== cursor, savedHistory: undefined };
+    return { ...result, hasMore: result.hasMore && result.nextCursor !== cursor,
+      savedHistory: undefined, changes: undefined, verifyHistoryMoves: false };
   }
 
-  loadHistory = async () => {
+  private mergeOlderPage(current: WeiboMessage[], result: Awaited<ReturnType<ImController["olderPage"]>>) {
+    const { changes, messages } = result;
+    if (!changes?.size) return mergeMessages(current, messages);
+    // Apply exact local replacements and removals together with the prepend.
+    // Never splice old fields into corrected rows or replace unrelated objects.
+    const incoming = messages.slice();
+    const retained = current.filter(row => {
+      if (!changes.has(row)) return true;
+      const next = changes.get(row);
+      if (next) incoming.push(next);
+      return false;
+    });
+    return mergeMessages(retained, incoming);
+  }
+
+  loadHistory = async (mounted?: WeiboMessage[]) => {
     const key = this.snapshot.selectedKey;
     const view = key ? this.snapshot.conversations[key] : null;
     if (!key || !view || view.loading || view.loadingHistory || view.searchExtending ||
@@ -999,10 +1062,11 @@ export class ImController {
     const { request, current } = this.begin("history");
     this.patchView(key, { loadingHistory: true });
     try {
-      const result = await this.olderPage(key, cursor, request.signal);
+      const result = await this.olderPage(key, cursor, request.signal, { mounted });
       if (!current()) return;
       if (result.upstream) this.publish({ messagesUpstream: result.upstream });
-      this.patchView(key, { messages: mergeMessages(this.snapshot.conversations[key].messages, result.messages),
+      this.patchView(key, { messages: this.mergeOlderPage(this.snapshot.conversations[key].messages, result),
+        verifyHistoryMoves: view.verifyHistoryMoves || result.verifyHistoryMoves,
         loadingHistory: false, historyError: undefined, hasMoreHistory: result.hasMore,
         savedHistory: result.savedHistory, nextCursor: result.nextCursor });
     } catch (error) {
@@ -1046,7 +1110,7 @@ export class ImController {
         const cursor = search ? edge : active?.nextCursor;
         if (!active || (!search && !active.hasMoreHistory) || !cursor) break;
         pages += 1;
-        const result = await this.olderPage(key, cursor, request.signal, EXTEND_PAGE_SIZE, !!search);
+        const result = await this.olderPage(key, cursor, request.signal, { count: EXTEND_PAGE_SIZE, searchExtension: !!search });
         if (!current()) return;
         if (result.upstream) this.publish({ messagesUpstream: result.upstream });
         if (search) {
@@ -1058,9 +1122,10 @@ export class ImController {
         // A saved batch can use the same ID as the search edge without
         // representing the same page. Only its own read can consume it.
         if (!search || (!currentView.savedHistory && cursor === currentView.nextCursor)) {
-          const messages = mergeMessages(currentView.messages, result.messages);
+          const messages = this.mergeOlderPage(currentView.messages, result);
           appended += messages.length - currentView.messages.length;
           this.patchView(key, { messages, hasMoreHistory: result.hasMore, savedHistory: result.savedHistory,
+            verifyHistoryMoves: currentView.verifyHistoryMoves || result.verifyHistoryMoves,
             historyError: undefined, nextCursor: result.nextCursor });
         } else {
           appended += result.messages.length;
@@ -1096,18 +1161,29 @@ export class ImController {
   private async poll() {
     const key = this.snapshot.selectedKey;
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
+    const initial = this.snapshot.conversations[key];
     const { request, current } = this.begin("poll");
     this.latestPageVerified = false;
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
       const result = await transport.fetchPoll({ activeId: id, isGroup, sinceTime: 0,
-        after: this.snapshot.conversations[key].pollAfter,
-        gap: this.snapshot.conversations[key].pollGap,
+        after: initial.pollAfter, gap: initial.pollGap,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
+      // A poll dispatched before a verified prepend can still contain old
+      // versions of the same rows. Leave its cursors and receipts together
+      // for the next scheduled poll rather than certify a mixed page.
+      if (initial.savedHistory && initial.savedHistory !== this.snapshot.conversations[key].savedHistory) {
+        const prior = new Map(initial.messages.map(row => [getMessageId(row), row]));
+        const conflicts = (row: WeiboMessage) => {
+          const id = getMessageId(row);
+          return prior.get(id) !== previousRows.get(id) && !areStructurallyEqual(previousRows.get(id), row);
+        };
+        if (result.newMessages.some(conflicts) || result.backfill?.messages.some(conflicts)) return;
+      }
       const incoming = mergeMessages([], result.newMessages);
       incoming.forEach(message => this.forgetWithdrawn(key, message));
       const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
@@ -1146,6 +1222,10 @@ export class ImController {
       // the reader's older cursor. Only bootstrap that cursor for an empty start.
       const recovered = result.backfill?.messages ?? [];
       const pageRows = recovered.length ? [...recovered, ...incoming] : incoming;
+      if (this.restoring) for (const row of pageRows) {
+        const id = getMessageId(row);
+        if (!areStructurallyEqual(previousRows.get(id), row)) this.observeRow(id);
+      }
       const messages = mergeMessages(before, pageRows);
       const pendingPreviews = handOffPreviews(held, pageRows, previousRows, arrival, verified ? mid : undefined);
       // Offline latest reads may straddle disconnected cache intervals.

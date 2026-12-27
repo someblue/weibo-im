@@ -301,6 +301,7 @@ export class ImController {
   private listeners = new Set<() => void>();
   private requests = new Map<RequestKind, AbortController>();
   private restoring?: { ids: Set<string>; invalidated: boolean };
+  private pollRecalls?: Set<string>;
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
   private recheckReadAfterPoll = false;
@@ -442,6 +443,7 @@ export class ImController {
   private cancelSelection() {
     this.generation += 1;
     this.restoring = undefined;
+    this.pollRecalls = undefined;
     this.latestPageVerified = false;
     this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
@@ -580,12 +582,24 @@ export class ImController {
       const active = selectedKey && conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
+        let awaitingBodyId = active.awaitingBodyId;
+        if (active.savedHistory && preview && isMessageRecalled(preview.message)) {
+          const id = getMessageId(preview.message);
+          this.pollRecalls?.add(id);
+          // If the poll won the race, revoke its read evidence too. A local
+          // prepend cannot verify an unread head on behalf of a healthy poll.
+          const latest = active.messages.at(-1);
+          if (latest && getMessageId(latest) === id && !isMessageRecalled(latest)) {
+            this.latestPageVerified = false;
+            if (!awaitingBodyId && (preview.unread_count || preview.hasMention)) awaitingBodyId = id;
+          }
+        }
         if (this.restoring && preview && !areStructurallyEqual(preview.message, existing.get(getContactConversationKey(preview))?.message)) {
           this.observeRow(getMessageId(preview.message));
         }
         const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
         const observed = groupPreview(preview);
-        if (active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
+        if (active.awaitingBodyId !== awaitingBodyId || active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
             observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
           // An older contact can retire a displaced summary, never a delivered body.
           const head = preview && getMessageId(preview.message);
@@ -594,7 +608,7 @@ export class ImController {
             if (item.id === head) return !isMessageRecalled(preview.message);
             return !item.message.summaryOnly || !newerThan(item.id, head);
           });
-          conversations = { ...conversations, [selectedKey]: { ...active, unreadPreviewId, groupPreview: observed, pendingPreviews } };
+          conversations = { ...conversations, [selectedKey]: { ...active, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
         }
       }
       const refreshedContacts = result.contacts.map(contact => {
@@ -858,12 +872,16 @@ export class ImController {
 
   private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal, mounted?: WeiboMessage[]) {
     const ids = saved.ids.slice(-MESSAGE_RENDER_WINDOW_SIZE);
+    // The pane identifies the window, not the objects to replace. A poll
+    // may have replaced a mounted row before this attempt even starts.
+    const mountedIds = mounted && new Set(mounted.slice(0, MESSAGE_RENDER_WINDOW_SIZE).map(getMessageId));
     const account = this.snapshot.accountId;
     const remaining = saved.ids.length - ids.length;
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted();
       const live = this.snapshot.conversations[key].messages;
-      const adjacent = (mounted ?? live).slice(0, MESSAGE_RENDER_WINDOW_SIZE);
+      const adjacent = mountedIds ? live.filter(row => mountedIds.has(getMessageId(row))) :
+        live.slice(0, MESSAGE_RENDER_WINDOW_SIZE);
       const previousIds = adjacent.map(getMessageId);
       const read = { ids: new Set([...ids, ...previousIds]), invalidated: false };
       this.restoring = read;
@@ -1163,6 +1181,8 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const initial = this.snapshot.conversations[key];
     const { request, current } = this.begin("poll");
+    const recalls = initial.savedHistory ? new Set<string>() : undefined;
+    this.pollRecalls = recalls;
     this.latestPageVerified = false;
     const { toastSession } = this.snapshot;
     try {
@@ -1173,6 +1193,12 @@ export class ImController {
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
+      // A healthy response already in transit when contacts confirmed a
+      // recall cannot certify the older body, even before the prepend lands.
+      if (recalls?.size) {
+        const stale = (row: WeiboMessage) => recalls.has(getMessageId(row)) && !isMessageRecalled(row);
+        if (result.newMessages.some(stale) || result.backfill?.messages.some(stale)) return;
+      }
       // A poll dispatched before a verified prepend can still contain old
       // versions of the same rows. Leave its cursors and receipts together
       // for the next scheduled poll rather than certify a mixed page.
@@ -1295,7 +1321,10 @@ export class ImController {
       if (current()) this.patchView(key, { error: message });
     } finally {
       if (current()) this.schedulePoll();
-      if (this.requests.get("poll") === request) this.requests.delete("poll");
+      if (this.requests.get("poll") === request) {
+        this.requests.delete("poll");
+        this.pollRecalls = undefined;
+      }
     }
   }
 

@@ -1049,6 +1049,110 @@ it.each(["scroll", "extend", "retry", "churn", "contact", "quote", "late poll"])
     expect(transport.postRead).not.toHaveBeenCalled();
   });
 
+it.each(["contacts first", "poll first", "poll last", "same poll", "with arrival",
+  "new recall", "new correction", "verified recall"])(
+  "binds a re-entry retry to the current mounted rows (%s)", async order => {
+    const rows = Array.from({ length: 300 }, (_, i) => message(String(i + 1), i + 1));
+    const latest = { ...page("101", rows.slice(-20)), nextCursor: "281" };
+    const unread = { ...contacts[0], message: rows[299], unread_count: 1 };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ ...page("101", rows.slice(0, 280)), hasMore: false, nextCursor: null })
+      .mockResolvedValueOnce(page("202")).mockResolvedValueOnce({ ...latest, upstream: upstreamOffline });
+    await controller.loadConversation();
+    await controller.loadHistory();
+    await controller.selectConversation("group:202");
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+      contacts: [unread, contacts[1]], upstream: upstreamOk });
+    await controller.refreshContacts();
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    const head = rows[299];
+    const renamed = { ...head, sender_screen_name: "updated name" };
+    const recalled = { ...head, isRecalled: true, kind: "recalled" as const, hasRecallArchive: true };
+    const corrected = { ...head, content: "corrected" };
+    const arrival = order === "with arrival" ? [message("301", 301)] : [];
+    const newPoll = order === "new recall" || order === "new correction";
+    let stored = head;
+    let version = 0;
+    const held = deferred<void>();
+    const windows: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
+      const { accountId, conversationKey, ids, revisionOnly } = JSON.parse(String(options.body));
+      const scope = { accountId, conversationKey, revision: String(version), ok: true };
+      if (revisionOnly) {
+        if (windows.length === (newPoll ? 3 : 2)) await held.promise;
+        return Response.json(scope);
+      }
+      windows.push(ids);
+      return Response.json({ ...scope, messages: rows.filter(row => ids.includes(row.id))
+        .map(row => row.id === "300" ? stored : row) });
+    });
+    await controller.selectConversation("group:101");
+    const mounted = view().messages.slice();
+    expect(view().awaitingBodyId).toBe("300");
+    expect(mounted).toHaveLength(240);
+    const poll = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    const deliver = async (row: WeiboMessage) => {
+      poll.resolve({ ok: true, accountId: "test-account", conversationKey: "group:101",
+        newMessages: [row, ...arrival], upstream: upstreamOk });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    if (order !== "same poll") {
+      stored = renamed;
+      version++;
+    }
+    const older = controller.loadHistory(mounted);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(windows.map(ids => ids.length)).toEqual(newPoll ? [240, 60, 240] : [240, 60]);
+    if (order === "poll first") await deliver(renamed);
+    stored = order === "new correction" ? corrected : recalled;
+    version++;
+    if (newPoll) await deliver(stored);
+    else {
+      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+        contacts: [{ ...unread, message: recalled }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+      if (order === "contacts first" || order === "with arrival") await deliver(renamed);
+      if (order === "same poll") await deliver(head);
+      if (order === "verified recall") await deliver(recalled);
+    }
+    const mustWait = !newPoll && order !== "verified recall";
+    if (order === "poll first" || !mustWait) expect(view().messages.at(-1)).not.toBe(mounted.at(-1));
+    else expect(view().messages.at(-1)).toBe(mounted.at(-1));
+    if (mustWait) await controller.acknowledge();
+    const published: WeiboMessage[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      if (view().messages[0]?.id === "1") published.push(view().messages.at(-1)!);
+    });
+    held.resolve();
+    await older;
+    if (order === "poll last") await deliver(renamed);
+    if (mustWait) {
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(view().awaitingBodyId).toBe("300");
+      if (order !== "poll first") expect(view().pollAfter).toBe("281");
+    }
+    await vi.advanceTimersByTimeAsync(4000);
+    unsubscribe();
+    expect(published.length).toBeGreaterThan(0);
+    for (const row of published) expect(row).toMatchObject(stored);
+    expect(view().messages).toHaveLength(300);
+    expect(view().messages[60]).toBe(mounted[0]);
+    expect(view()).toMatchObject({ nextCursor: null, hasMoreHistory: false });
+    expect(windows.map(ids => ids.length)).toEqual(newPoll ? [240, 60, 240, 60, 240] : [240, 60, 60, 240]);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [stored, ...arrival], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(view()).toMatchObject({ awaitingBodyId: null, unreadPreviewId: null, pollAfter: arrival.length ? "301" : "300" });
+    expect(view().messages).toHaveLength(300 + arrival.length);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(1 + arrival.length);
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
 it("rechecks later windows after an interrupted 1000-row restore and preserves the mounted rows", async () => {
   const rows = Array.from({ length: 1000 }, (_, i) => message(String(i + 1), i + 1));
   const latest = { ...page("101", rows.slice(-20)), nextCursor: "981" };

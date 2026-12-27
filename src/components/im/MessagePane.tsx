@@ -228,6 +228,7 @@ export const MessagePane = React.memo(function MessagePane({
   const [reveal, setReveal] = useState<{
     scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
   } | null>(null);
+  const positionedReveal = useRef<typeof reveal>(null);
   const revealId = reveal?.scope === scope ? reveal.id : undefined;
   const messages = useMemo(() => timelineMessages(history, filter, revealId), [filter, history, revealId]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
@@ -706,7 +707,9 @@ export const MessagePane = React.memo(function MessagePane({
   // new arrival cannot yank the pane. Below the cap there is no off-screen chunk to preserve: keep
   // the complete corpus mounted even when initial unread positioning cleared the scroll pin.
   useLayoutEffect(() => {
-    if (page) return;
+    // The old viewport can still dispatch a scroll event while React
+    // commits a new destination. Only one intent may choose this window.
+    if (page || (reveal && positionedReveal.current !== reveal)) return;
     const shouldFollow = (pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) &&
       messages.length > 0;
     recordHistoryScrollDiagnostic("follow-bottom-effect", {
@@ -723,7 +726,7 @@ export const MessagePane = React.memo(function MessagePane({
         }
       }
     }
-  }, [page, conversationKey, messages, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
+  }, [page, reveal, conversationKey, messages, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
 
   // Exactly one pre-paint compensation per committed prepend/window change. No timer,
   // ResizeObserver, forced repaint or multi-frame scroll writes participate in ownership.
@@ -1058,14 +1061,13 @@ export const MessagePane = React.memo(function MessagePane({
   }, chooseQuote);
 
   const showReadingWindow = useCallback((endMessageId: string | null, target: typeof reveal) => {
-    // Relinquish the previous viewport before the follow-bottom layout
-    // effect can replace the verified window with the live tail.
+    releaseDestination();
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
     setPinnedToBottom(false, target?.reason ?? "return");
     setRenderWindowState({ conversationKey, endMessageId });
     setReveal(target);
-  }, [conversationKey, stopHistoryAdjustment, setPinnedToBottom]);
+  }, [conversationKey, releaseDestination, stopHistoryAdjustment, setPinnedToBottom]);
 
   const handleReturn = async (event: React.MouseEvent<HTMLButtonElement>) => {
     quote.cancel();
@@ -1122,7 +1124,6 @@ export const MessagePane = React.memo(function MessagePane({
   }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch, historyEndId,
     renderEndMessageId, showReadingWindow]);
 
-  const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
     if (!reveal || reveal.scope !== scope || positionedReveal.current === reveal) return;
     const index = messages.findIndex(m => getMessageId(m) === reveal.id);

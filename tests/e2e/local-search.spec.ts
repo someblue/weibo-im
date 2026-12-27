@@ -448,7 +448,7 @@ test("retry after a failed jump to latest repeats that destination across nested
   await expect(page.getByRole("button", { name: "返回原位置" })).toHaveCount(0);
 });
 
-for (const [count, destination] of [[300, 175], [300, 300], [245, 245]]) {
+for (const [count, destination] of [[300, 175], [300, 290], [300, 300], [245, 245]]) {
   test(`returning from message ${destination} keeps the verified anchor after deletions among ${count} rows`, async ({ page }) => {
     const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
     const saved = Array.from({ length: count }, (_, i) => ({

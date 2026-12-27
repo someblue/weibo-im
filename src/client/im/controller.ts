@@ -8,6 +8,7 @@ import {
 } from "@/domain/im/conversation";
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled } from "@/domain/im/message";
 import { parseMessageContent } from "@/domain/im/message-content";
+import { areStructurallyEqual } from "@/domain/im/structural-equality";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
@@ -293,6 +294,7 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
+  private searchHeadRevision = 0;
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private refreshingFilterKey: string | null = null;
@@ -791,6 +793,11 @@ export class ImController {
     const view = this.snapshot.conversations[key];
     if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key || !view) return;
     // A concurrent poll can have replaced a row since the window read began.
+    const head = view.messages.at(-1);
+    if (head && changes.has(head)) {
+      this.searchHeadRevision++;
+      this.latestPageVerified = false;
+    }
     if (view.messages.some(row => changes.has(row))) {
       this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
     }
@@ -1016,6 +1023,8 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
     this.latestPageVerified = false;
+    const searchHeadRevision = this.searchHeadRevision;
+    const head = this.snapshot.conversations[key].messages.at(-1);
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
@@ -1025,6 +1034,16 @@ export class ImController {
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
+      // Search reprojected the live tail while this page was in flight. A
+      // conflicting page cannot certify the new body or advance its cursor.
+      // The next scheduled poll will retry from the same boundary.
+      if (head && searchHeadRevision !== this.searchHeadRevision) {
+        const headId = getMessageId(head);
+        const projected = before.at(-1);
+        const conflicts = (row: WeiboMessage) => getMessageId(row) === headId && !areStructurallyEqual(projected, row);
+        if (result.newMessages.some(conflicts) || result.backfill?.messages.some(conflicts) ||
+            !result.newMessages.some(row => getMessageId(row) === headId || newerThan(getMessageId(row), headId))) return;
+      }
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       const incoming = mergeMessages([], result.newMessages);
       incoming.forEach(message => this.forgetWithdrawn(key, message));

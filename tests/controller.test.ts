@@ -501,6 +501,83 @@ describe("Astro state-machine acceptance", () => {
     expect(toasts).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["recall", "correction", "deletion", "backfill", "read bound only"])(
+    "keeps the cursor and unread state when search supersedes a poll (%s)", async change => {
+      const key = "group:101" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const earlier = message("1012", 9), head = message("1013"), next = message("1014", 11);
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce({
+        ...page("101", [earlier, head]), upstream: upstreamOffline,
+      });
+      await controller.loadConversation();
+      const pending = deferred<transport.PollResponse>();
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+      await vi.advanceTimersByTimeAsync(4000);
+      const projected = change === "deletion" ? null : change === "correction"
+        ? { ...head, content: "corrected" }
+        : { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: false, content: "" };
+      controller.reconcileSearchWindow("test-account", key, new Map([[view().messages.at(-1)!, projected]]));
+      const response = { ok: true as const, accountId: "test-account", conversationKey: key, upstream: upstreamOk };
+      pending.resolve({ ...response, readMid: String(head.id),
+        newMessages: change === "backfill" ? [next] : change === "read bound only" ? [] : [head],
+        backfill: change === "backfill" ? { messages: [head], resumeAfter: String(next.id) } : undefined });
+      await vi.advanceTimersByTimeAsync(0);
+      await controller.acknowledge();
+      expect(view()).toMatchObject({ awaitingBodyId: head.id, pollAfter: "99" });
+      expect(view().messages).toEqual(projected ? [earlier, projected] : [earlier]);
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+
+      const current: WeiboMessage[] = projected ? [projected] : [];
+      if (!projected || change === "backfill") current.push(next);
+      vi.mocked(transport.fetchPoll).mockResolvedValue({ ...response, newMessages: current });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(transport.fetchPoll).toHaveBeenLastCalledWith(expect.objectContaining({ after: "99" }));
+      expect(view().messages).toEqual([earlier, ...current]);
+      expect(view().awaitingBodyId).toBeNull();
+      expect(controller.getSnapshot().contacts[0].unread_count).toBe(current.includes(next) ? 4 : 3);
+      expect(transport.postRead).not.toHaveBeenCalled();
+      await controller.acknowledge();
+      await vi.advanceTimersByTimeAsync(4000);
+      await controller.acknowledge();
+      expect(transport.postRead).toHaveBeenCalledOnce();
+    });
+
+  it("invalidates an earlier healthy load only when search replaces the live head", async () => {
+    const key = "group:101";
+    const head = controller.getSnapshot().conversations[key].messages.at(-1)!;
+    const corrected = { ...head, content: "corrected" };
+    controller.reconcileSearchWindow("test-account", key, new Map([[head, corrected]]));
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: key, newMessages: [corrected], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it.each(["same recall", "earlier row", "stale object", "another account"])(
+    "accepts a healthy in-flight poll after a nonconflicting search update (%s)", async change => {
+      const key = "group:101";
+      const pending = deferred<transport.PollResponse>();
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [message("1012", 9)]));
+      await controller.loadHistory();
+      await vi.advanceTimersByTimeAsync(4000);
+      const rows = controller.getSnapshot().conversations[key].messages;
+      const head = rows.at(-1)!;
+      const target = change === "earlier row" ? rows[0] : change === "stale object" ? { ...head } : head;
+      const recall = { ...target, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+      controller.reconcileSearchWindow(change === "another account" ? "other" : "test-account", key, new Map([[target, recall]]));
+      pending.resolve({ ok: true, accountId: "test-account", conversationKey: key, upstream: upstreamOk,
+        newMessages: [change === "same recall" ? { ...recall } : head] });
+      await vi.advanceTimersByTimeAsync(0);
+      await controller.acknowledge();
+      expect(transport.postRead).toHaveBeenCalledOnce();
+    });
+
   it("waits for a healthy poll before rechecking visibility and never replays an old read", async () => {
     const pending = deferred<transport.PollResponse>();
     const same = { ok: true as const, accountId: "test-account", conversationKey: "group:101" as const,

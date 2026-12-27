@@ -1,6 +1,50 @@
 import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
-import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE } from "../fixtures/synthetic-data";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE, SYNTHETIC_UPSTREAM_UNREACHABLE } from "../fixtures/synthetic-data";
+
+test("a stationary search replaces the unread head before an older poll can certify it", async ({ page }) => {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const head = { id: "1003", time: 1700000100, text: "sample" };
+  const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: head, unread_count: 1 };
+  const recall = { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+  const saved = [head];
+  const { getRecordedReads } = await setupDeterministicMocks(page, {
+    contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [contact] },
+    savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: [head], hasMore: false, nextCursor: null,
+      upstream: SYNTHETIC_UPSTREAM_UNREACHABLE } },
+    pollResponseMap: { "101": { ...scope, newMessages: [recall] } },
+  });
+  let release!: () => void, confirm!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const current = new Promise<void>(resolve => { confirm = resolve; });
+  let polls = 0;
+  await page.route("**/api/weibo/poll*", async route => {
+    if (++polls > 1) {
+      await current;
+      return route.fallback();
+    }
+    await held;
+    await route.fulfill({ json: { ok: true, ...scope, upstream: SYNTHETIC_CONTACTS_RESPONSE.upstream, newMessages: [head] } });
+  });
+  const first = page.waitForRequest("**/api/weibo/poll*");
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  await expect(page.getByTestId("message-search")).toContainText("1 条");
+  await first;
+  saved[0] = recall;
+  const row = page.getByTestId("message-" + head.id);
+  await expect(row.getByText("已撤回", { exact: true })).toBeInViewport();
+  const next = page.waitForRequest("**/api/weibo/poll*");
+  release();
+  await next;
+  const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
+  expect(getRecordedReads()).toHaveLength(0);
+  await expect(badge).toHaveText("1");
+  confirm();
+  await expect.poll(() => getRecordedReads()).toEqual([expect.objectContaining({ id: "101", isGroup: true })]);
+  await expect(badge).toHaveCount(0);
+});
 
 test("the first search covers 115 saved messages with only 20 in the timeline", async ({ page }) => {
   const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };

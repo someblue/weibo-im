@@ -47,20 +47,26 @@ export function inventory() {
 }
 
 export function parse(text, sources) {
+  const core = [];
   const journeys = new Map(), owners = new Map(), signatures = new Map();
   const errors = [], references = new Map();
   let current;
   for (const line of text.split(/\r?\n/)) {
-    if (line.startsWith("## ")) {
+    if (line.startsWith("| core.")) {
+      const fields = line.split("|").slice(1, -1).map(x => x.trim());
+      const [id, kind, action, expected, proof] = fields;
+      if (current || fields.length !== 5 || fields.some(x => !x)) throw Error("无效核心项 " + line);
+      core.push({ id, kind, action, expected, proof, journey: "core" });
+    } else if (line.startsWith("## ")) {
       const [, id, title] = line.match(/^## ([a-z]+) (.+)$/) ?? [];
-      if (!id || journeys.has(id)) throw Error("旅程标题错误或重复 " + line);
+      if (!id || id === "core" || journeys.has(id)) throw Error("旅程标题错误或重复 " + line);
       current = { id, title, checks: [] };
       journeys.set(id, current);
     } else if (line.startsWith("- ")) {
       const [, key, value] = line.match(/^- (关联|起点|恢复|风险) (.+)$/) ?? [];
       if (!key || !current || current[key]) throw Error("元数据错误或重复 " + line);
       current[key] = value;
-    } else if (line.startsWith("|") && !line.startsWith("| 功能 ") && !line.startsWith("|---")) {
+    } else if (line.startsWith("|") && !line.startsWith("| 核心 ") && !line.startsWith("| 功能 ") && !line.startsWith("|---")) {
       const fields = line.split("|").slice(1, -1).map(x => x.trim());
       const [id, tier, anchors, action, expected, proof] = fields;
       if (fields.length !== 6 || fields.some(x => !x) || !current || !/^[a-z]+\.[a-z]+$/.test(id) ||
@@ -106,14 +112,16 @@ export function parse(text, sources) {
   for (const [key, ids] of references) {
     if (!owners.has(key) || ids.has(owners.get(key))) errors.push("无效交叉入口 " + key);
   }
+  if (core.map(c => c.id).join() !== "core.baseline,core.private,core.group,core.media,core.history,core.tools,core.restore" ||
+      core.map(c => c.kind).join() !== "ab,ab,ab,ab,ab,provider,native") errors.push("七段核心顺序或证据类型错误");
   if (errors.length) throw Error(errors.join("\n"));
-  return { journeys, owners, sources, references };
+  return { journeys, owners, sources, references, core };
 }
 
-export function select(catalog, mode, target, platform) {
+export function select(catalog, mode, target, platform, scope) {
   const { journeys, owners } = catalog;
   if (!["dev", "integration", "release"].includes(mode)) throw Error("未知模式 " + mode);
-  if (mode === "release" ? target || platform : !target || !platforms.includes(platform)) {
+  if (mode === "release" ? target !== undefined || platform !== undefined : scope !== undefined || !target || !platforms.includes(platform)) {
     throw Error("dev / integration 须指定目标旅程和有效平台，release 不可缩减");
   }
   const selected = new Set([owners.get(target) ?? target, ...(catalog.references.get(target) ?? [])]);
@@ -133,6 +141,32 @@ export function select(catalog, mode, target, platform) {
       }
     }
   }
+  if (mode === "release") return releaseRows(catalog, rows, scope);
   if (!rows.length) throw Error("目标平台无适用检查点");
   return rows;
+}
+
+export function releaseScope() {
+  return { mac: "mac-arm64", full: false, change: [], risk: [] };
+}
+
+// Keep the same platform/anchor expansion as dev. Extra targets can only add rows.
+function releaseRows(catalog, matrix, scope = releaseScope()) {
+  const { mac, full, change, risk } = scope;
+  if (!["mac-arm64", "mac-x64"].includes(mac) || typeof full !== "boolean" ||
+      !Array.isArray(change) || !Array.isArray(risk)) throw Error("发布范围无效");
+  const extra = new Set();
+  for (const item of [...change, ...risk]) {
+    const [, platform, target] = typeof item === "string" && item.match(/^([^:]+):(.+)$/) || [];
+    if (!target) throw Error("追加项需指定 平台:目标");
+    for (const row of select(catalog, "dev", target, platform)) extra.add(row.key);
+  }
+  const rows = catalog.core.map(c => ({ ...c, platform: mac, key: mac + "." + c.id }));
+  const packages = new Set(matrix.filter(c => c.kind === "package").map(c => c.key));
+  for (const p of platforms) {
+    for (const id of ["install.fresh", "install.check", "install.upgrade"]) {
+      if (!packages.has(p + "." + id)) throw Error("发行必验项缺失 " + p + "." + id);
+    }
+  }
+  return rows.concat(matrix.filter(c => full || packages.has(c.key) || extra.has(c.key)));
 }

@@ -1,11 +1,10 @@
-import { tmpdir } from "node:os";
 import { load, pin, record, report, review } from "./evidence.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync, rmSync, mkdtempSync, mkdirSync, copyFileSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { read, parse, inventory, select, root, platforms } from "./catalog.mjs";
+import { read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
 const text = read("docs/testing/regression.md");
 const sources = inventory();
@@ -28,7 +27,7 @@ test("one anchor, bidirectional integration, and full non-overlapping platform m
   const related = select(catalog, "integration", "cli.write", "mac-arm64");
   assert.ok(related.some(r => r.id === "pair.live"));
   assert.ok(related.some(r => r.id === "agent.ask"));
-  const all = select(catalog, "release");
+  const all = select(catalog, "release", undefined, undefined, { ...releaseScope(), full: true });
   assert.equal(new Set(all.map(r => r.key)).size, all.length);
   assert.deepEqual([...new Set(all.map(r => r.platform))].sort(), [...platforms].sort());
   assert.ok(!all.some(r => r.id === "install.tray" && r.platform.startsWith("mac")));
@@ -75,11 +74,12 @@ function details(meta, row) {
   return {
     取证: row.kind, 系统: row.platform.startsWith("mac-") ? "macOS 26.0.1" : "Windows 11",
     架构: row.platform.split("-")[1], 版本: meta.version, 提交: meta.revision, 构建: "test-build",
+    ...(meta.scope && { 输入至可见: "1s", 取证耗时: "2s" }),
     动作: "test-only", 实见: "test-only", 对端或系统: "test-only", 证据编号: row.key, 恢复: "test-only",
   };
 }
-function start(t) {
-  const init = run("dev", "compose.send", "mac-arm64");
+function start(t, ...args) {
+  const init = args.length ? run(...args) : run("dev", "compose.send", "mac-arm64");
   assert.equal(init.status, 0, init.stderr);
   const dir = init.stdout.trim();
   t.after(() => rmSync(dir, { recursive: true }));
@@ -135,22 +135,86 @@ test("blocked and skipped remain distinct", t => {
   }
 });
 
-test("only complete scoped evidence can form a review fragment", t => {
-  const dir = mkdtempSync(join(tmpdir(), "im-test-"));
-  t.after(() => rmSync(dir, { recursive: true }));
-  const folder = join(dir, "results");
-  mkdirSync(folder);
-  const round = "a".repeat(64), actor = "b".repeat(64);
-  const meta = { id: "trial", started: new Date().toISOString(), revision: "c".repeat(40), version: "0.4.2",
-    mode: "release", catalog: "d".repeat(64), round };
-  const rows = select(catalog, "release");
+const round = "a".repeat(64), actor = "b".repeat(64);
+function release(t, ...args) {
+  const dir = start(t, "release", "--round", round, ...args);
+  const meta = load(join(dir, "run.json"));
+  const rows = select(catalog, "release", undefined, undefined, meta.scope);
   const status = () => report(dir, rows, meta);
+  const submit = () => run("review", dir, round, actor, "--verified");
+  const cards = readFileSync(join(dir, "cards.md"), "utf8");
+  assert.deepEqual([...cards.matchAll(/^### (\S+) /gm)].map(m => m[1]), rows.map(row => row.key));
   for (const platform of ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]) {
     const path = join(dir, "manifest.json");
     put(path, manifest(meta, platform));
     pin(dir, rows, meta, path);
   }
   const builds = status().builds;
+  const pass = row => record(dir, row, meta, { state: "pass", details: details(meta, row) }, builds.get(row.platform));
+  return { dir, meta, rows, status, submit, pass };
+}
+
+test("release selects the seven Mac steps once, all package gates and only requested additions", t => {
+  const base = select(catalog, "release");
+  assert.deepEqual(base.slice(0, 7).map(r => r.id), ["core.baseline", "core.private", "core.group",
+    "core.media", "core.history", "core.tools", "core.restore"]);
+  assert.equal(base.length, 19);
+  for (const p of platforms) {
+    assert.deepEqual(base.filter(r => r.platform === p && r.kind === "package").map(r => r.id),
+      ["install.fresh", "install.check", "install.upgrade"]);
+  }
+  assert.throws(() => parse(text.replace("core.group", "core.missing"), sources), /七段/);
+  assert.throws(() => select(parse(text.replace("install.upgrade | package", "install.upgrade | native"), sources), "release"), /必验/);
+  const { dir, meta, rows, submit, pass } = release(t, "--mac", "mac-x64", "--change", "mac-x64:test:e2e/quote-jump",
+    "--risk", "win-arm64:install.tray", "--change", "mac-x64:quote.jump");
+  assert.ok(rows.slice(0, 7).every(r => r.platform === "mac-x64"));
+  assert.deepEqual(rows.filter(r => r.kind !== "package").slice(7).map(r => r.key),
+    ["win-arm64.install.tray", "mac-x64.inbox.history", "mac-x64.quote.jump"]);
+  assert.equal(run("status", dir).status, 4);
+  assert.equal(submit().status, 64);
+  rows.forEach(pass);
+  assert.equal(run("status", dir).status, 0);
+  const rejected = submit();
+  assert.equal(rejected.status, 64);
+  assert.equal(rejected.stdout, "");
+  const first = join(dir, "results", rows[0].key + ".json");
+  const initial = load(first);
+  for (const key of ["输入至可见", "取证耗时"]) {
+    put(first, { ...initial, details: { ...initial.details, [key]: "" } });
+    assert.equal(run("status", dir).status, 64);
+  }
+  put(first, initial);
+  put(join(dir, "run.json"), { ...meta, scope: { ...meta.scope, full: true } });
+  assert.equal(submit().status, 64);
+  for (const args of [["--mac", "win-arm64"], ["--risk", "mac-arm64:install.tray"], ["--change", "win-x64:unknown"],
+    ["--full", "--full"], ["--risk"], ["--round", "old"]]) assert.equal(run("release", ...args).status, 64);
+});
+
+test("four green manifests alone cannot stand in for the release matrix", t => {
+  const { dir, meta, rows, submit, pass } = release(t, "--full");
+  const subset = rows.filter(r => r.id === "install.fresh");
+  subset.forEach(pass);
+  const cut = report(dir, subset, meta);
+  assert.equal(cut.code, 0);
+  assert.equal(cut.builds.size, 4);
+  assert.throws(() => review(meta, cut, round, actor, "--verified"), /缺口/);
+  assert.equal(submit().status, 64);
+  for (const [index, state] of ["skip", "blocked"].entries()) {
+    assert.equal(run("record", dir, rows[index].key, state, "test-only").status, 0);
+    assert.equal(submit().status, 64);
+  }
+  assert.equal(run("record", dir, rows[2].key, "fail").status, 64);
+  record(dir, rows[2], meta, { state: "fail", details: details(meta, rows[2]) }, cut.builds.get(rows[2].platform));
+  const failed = submit();
+  assert.equal(failed.status, 1);
+  assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
+});
+
+test("only a complete explicit matrix can pass, invalidation returns failure for the same round", t => {
+  const { dir, meta, rows, status, submit, pass } = release(t, "--full");
+  const folder = join(dir, "results");
+  assert.equal(rows.length, 7 + [...catalog.journeys.values()].flatMap(j => j.checks)
+    .reduce((n, c) => n + (c.os ? 2 : 4), 0));
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
       platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 17, ports: [52001, 52002],
@@ -169,7 +233,7 @@ test("only complete scoped evidence can form a review fragment", t => {
   }
   assert.throws(() => review(meta, status(), round, actor, "--verified"), /缺口/);
   for (const row of rows.filter(r => r.kind !== "service")) {
-    record(dir, row, meta, { state: "pass", details: details(meta, row) }, builds.get(row.platform));
+    pass(row);
   }
   const result = status();
   for (const bad of [[round, actor], [actor, actor, "--verified"], [round, "unknown", "--verified"]]) {
@@ -180,4 +244,15 @@ test("only complete scoped evidence can form a review fragment", t => {
   assert.match(summary.regression.proof, /^[a-f0-9]{64}$/);
   assert.deepEqual(summary.regression, { candidate: meta.revision, actor, kind: "real", result: "pass",
     proof: summary.regression.proof, unverified: 0 });
+  assert.deepEqual(JSON.parse(submit().stdout), summary);
+  assert.equal(run("invalidate", dir, rows[0].key, "test-only").status, 0);
+  assert.equal(run("status", dir).status, 1);
+  assert.equal(review(meta, result, round, actor, "--verified").regression.result, "fail");
+  const failed = submit();
+  assert.equal(failed.status, 1);
+  const withdrawal = JSON.parse(failed.stdout);
+  assert.equal(withdrawal.round, round);
+  assert.equal(withdrawal.regression.actor, actor);
+  assert.equal(withdrawal.regression.result, "fail");
+  assert.notEqual(withdrawal.regression.proof, summary.regression.proof);
 });

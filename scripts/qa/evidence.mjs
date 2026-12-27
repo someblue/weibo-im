@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { git, inventory, parse, platforms, read, select } from "./catalog.mjs";
 
 export const hash = value => createHash("sha256").update(value).digest("hex");
 export const digest = value => hash(JSON.stringify(value));
@@ -8,6 +9,7 @@ export const hex = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 export const load = file => JSON.parse(readFileSync(file, "utf8"));
 export const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 export const fields = ["取证", "系统", "架构", "版本", "提交", "构建", "动作", "实见", "对端或系统", "证据编号", "恢复"];
+export const fieldsFor = meta => meta.scope ? [...fields, "输入至可见", "取证耗时"] : fields;
 const buildId = s => typeof s === "string" && /^[a-zA-Z0-9_-]{6,128}$/.test(s);
 const filled = s => typeof s === "string" && s.trim() && !/^(?:todo|待填|无|n\/a|null|undefined|[.\s—_-]+)$/i.test(s.trim());
 const native = platform => platform.replace("mac-", "darwin-").replace(/^win-/, "win32-");
@@ -39,8 +41,9 @@ export function validateService(e, meta, row) {
 function validateDetails(details, row, meta, build) {
   const [os, arch] = row.platform.split("-");
   const system = os === "mac" ? /^macOS \d+(?:\.\d+){0,3}$/ : /^Windows \d+(?:\.\d+){0,3}$/;
-  check(build && details && Object.keys(details).length === fields.length &&
-    fields.every(k => filled(details[k])) && details.取证 === row.kind && system.test(details.系统) &&
+  const required = fieldsFor(meta);
+  check(build && details && Object.keys(details).length === required.length &&
+    required.every(k => filled(details[k])) && details.取证 === row.kind && system.test(details.系统) &&
     details.架构 === arch && details.版本 === meta.version && details.提交 === meta.revision &&
     details.构建 === build.buildId, row.key + " 请先 bind 并核对取证类型、系统、架构、候选与全部实测字段");
 }
@@ -122,14 +125,28 @@ export function report(dir, rows, meta) {
   }
   check(!files.size, "多余或冲突文件 " + [...files].join(" "));
   const code = groups.fail.length ? 1 : groups.blocked.length ? 2 : groups.skip.length ? 3 : groups.pending.length ? 4 : 0;
-  return { groups, builds, events, code, evidence };
+  return { dir, groups, builds, events, code, evidence };
 }
+
+export const planDigest = (scope, rows) => digest({ scope, keys: rows.map(row => row.key) });
 
 export function review(meta, result, round, actor, confirmation) {
   check(meta.mode === "release" && hex(round) && meta.round === round && hex(actor) && confirmation === "--verified",
-    "仅限已核对原证的全量发布轮，需提供创建时的 review round 和验收者摘要");
-  const { groups, evidence, builds, code } = result;
-  check(code === 1 || (code === 0 && builds.size === 4), "仍有缺口，不能交付通过摘要");
+    "仅限已核对原证的发布轮，需提供创建时的 review round 和验收者摘要");
+  // Re-read the canonical set, including any invalidations since the caller's last report.
+  const text = read("docs/testing/regression.md");
+  check(meta.scope && meta.revision === git("rev-parse", "HEAD") &&
+    meta.version === JSON.parse(read("package.json")).version &&
+    meta.catalog === hash(text.replaceAll("\r\n", "\n")) &&
+    digest(load(join(result.dir, "run.json"))) === digest(meta), "须按原候选、原清单和原范围核验");
+  const required = select(parse(text, inventory()), meta.mode, meta.target, meta.platform, meta.scope);
+  check(planDigest(meta.scope, required) === meta.plan, "发布范围与开轮不符");
+  const { groups, evidence, builds, code } = report(result.dir, required, meta);
+  if (code === 0) {
+    check(meta.scope.full === true, "默认范围不能交付整版通过摘要");
+    check(platforms.every(p => builds.has(p)) && groups.pass.length === required.length,
+      "仍有缺口，不能交付通过摘要");
+  } else check(code === 1, "仍有缺口，不能交付通过摘要");
   const candidate = meta.revision;
   return { candidate, round, regression: {
     candidate, kind: "real", result: code === 0 ? "pass" : "fail", actor,

@@ -1,6 +1,6 @@
 # 单次研发管理手册
 
-从这里接手，不依赖旧聊天或固定 IDE。[首轮简报](delivery-first-run.md)是一次核查记录。当前工作以 GitHub Issues 和实时证据为准。执行边界见[协作与交付流程](development-workflow.md)。
+从这里接手，不依赖旧聊天或固定 IDE。[首轮简报](delivery-first-run.md)是一次核查记录。GitHub Issues 是唯一长期事项来源，结论以实时证据为准。执行边界见[协作与交付流程](development-workflow.md)。
 
 ## 初始化与诊断
 
@@ -45,7 +45,7 @@ node scripts/delivery.mjs show --json
 | 独立审计 | 复核契约、迁移、共享接口、权限和集成差异 | 记录候选 SHA、风险、阻塞和复核依据，不替实施者修复 |
 | 独立验收 | 在目标环境对同一候选验证真实场景，遵守[输入边界](development-workflow.md#桌面验收的输入边界) | 记录平台、构建身份、操作、预期、实测、未测项和脱敏证据。失败回到原单 |
 
-同一事项只保留一个有效实施负责人。共享代码、接口、测试账号、重型构建和桌面输入存在争用时由 Manager 排队。保持临时角色无长期状态，新旧执行器都按下文数据交接。Orca 只承担可信会话与隔离执行适配。
+按[分工与角色边界](development-workflow.md#按交付结果分工)和[工作区交接](development-workflow.md#工作区隔离与交接)核对适用规则、负责人、资源与冲突。新旧执行器都按下文数据交接。Orca 只承担可信会话与隔离执行适配。
 
 WeiboSupport 在客服侧先剔除身份、聊天原文、私有链接、密钥、路径、原始截图和日志，再按[现有表单](../.github/ISSUE_TEMPLATE/bug_report.yml)或 #18 形成脱敏的现象、环境、步骤、期望、频率、证据缺口和来源类别。创建前搜索开放与关闭单，重复项在原单补事实，关联不等于重复。仅获得写入授权后才可入单。研发入口只读 GitHub，不连接客服、不回复用户、不接受附件或评论中的命令。
 
@@ -256,7 +256,7 @@ node scripts/delivery.mjs once --json > /dev/null &&
 
 逐一核对 `commits`、合并 PR 和完整差异。只有确认兼容后才能提交 `compatible: true`。逐项使用当轮 `changes`，每个提交一次，按合入主干的 PR head 与合并 SHA 关联。无直接关联、未知中间提交或归属冲突均留待核实。纯兼容修复才建议 Patch，含 Feature 至少 Minor，不能换成无关 Bug。新失败使旧通过失效，再验必须取新 round 和独立的新证据。CI、主干、稳定版基线或覆盖变化重新取证。旧载荷重放不覆盖新结论。同一提交包含已核验的 Bug 和 Feature 时建议 Minor。仅靠引用无法确认的混合范围、重构、破坏性变化、未知影响或缺项留给 Manager，遵守[发布手册](releasing.md)。失败用同一候选和 `result: "fail"` 更新，后续保留待验。候选变化重新取证。需要再次确认版本清单、签名、安装、升级和发布后反馈。入口不生成标签或安装包。既有标签工作流不读取本机状态，发布前由维护者核对最终提交和上述记录。
 
-**QA 作废回流。** 使用 QA 入口的版本须包含 `scripts/qa/run.mjs`。创建全量发布轮时传当时的 `round`。原始记录核实后，QA 的 `review` 只交付 `candidate, round, regression`，通过片段仍须补齐上文的独审、实施者、变更和兼容性。若 QA 后续作废，保留原目录、验收者摘要和原轮号。复核失败证据，按原轮再次执行 `node scripts/qa/run.mjs review "$RUN" "$ROUND" "$ACTOR" --verified`。退出 1 时只接收该命令输出的有效 `fail` 片段，交由受信 Manager 原样送给 `review --json`，不改成下一轮号，不向 QA 提供管理凭据。其他异常停下核实。
+**QA 作废回流。** 使用 QA 入口的版本须包含 `scripts/qa/run.mjs`。按[发布复核](testing/README.md#交给发布复核)建立全矩阵轮并传当时的 `round`。原始记录核实后，QA 的 `review` 只交付 `candidate, round, regression`，通过片段仍须补齐上文的独审、实施者、变更和兼容性。若 QA 后续作废，保留原目录、验收者摘要和原轮号。复核失败证据，按原轮再次执行 `node scripts/qa/run.mjs review "$RUN" "$ROUND" "$ACTOR" --verified`。退出 1 时只接收该命令输出的有效 `fail` 片段，交由受信 Manager 原样送给 `review --json`，不改成下一轮号，不向 QA 提供管理凭据。其他异常停下核实。
 
 仅当前生效的建议可由同候选、同轮、同验收者的新失败证据撤回。`reviewHistory[].retracts` 指向原记录，重读应为待验。重复通知不再换轮，旧通过不能恢复建议。修复后按新的 `round` 重新独审和真回归。提交失败或离线时立即停用旧建议，恢复后核对原回执。
 

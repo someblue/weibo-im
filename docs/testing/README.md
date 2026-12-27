@@ -15,7 +15,7 @@ RUN=$(node scripts/qa/run.mjs dev pair)
 node scripts/qa/run.mjs status "$RUN"
 ```
 
-三个选择都生成权限受限的临时记录目录，标准输出只有目录名。PowerShell 用 `$RUN = node scripts/qa/run.mjs dev compose`。打开目录内 cards.md 按顺序执行，未选中的项不计入本次。若包括本 Mac 的 pair.live，立即运行双服务，其余只生成执行卡和证据模板，无登录、发信或 UI 自动化。
+三个选择都生成权限受限的临时记录目录，标准输出只有目录名。PowerShell 用 `$RUN = node scripts/qa/run.mjs dev compose`。打开目录内 cards.md 按顺序执行，未选中的项不计入本次。dev 和 integration 选中本 Mac 的 pair.live 时立即运行双服务。release 只生成卡和证据模板，不登录、不发信、不启动测试。兼容旧写法末尾的 `--offline`，服务仍须另行执行 auto。
 
 ```sh
 RUN=$(node scripts/qa/run.mjs dev compose.send mac-arm64)
@@ -24,7 +24,20 @@ RUN=$(node scripts/qa/run.mjs release)
 ```
 
 - dev 可给旅程、单项或 inventory 首列入口，例如 cli:watch。入口可关联多项，integration 先检查指定目标在该平台适用，再取所在旅程及双向一跳关联。默认本机，末尾可选 mac-arm64、mac-x64、win-arm64、win-x64。仅执行单项时先按所在旅程补起点状态。
-- release 按四架构展开全部适用行。两台 Mac 分别执行自己的服务项。将同一轮 run.json、模板和卡片私下交给同提交测试机，在另一台 Mac 运行 `node scripts/qa/run.mjs auto "$RUN" --offline`。各机只交回分配给它的 results 新文件，拒绝同名覆盖。跨机迁移按目标机记一行，同时记源平台。最终在同一提交汇总。临时目录可能被系统清理，长轮次先移至仓库外受保护目录。
+
+## 验收范围
+
+默认 `release` 选[七段核心流程](regression.md#七段核心流程)、本次变更专项和发行风险。共用逻辑在一台 Mac 上实测一次，按受测架构选 `--mac mac-arm64`（默认）或 `--mac mac-x64`。Windows 只补特有行为、安装更新和必要跨端，对具体桌面、架构和授权按[输入边界](../development-workflow.md#桌面验收的输入边界)逐项核实。工具通过不能抵消原生失败。
+
+开轮前按冻结差异和风险清单在原单逐项确认平台、目标及依据。用可重复的 `--change 平台:目标` 和 `--risk 平台:目标` 追加专项及风险，目标语法同 dev，重叠项只取一次。四架构的安装验包、更新检查和升级（含验签与拒坏包）固定必验。未指定追加项不会自动推断代码影响，不能代替人工核对。缺项先补齐范围重开，不用 skip 裁减。示例仅演示选取，不授予操作权限。
+
+```sh
+RUN=$(node scripts/qa/run.mjs release --change mac-arm64:test:e2e/quote-jump --risk win-arm64:install.tray)
+```
+
+冻结要求全覆盖、风险评估需要全面复核或要交整版通过摘要时显式加 `--full`，在七段外展开四架构全部适用旅程。对选中的服务项在相应 Mac 执行 `node scripts/qa/run.mjs auto "$RUN" --offline`。跨机私下分发同一轮 run.json、模板和卡片，各机只交回分配的 results 新文件，拒绝同名覆盖。跨机迁移按目标机记一行，同时记源平台。最终在同一提交汇总。长轮次先移至仓库外受保护目录。
+
+验收、排查、修复、复验分开计时，按[原预算](../development-workflow.md#按交付结果分工)累计复盘。15–20 分钟是优化目标，无硬时限，不能截断或豁免任何缺证。release 人工卡填写「输入至可见」和「取证耗时」，带单位，逐段核实[实际验收回执](../development-workflow.md#按交付结果分工)。其他模式在动作与实见中记录耗时。未见结果记观察时长与阻塞或失败。复验另记，保留原失败。
 
 ### 遮挡与已读
 
@@ -46,7 +59,7 @@ RUN=$(node scripts/qa/run.mjs release)
 
 ### 引用找回
 
-用 `node scripts/qa/run.mjs dev test:e2e/quote-jump mac-arm64` 一次选出 `inbox.history` 和 `quote.jump`。连同搜索、切号、未读和通知一起复核时，用 `node scripts/qa/run.mjs integration inbox.history mac-arm64`。按实际架构替换末参，发版时四端分别取证。换清单须新开一轮，旧记录留在原提交。
+用 `node scripts/qa/run.mjs dev test:e2e/quote-jump mac-arm64` 一次选出 `inbox.history` 和 `quote.jump`。连同搜索、切号、未读和通知一起复核时，用 `node scripts/qa/run.mjs integration inbox.history mac-arm64`。按实际架构替换末参，按[本轮范围](#验收范围)分别取证。换清单须新开一轮，旧记录留在原提交。
 
 仅用已授权且自然出现缺项的历史。A 先上翻，在普通列表记下缺口两侧已加载的消息和阅读位置。B 在官方端核对原项、引用关系与顺序。用本轮别名记录，勿在真实群刷消息或改库造缺口。缺样本或无法确认范围记 blocked。[#83 的合成复现](https://github.com/someblue/weibo-im/issues/83)只供预演，不能替代原生 A/B 验收。
 
@@ -74,19 +87,21 @@ node scripts/qa/run.mjs status "$RUN"
 
 汇总时将各机 results 中的平台绑定、判定和作废记录一并带回。写入和汇总复用校验器，重复记录不可覆盖，目录中有额外文件或非普通文件时报错。已通过后发现反例，运行 `node scripts/qa/run.mjs invalidate "$RUN" mac-arm64.compose.send '复验失败，见私有证据编号'` 追加失败，立即停止使用旧摘要，复查 status。修复后另开一轮，保留前次编号。
 
-status 列出所有 key。退出码依优先级为失败 1、阻塞 2、跳过 3、未记录 4、当前范围全部通过 0，参数、清单或记录错误 64。只有 release 才包含全量。工具不能鉴别人工陈述或原件真伪，同权限人员也可改写文件。复核者须查私有原证。不要把账号、路径、令牌、原文、原图、日志或运行目录提交或外发。
+status 列出所有 key。退出码依优先级为失败 1、阻塞 2、跳过 3、未记录 4、当前范围全部通过 0，参数、清单或记录错误 64。通过只针对本轮选集。工具不能鉴别人工陈述或原件真伪，同权限人员也可改写文件。复核者须查私有原证。不要把账号、路径、令牌、原文、原图、日志或运行目录提交或外发。
 
 ## 交给发布复核
 
-需要对接研发框架时，创建 release 前取当前 review round 及完整候选 SHA，核对本地 HEAD。不要使用管理端令牌。下列命令须分阶段执行，第一步之后完成上述真实操作、跨机汇总和逐项独立复核。ROUND 和 ACTOR 是对应轮次和验收者的 64 位小写十六进制摘要。只有验收者查过原始证据、候选和未测项后才能声明 --verified。
+默认轮逐项核对执行卡、status 和原证，回原单记录本轮范围、结果与缺口。管理端不自动读取 status，不得将范围内通过填成整版通过。
+
+需要对接研发框架的整版复核时，创建 release 前取当前 review round 及完整候选 SHA，核对本地 HEAD。不要使用管理端令牌。下列命令须分阶段执行，第一步之后完成上述真实操作、跨机汇总和逐项独立复核。ROUND 和 ACTOR 是对应轮次和验收者的 64 位小写十六进制摘要。只有验收者查过原始证据、候选和未测项后才能声明 --verified。
 
 ```sh
-RUN=$(node scripts/qa/run.mjs release --round "$ROUND")
+RUN=$(node scripts/qa/run.mjs release --full --round "$ROUND")
 node scripts/qa/run.mjs status "$RUN"
 node scripts/qa/run.mjs review "$RUN" "$ROUND" "$ACTOR" --verified
 ```
 
-末条只输出与 7b61720 review 接口兼容的 candidate、round、regression 片段，包含真实回归类型、验收者、覆盖缺口数和本轮证据摘要。仅允许四平台完整通过，或存在失败时交回 fail（退出 1）。缺测、单独服务、定向、集成或旧轮不能生成通过摘要。该命令不提交任何决定，不生成审计、兼容性和实施者声明。由 Manager 另查当前轮次、角色独立性、变更、CI 和原证。若状态发生变化需重新取轮次，旧通过后发现失败要立即报告。
+末条只输出与 7b61720 review 接口兼容的 candidate、round、regression 片段，包含真实回归类型、验收者、覆盖缺口数和本轮证据摘要。只有明确选择全矩阵且四份构建与完整必验集逐项通过才可交整版通过摘要。默认轮即使绑定四份构建且 status 为 0 也不具备该资格。有明确失败的发布轮可按原轮交回 fail（退出 1）。缺测、单独服务、定向、集成或旧轮不能生成通过摘要。该命令不提交任何决定，不生成审计、兼容性和实施者声明。由 Manager 另查当前轮次、角色独立性、变更、CI 和原证。若状态发生变化需重新取轮次，旧通过后发现失败要立即按[作废回流](../delivery.md#集成与发布)撤回。冻结旧轮保留原提交、原工具、范围和回执，不用新默认值重算。
 
 ## 分配与取证边界
 

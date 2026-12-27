@@ -100,6 +100,7 @@ export function refresh(source, history, state, command = "once", input = null, 
     schema, project, repository: source.repository ?? null, at: new Date().toISOString(), main, initial: !previous, changed, missing,
     counts: { issues: issues.length, open: open.length, prs: prs.length, comments: commentCount },
     issues, ci, releases, commits, groups, result, prChecks,
+    ...(history.remerge && { remerge: history.remerge }),
     followup: prs.filter(p => p.state === "open").map(p => p.followup),
     unlinked: prs.filter(p => p.state === "open" && !p.docsOnly &&
       !prChecks.some(c => c.pr === p.number && c.kind === "infrastructure") && !open.some(i => i.links.some(l =>
@@ -129,6 +130,7 @@ export function refresh(source, history, state, command = "once", input = null, 
     const reasons = [...report.blockers];
     if (scan && report.round !== ledger.round) reasons.push("先执行 once 同步当前轮次");
     return { main, base: releases[0]?.sha, round: scan ? ledger.round : input.round, groups, changes: report.changes,
+      ...(report.remerge && { remerge: report.remerge }),
       check: report.check ?? { ok: !reasons.length, action: "scope", reasons }, readOnly: true };
   }
   if (checking && !report.check.ok) return report;

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, symlinkSync, linkSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { collect, digest, history, project } from "../scripts/delivery/github.mjs";
+import { collect, digest, history, HistoryUnavailable, project } from "../scripts/delivery/github.mjs";
 import { initial, transact } from "../scripts/delivery/store.mjs";
 import { checklist, decide, freezeSheet, parseReply, prepare, reconcileReplies } from "../scripts/delivery/decisions.mjs";
 import { edition, editionId } from "../scripts/delivery/proposals.mjs";
@@ -771,15 +771,42 @@ test("only reviewed, exact two-parent introductions can classify a side branch o
     assert.ok(state.report.changes.every(c => c.impact && !c.issues.length));
     assert.match(state.report.release, /无新增产品版本建议/);
     assert.equal(state.review, null);
+    // Git can return success with missing headers, or even with diagnostics.
+    const bin = temp(t), path = process.env.PATH, home = temp(t);
+    transact("init", null, ledger => Object.assign(ledger, state), home);
+    const read = () => transact("show", null, ledger => ledger, home);
+    const before = read();
+    const once = () => transact("once", null, ledger =>
+      refresh(data, history(latest, main, data.prs), ledger), home);
+    try {
+      process.env.PATH = bin + ":" + path;
+      for (const reply of ["exit 0", `printf '\\0%s\\0' '${main}'`, "echo 'error: private-path' >&2; git \"$@\""]) {
+        writeFileSync(join(bin, "git"), `#!/bin/sh
+export PATH=\${PATH#*:}
+if [ "$1" = log ]; then ${reply}; else exec git "$@"; fi
+`, { mode: 0o700 });
+        assert.throws(once, HistoryUnavailable);
+        assert.deepEqual(read(), before);
+      }
+    } finally {
+      process.env.PATH = path;
+    }
+    const recovered = once();
+    assert.equal(recovered.round, before.round);
+    assert.deepEqual(recovered.prChecks, before.report.prChecks);
     const product = history({ sha: root }, stable, data.prs);
     assert.equal(product.groups.length, 0); // direct push
+    assert.equal(product.remerge, undefined);
     assert.ok(!history({ sha: stable }, main, data.prs).groups.some(g => g.pr === 9));
     const fork = { ...data.prs[0], head: { sha: head, repo: { id: 1 } } };
     for (const invalid of [[fork], [pr(8, doc, first)], [data.prs[0], pr(10, head, first)]]) {
       assert.equal(history(latest, main, invalid).groups.length, 0);
     }
     const extra = commit(["a.md", "b.md", "app.js", "unknown.js"], first, stable);
-    assert.equal(history(latest, extra, [data.prs[0], pr(9, stable, extra)]).groups.length, 0);
+    const different = history(latest, extra, [data.prs[0], pr(9, stable, extra)]);
+    assert.equal(different.groups.length, 0);
+    assert.equal(different.remerge, "different");
+    assert.throws(() => history(latest, "0".repeat(40), data.prs), HistoryUnavailable);
     const mixed = commit(["app.js", "other.js"], stable);
     const merge = commit(["app.js", "other.js"], stable, mixed);
     assert.equal(history(latest, merge, [pr(10, mixed, merge)]).groups[0].kind, "product");

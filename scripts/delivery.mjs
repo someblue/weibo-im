@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { collect, github, history, run, remoteName } from "./delivery/github.mjs";
+import { collect, github, history, HistoryUnavailable, run, remoteName } from "./delivery/github.mjs";
 import { refresh, brief, daily, schema } from "./delivery/manager.mjs";
 import { freezeSheet, prepare, hash, checklist, reconcileReplies } from "./delivery/decisions.mjs";
 import { acceptance, snapshot } from "./delivery/review.mjs";
@@ -91,6 +91,7 @@ try {
 } catch (error) {
   // Neither GitHub payloads nor subprocess errors belong in logs.
   console.error(error.errcode === 5 ? "另一轮正在执行，请稍后重试。" :
+    error instanceof HistoryUnavailable ? "Git 历史或合并重建未完成，保留原状态。核对完整历史和对象库临时目录后重试。" :
     command === "prepare" ? "未生成新表。检查原提案、研究提交和最新快照，按原 ID 用 sheet --json 查历史回执。" :
     "未完成，保留原状态待核实。检查 doctor、完整分页、采集期间变更、批复权限或证据格式。");
   process.exitCode = 1;

@@ -1,6 +1,6 @@
 import { lightDiff } from "../ci/backup-scope.mjs";
 import { evidence } from "../ci/evidence.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { strict as assert } from "node:assert";
 
@@ -8,12 +8,16 @@ export const project = 1356000418;
 export const digest = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 export const sha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
-export function run(program, args, input) {
-  return execFileSync(program, args, {
+function options(input) {
+  return {
     input, encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
-  });
+  };
+}
+
+export function run(program, args, input) {
+  return execFileSync(program, args, options(input));
 }
 
 export function remoteName() {
@@ -211,22 +215,42 @@ function delta(from, to) {
   return { count: fields.length / 2, digest: digest(raw), management };
 }
 
+// Git can skip failed remerges and still exit zero. Check both diagnostics
+// and exact coverage. NUL framing keeps even SHA-shaped paths out of the IDs.
+function remerged(range, merges) {
+  if (!merges.length) return true;
+  const opts = options();
+  opts.env.LC_ALL = "C";
+  const result = spawnSync("git", ["log", "--merges", "--max-parents=2", "--remerge-diff", "--name-only", "-z",
+    "--no-ext-diff", "--no-textconv", "--no-notes", "--no-show-signature", "--no-color",
+    "--format=%x00%H", range], opts);
+  assert(!result.error && result.status === 0);
+  // An unreadable optional attributes file alone does not mean a merge failed.
+  const optional = /^warning: unable to access '[^']*\/(?:gitattributes|attributes)': (?:Operation not permitted|Permission denied)$/;
+  assert(result.stderr.split("\n").every(line => !line || optional.test(line)));
+  const raw = result.stdout;
+  assert(raw.startsWith("\0") && raw.endsWith("\0"));
+  const rows = raw.slice(1, -1).split("\0\0").map(row => row.split("\0", 2));
+  assert.deepEqual(rows.map(([id]) => id).sort(), merges.sort());
+  return rows.every(row => row.length === 1);
+}
+
 // Walk first parents oldest first. A side commit belongs to the first merge
 // that actually introduced it, not every descendant that can reach it.
-function ownership(latest, main, prs, git) {
+function ownership(latest, main, prs, git, commits) {
   const range = latest.sha + ".." + main;
   const nodes = new Map(git("rev-list", "--parents", range).split("\n").filter(Boolean).map(line => {
     const [id, ...parents] = line.split(" ");
     return [id, parents];
   }));
+  assert(nodes.size === commits.length && commits.every(id => sha(id) && nodes.has(id)));
   const chain = [], seen = new Set(), groups = [];
   for (let m = main; nodes.has(m); m = nodes.get(m)[0]) chain.push(m);
   // Recreate merges from both actual parents. No manual resolution, extra
   // content, octopus or missing object gets an inferred ownership.
   const merges = [...nodes].filter(([, parents]) => parents.length === 2).map(([id]) => id);
-  const clean = git("log", "--merges", "--remerge-diff", "--name-only", "--no-ext-diff",
-    "--no-textconv", "--format=%H", range).split("\n").filter(Boolean);
-  assert.deepEqual(clean.sort(), merges.sort());
+  if (!remerged(range, merges)) return null;
+  if ([...nodes.values()].some(parents => parents.length > 2)) return [];
   for (const merge of chain.reverse()) {
     const commits = [], stack = [merge];
     while (stack.length) {
@@ -264,19 +288,28 @@ function ownership(latest, main, prs, git) {
   return groups;
 }
 
+export class HistoryUnavailable extends Error {}
+
 // Missing local history never proves that a release contains a merge.
 export function history(latest, main, prs = []) {
   const result = { commits: null, included: new Set(), groups: [] };
-  if (!latest || !sha(latest.sha) || !sha(main)) return result;
+  if (!latest) return result;
   try {
     const git = (...args) => run("git", args).trim();
-    if (git("rev-parse", "--is-shallow-repository") !== "false") return result;
+    assert(sha(latest.sha) && sha(main));
+    assert.equal(git("rev-parse", "--is-shallow-repository"), "false");
     git("merge-base", "--is-ancestor", latest.sha, main);
     result.included = new Set(git("rev-list", latest.sha).split("\n"));
     result.commits = git("rev-list", latest.sha + ".." + main).split("\n").filter(Boolean);
-    if (result.commits.length && prs.length) result.groups = ownership(latest, main, prs, git);
+    assert(result.included.has(latest.sha) && (main === latest.sha || result.commits.includes(main)));
+    if (result.commits.length) {
+      const groups = ownership(latest, main, prs, git, result.commits);
+      if (groups === null) result.remerge = "different";
+      else result.groups = groups;
+    }
   } catch {
-    // The manager can sync the checkout separately and repeat the read.
+    // Abort before refresh can expire checks or consume a new round.
+    throw new HistoryUnavailable("Git history unavailable");
   }
   return result;
 }

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { validateService, frozenPackages, privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { git, inventory, parse, read, root, select, releaseScope } from "./catalog.mjs";
 
 const usage = `node scripts/qa/run.mjs
@@ -18,7 +18,7 @@ const usage = `node scripts/qa/run.mjs
   auto <dir> [--offline]
   record <dir> <key> pass|fail
   record <dir> <key> blocked|skip <reason>
-  status <dir>`;
+  status <dir> [--card <key|all>]`;
 const host = ({ darwin: "mac", win32: "win" })[process.platform] + "-" + process.arch;
 function releaseArgs(args) {
   const scope = releaseScope();
@@ -42,6 +42,38 @@ function releaseArgs(args) {
   return { scope, round, actor };
 }
 
+function template(meta, row, values = {}) {
+  return "轮次=" + meta.id + "\n检查点=" + row.key + "\n" +
+    fieldsFor(meta, row).map(k => k + "=" + (values[k] ?? "") + "\n").join("");
+}
+
+// report has already matched this directory's bindings against the live freeze.
+// Never infer an installed build from the plan or from another card.
+function preview(dir, meta, rows, result, key) {
+  if (result.code !== 4 || meta.mode !== "release" || !hex(meta.round) || !hex(meta.actor) || !hex(meta.seal) ||
+      !basename(dir).startsWith("im-run-" + meta.round + "-") || Date.parse(meta.started) > Date.now()) {
+    throw Error("须为已绑定的管理轮待验人工项");
+  }
+  const groups = new Map();
+  for (const row of rows) {
+    const build = result.builds.get(row.platform);
+    if (!build || row.kind === "service" || result.events.has(row.key) || (key !== "all" && key !== row.key)) continue;
+    const file = join(dir, row.key + ".txt");
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1) throw Error("模板须为独立普通文件");
+    const empty = template(meta, row, { 取证: row.kind });
+    if (stat.size > Buffer.byteLength(empty) || ![empty, template(meta, row)].includes(readFileSync(file, "utf8"))) continue;
+    const values = { 架构: build.platform.split("-")[1], 版本: meta.version, 提交: build.revision, 构建: build.buildId };
+    if (key !== "all") return template(meta, row, { 取证: row.kind, ...values });
+    if (!groups.has(row.platform)) {
+      groups.set(row.platform, [row.platform, ...Object.entries(values).map(([k, v]) => k + "=" + v)]);
+    }
+    groups.get(row.platform).push(row.key + " 取证=" + row.kind);
+  }
+  if (!groups.size) throw Error("没有符合条件的原始空表");
+  return "轮次=" + meta.id + "\n" + [...groups.values()].map(lines => lines.join("\n")).join("\n\n") + "\n";
+}
+
 function cards(dir, catalog, rows, meta) {
   const lines = [meta.id, meta.version + " " + meta.revision + " " + meta.mode,
     "先读 docs/testing/README.md。每次核实例、身份、目标和授权。未授权不操作，回执未知不重发。",
@@ -61,8 +93,8 @@ function cards(dir, catalog, rows, meta) {
       lines.push("", "### " + row.key + " " + row.kind, row.action,
         ...row.assertions.map((a, i) => (i + 1) + ". " + a), "留证 · " + row.proof);
       if (row.kind !== "service") {
-        writeFileSync(join(dir, row.key + ".txt"), "轮次=" + meta.id + "\n检查点=" + row.key + "\n" +
-          fieldsFor(meta, row).map(x => x + "=\n").join(""), { flag: "wx" });
+        const values = meta.mode === "release" ? { 取证: row.kind } : {};
+        writeFileSync(join(dir, row.key + ".txt"), template(meta, row, values), { flag: "wx" });
       }
     }
   }
@@ -153,7 +185,7 @@ function main() {
     meta = { ...current, id: randomUUID(), mode: cmd, ...selection, started: new Date().toISOString() };
     if (meta.round && (process.env.IM_QA_TICKET || process.env.IM_QA_MANIFEST)) meta.seal = frozenPackages(meta).seal;
   } else {
-    const counts = { status: [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2, 3], review: [4] };
+    const counts = { status: args[1] === "--card" ? [3] : [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2, 3], review: [4] };
     if (!Object.hasOwn(counts, cmd) || !counts[cmd].includes(args.length)) throw Error(usage);
     dir = privateRun(args[0]);
     meta = load(join(dir, "run.json"));
@@ -182,7 +214,16 @@ function main() {
   if (cmd === "status") {
     if (result.context.conflict) console.error("QA_SOURCE_CONFLICT 原证冲突");
     if (result.context.packageConflict) console.error("QA_PACKAGE_CONFLICT 批次待核");
-    for (const [state, keys] of Object.entries(result.groups)) console.log(state, keys.length, keys.join(" "));
+    if (args[1] === "--card") {
+      if ([1, 2, 3].includes(result.code)) console.error("已有失败、阻塞或跳过，请核对 status");
+      else {
+        const text = preview(dir, meta, rows, result, args[2]);
+        console.error("仅供核对绑定。须另核原包、在用实例与实测结果，勿重定向覆盖原表。");
+        process.stdout.write(text);
+      }
+    } else {
+      for (const [state, keys] of Object.entries(result.groups)) console.log(state, keys.length, keys.join(" "));
+    }
     process.exitCode = result.code;
   } else if (cmd === "bind") {
     if (args.length === 3 && !meta.round) throw Error(usage);

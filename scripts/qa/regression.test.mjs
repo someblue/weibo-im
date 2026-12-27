@@ -252,6 +252,58 @@ test("release selects the seven Mac steps once, all package gates and only reque
     ["--full", "--full"], ["--risk"], ["--round", "old"]]) assert.equal(run("release", ...args).status, 64);
 });
 
+test("status --card is a read-only hint for a pristine pending card with a current frozen binding", t => {
+  const { inputs, ticketFile, ticket } = packages(t);
+  const dir = start(t, "release", "--round", round, "--actor", actor);
+  const key = "mac-arm64.core.group", file = join(dir, key + ".txt");
+  const show = (k = key) => run("status", dir, "--card", k);
+  const denied = result => assert.deepEqual([result.status, result.stdout], [64, ""]);
+  const blank = readFileSync(file, "utf8");
+  assert.match(blank, /^取证=ab$/m);
+  denied(show());
+  denied(show("all"));
+  assert.equal(run("bind", dir, ...inputs[0]).status, 0);
+  const batch = show("all");
+  assert.equal(batch.status, 4);
+  assert.match(batch.stdout, /^mac-arm64.core.group 取证=ab$/m);
+  assert.doesNotMatch(batch.stdout, /win-|mac-x64|实见|对象|取证时间/);
+  denied(show("win-arm64.install.fresh"));
+  denied(show("../run"));
+  if (process.platform !== "win32") {
+    const link = join(dir, "redirect");
+    symlinkSync(dir, link);
+    denied(run("status", link, "--card", key));
+  }
+  const meta = load(join(dir, "run.json"));
+  const draft = show();
+  assert.equal(draft.status, 4);
+  assert.equal(draft.stdout, blank.replace("架构=\n版本=\n提交=\n构建=\n",
+    "架构=arm64\n版本=" + meta.version + "\n提交=" + meta.revision + "\n构建=test-build\n"));
+  assert.equal(readFileSync(file, "utf8"), blank);
+  put(ticketFile, { ...ticket, bundle: ticket.bundle + 1 });
+  denied(show("all"));
+  denied(show());
+  put(ticketFile, ticket);
+  writeFileSync(file, blank.replace("取证=ab", "取证="));
+  assert.equal(show().stdout, draft.stdout);
+  writeFileSync(file, draft.stdout);
+  denied(show());
+  assert.doesNotMatch(show("all").stdout, /core.group/);
+  denied(run("record", dir, key, "pass"));
+  assert.equal(readFileSync(file, "utf8"), draft.stdout);
+  const row = select(catalog, "release", undefined, undefined, meta.scope).find(r => r.key === key);
+  const data = details(meta, row);
+  writeFileSync(file, draft.stdout.replace(/^([^=\n]+)=$/gm, (_, k) => k + "=" + data[k]));
+  assert.equal(run("record", dir, key, "pass").status, 0);
+  denied(run("record", dir, key, "pass"));
+  writeFileSync(file, blank);
+  denied(show());
+  assert.doesNotMatch(show("all").stdout, /core.group/);
+  assert.equal(run("invalidate", dir, key, "fixture").status, 0);
+  const failed = show("mac-arm64.core.restore");
+  assert.deepEqual([failed.status, failed.stdout], [1, ""]);
+});
+
 test("release timing needs units on record and replay, only visibility can be inapplicable", t => {
   const { dir, meta, rows, status, submit } = release(t);
   function submitRow(row, visible, capture) {

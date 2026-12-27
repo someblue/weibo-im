@@ -13,16 +13,57 @@
 import { isDesktopApp } from "@/client/desktop/login";
 import { IMSettings } from "@/types/im";
 
-export function playMessageSound(): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (!window.Audio) return;
-    // A live AudioContext can synchronously wait for the output device's sample rate.
-    // Load the pre-rendered tone asynchronously, with an independent play request per arrival.
-    const sound = new window.Audio("/message.wav");
-    void sound.play().catch(() => {});
-  } catch {
-    // A missing or broken media backend must not interrupt notification delivery.
+// Keep a burst bounded even if the media backend never settles. Do not queue late
+// retries: the next arrival can use any slot as soon as it is released.
+const MAX_ACTIVE_SOUNDS = 20;
+const SOUND_TIMEOUT_MS = 10_000;
+
+export class MessageSounds<T> {
+  private active = new Map<() => void, T | undefined>();
+
+  cancelWhere(matches: (source: T | undefined) => boolean) {
+    for (const [cancel, source] of this.active) if (matches(source)) cancel();
+  }
+
+  clear() {
+    this.cancelWhere(() => true);
+  }
+
+  play(source?: T) {
+    if (typeof window === "undefined" || this.active.size >= MAX_ACTIVE_SOUNDS) return;
+    let sound: HTMLAudioElement;
+    try {
+      // A live AudioContext can synchronously wait for the output device's sample rate.
+      sound = new window.Audio("/message.wav");
+    } catch {
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      this.active.delete(cancel);
+      sound.onended = sound.onerror = null;
+    };
+    const cancel = () => {
+      if (!this.active.has(cancel)) return;
+      finish();
+      try {
+        // Detach the resource too: a pending play() can outlive its login or message.
+        sound.pause();
+        sound.removeAttribute("src");
+        sound.load();
+      } catch {
+        // A broken media backend must not interrupt notification delivery.
+      }
+    };
+    const timer = setTimeout(cancel, SOUND_TIMEOUT_MS);
+    this.active.set(cancel, source);
+    sound.onended = finish;
+    sound.onerror = cancel;
+    try {
+      void sound.play().catch(cancel);
+    } catch {
+      cancel();
+    }
   }
 }
 

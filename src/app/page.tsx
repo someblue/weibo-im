@@ -89,6 +89,7 @@ export default function Home() {
     sendMessage,
     setLike,
     sessionChanged,
+    previewSound,
     toggleMute,
     saveDesktopReminder,
     bannerFilterSaved,
@@ -272,6 +273,7 @@ export default function Home() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={setSettings}
+        onPreviewSound={previewSound}
         accountId={accountId || null}
         contactsErrorCode={contactsErrorCode}
         onLogin={handleLogin}

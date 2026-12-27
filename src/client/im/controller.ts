@@ -13,7 +13,7 @@ import type { DesktopGroupReminder } from "@/types/im";
 import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 import * as transport from "@/client/im/transport";
-import { notifyDesktop, playMessageSound } from "@/client/im/notifications";
+import { MessageSounds, notifyDesktop } from "@/client/im/notifications";
 
 // Keep confirmed unread IDs through delivery. The summary and the body can
 // each supply a mention the other omits.
@@ -135,6 +135,17 @@ export interface ControllerOptions {
    * whether it did. Absent outside the desktop app, where expiry goes straight to the prompt.
    */
   renewSession?: () => Promise<boolean>;
+}
+
+function notificationPolicy(contact: WeiboContact, message: WeiboMessage, settings: IMSettings) {
+  const mention = isMessageMention(message);
+  const rules = contactGroupRules(contact);
+  const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
+  const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
+  const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
+  const muted = rules ? rules.mode !== "all" : contact.isMuted;
+  const allowed = allowedMention || (!settings.notifyOnMentionOnly && !settings.doNotDisturb && (!muted || !!exception));
+  return { mention, rules, notice, exception, allowedMention, allowed };
 }
 
 export const EMPTY_VIEW: ConversationViewState = {
@@ -305,6 +316,7 @@ export class ImController {
   private acknowledgedLatest = new Map<string, string>();
   private pendingGroupHistory = new Map<string, string>();
   private notified = new Set<string>();
+  private sounds = new MessageSounds<{ key: string; message: WeiboMessage }>();
   // History and contact summaries are polled independently. Keep only live messages which
   // might acquire an official reminder label in the other response.
   private awaitingGroupNotice = new Map<string, { message: WeiboMessage; toastSession: symbol | null }>();
@@ -322,7 +334,24 @@ export class ImController {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
-  configure = (options: ControllerOptions) => { this.options = options; };
+  configure = (options: ControllerOptions) => {
+    const previous = this.options.settings;
+    this.options = options;
+    if (previous !== options.settings) this.recheckSounds(this.snapshot.contacts);
+  };
+
+  previewSound = () => this.sounds.play();
+
+  private recheckSounds(contacts: WeiboContact[]) {
+    const { settings } = this.options;
+    this.sounds.cancelWhere(source => {
+      if (!settings.soundEnabled) return true;
+      if (!source) return false; // Explicit preview, independent of conversation and DND.
+      const contact = contacts.find(item => getContactConversationKey(item) === source.key);
+      return !contact || hidesBanner(contact.bannerFilter, source.message) ||
+        !notificationPolicy(contact, source.message, settings).allowed;
+    });
+  }
 
   private isDocumentHidden() {
     return typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -392,6 +421,8 @@ export class ImController {
     } else if (!this.snapshot.accountId || patch.contactsUpstream?.status === "ok" || this.snapshot.upstream.sessionExpired) {
       merged.toastSession ??= Symbol();
     }
+    if (merged.toastSession !== this.snapshot.toastSession || patch.accountId === "") this.sounds.clear();
+    else if (patch.contacts) this.recheckSounds(merged.contacts);
     merged.upstream = sameUpstreamSummary(this.snapshot.upstream, summary)
       ? this.snapshot.upstream
       : summary;
@@ -462,6 +493,7 @@ export class ImController {
 
   stop = () => {
     this.running = false;
+    this.sounds.clear();
     this.cancelSelection();
     this.contactsRequest?.abort();
     if (this.contactsTimer) clearTimeout(this.contactsTimer);
@@ -1263,6 +1295,7 @@ export class ImController {
   private forgetWithdrawn(key: string, message: WeiboMessage) {
     if (message.kind === "recalled" || message.isRecalled) {
       this.awaitingGroupNotice.delete(key + ":" + (message.mid ?? message.id));
+      this.sounds.cancelWhere(source => source?.key === key && getMessageId(source.message) === getMessageId(message));
     }
   }
 
@@ -1270,17 +1303,12 @@ export class ImController {
     if (hidesBanner(contact.bannerFilter, message)) return;
     const identity = getContactConversationKey(contact) + ":" + getMessageId(message);
     if (this.notified.has(identity) || message.isSelf || message.kind === "recalled" || message.isRecalled) return;
-    const mention = isMessageMention(message);
     const settings = this.options.settings;
-    const rules = contactGroupRules(contact);
-    const notice = contact.groupNotices?.[String(message.mid ?? message.id)] ?? message.groupNotice;
-    const exception = matchesDesktopReminder(contact.desktopReminder, message) ? "特别提醒" : rules ? groupException(rules, notice ? { ...message, groupNotice: notice } : message) : null;
-    const allowedMention = mention && (rules?.mode !== "custom" || rules.mentions);
-    const muted = rules ? rules.mode !== "all" : contact.isMuted;
+    const { mention, rules, notice, exception, allowedMention, allowed } = notificationPolicy(contact, message, settings);
     // An incomplete summary may omit the sender, a mention, or a server marker. Only
     // consume it when it identifies a positive hit; a later full history can still notify.
     if (source === "partial-summary" && (!getMessageSenderId(message) ||
-        (!allowedMention && !exception && (muted || settings.notifyOnMentionOnly || settings.doNotDisturb)))) return;
+        (!allowed && !exception))) return;
     const markerKey = getContactConversationKey(contact) + ":" + (message.mid ?? message.id);
     if (!allowedMention && !exception && !notice && rules?.mode === "custom" &&
         !settings.notifyOnMentionOnly && !settings.doNotDisturb && (rules.special || rules.airborne || rules.redPackets)) {
@@ -1291,10 +1319,11 @@ export class ImController {
     this.awaitingGroupNotice.delete(markerKey);
     this.notified.add(identity);
     if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
-    if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
-        (muted && !exception))) return;
+    if (!allowed) return;
     const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
-    if (settings.soundEnabled) playMessageSound();
+    if (settings.soundEnabled && toastSession && toastSession === this.snapshot.toastSession) {
+      this.sounds.play({ key: getContactConversationKey(contact), message });
+    }
     if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });
     if (toastSession === this.snapshot.toastSession) this.contactToast(contact.user.name, body, mention);
   }

@@ -56,6 +56,99 @@ beforeEach(async () => {
 
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+describe("pending message sounds", () => {
+  const settings = { soundEnabled: true, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: false };
+  const poll = (newMessages: WeiboMessage[]) => ({
+    ok: true as const, accountId: "test-account", conversationKey: "group:101" as const, upstream: upstreamOk, newMessages,
+  });
+  const first = message("1014", 11);
+  const mention = { ...message("1015", 12), group_chat_xinfo: { at: 1 } };
+
+  async function hold(...messages: WeiboMessage[]) {
+    const requests: Audio[] = [];
+    class Audio {
+      constructor(public src: string) { requests.push(this); }
+      play = () => new Promise<void>(() => {});
+      pause = vi.fn();
+      removeAttribute(name: string) { if (name === "src") this.src = ""; }
+      load = vi.fn();
+    }
+    vi.stubGlobal("window", { Audio });
+    controller.configure({ settings, onToast: toasts });
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll(messages));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests.map(request => request.src)).toEqual(messages.map(() => "/message.wav"));
+    return requests;
+  }
+
+  it.each(["401", "cached expiry", "logout", "switch", "stop", "sound off"])(
+    "aborts the outstanding media load on %s", async action => {
+      const [sound] = await hold(first);
+      if (action === "401") {
+        vi.mocked(transport.fetchPoll).mockRejectedValueOnce(new transport.ImTransportError("expired", 401, "SESSION_MISSING"));
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(controller.getSnapshot().toastSession).toBeNull();
+      } else if (action === "cached expiry") {
+        vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", contacts,
+          upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } } });
+        await controller.refreshContacts();
+      } else if (action === "stop") controller.stop();
+      else if (action === "sound off") controller.configure({ settings: { ...settings, soundEnabled: false }, onToast: toasts });
+      else controller.sessionChanged(action === "logout");
+      expect(sound.pause).toHaveBeenCalledOnce();
+      expect(sound.src).toBe("");
+      expect(sound.load).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each(["DND", "mentions only", "mute", "recall"])("rechecks only the affected sounds on %s", async action => {
+    const requests = await hold(first, mention);
+    if (action === "recall") {
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([{ ...first, kind: "recalled" }, mention]));
+      await vi.advanceTimersByTimeAsync(4000);
+    } else if (action === "mute") controller.toggleMute("group:101", true);
+    else controller.configure({ settings: { ...settings, doNotDisturb: action === "DND", notifyOnMentionOnly: action === "mentions only" }, onToast: toasts });
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+    controller.configure({ settings, onToast: toasts });
+    controller.toggleMute("group:101", false);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([first, mention, message("1016", 13)]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests).toHaveLength(3);
+    expect(requests[2].src).toBe("/message.wav");
+  });
+
+  it("keeps explicit previews independent of group rules but cancels them when sound is disabled", async () => {
+    const requests = await hold(mention);
+    controller.previewSound();
+    controller.toggleMute("group:101", true, "5"); // Custom red packets only, no mentions.
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+    controller.configure({ settings: { ...settings, soundEnabled: false }, onToast: toasts });
+    expect(requests[1].src).toBe("");
+    controller.configure({ settings, onToast: toasts });
+    controller.previewSound();
+    expect(requests[2].src).toBe("/message.wav");
+    controller.sessionChanged(true);
+    expect(requests[2].src).toBe("");
+  });
+
+  it("rejects a late poll from an expired session and plays the next live arrival after recovery", async () => {
+    const requests = await hold(first);
+    const late = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(late.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", contacts,
+      upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } } });
+    await controller.refreshContacts();
+    await controller.refreshContacts();
+    late.resolve(poll([mention]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.map(sound => sound.src)).toEqual([""]);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([mention, message("1016", 13)]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+  });
+});
+
 describe("Astro state-machine acceptance", () => {
   it("keeps retry results inside the gap and preserves a concurrently loaded older page", async () => {
     const gap = { before: "1040", head: "1059", stalled: true };

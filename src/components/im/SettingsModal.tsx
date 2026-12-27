@@ -22,7 +22,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import {
   NotificationPermissionState,
-  playMessageSound,
   readNotificationPermission,
   requestNotificationPermission,
   sendDesktopNotification,
@@ -35,6 +34,7 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: IMSettings;
   onUpdateSettings: (newSettings: IMSettings) => void;
+  onPreviewSound: () => void;
   /** Null before the first successful contacts read; the account namespace once signed in. */
   accountId?: string | null;
   contactsErrorCode?: string | null;
@@ -115,6 +115,7 @@ export function SettingsModal({
   onClose,
   settings,
   onUpdateSettings,
+  onPreviewSound,
   accountId = null,
   contactsErrorCode,
   onLogin,
@@ -158,7 +159,7 @@ export function SettingsModal({
   const handleTestNotification = async () => {
     if (testPending) return;
     if (settings.soundEnabled) {
-      playMessageSound();
+      onPreviewSound();
     }
     setTestPending(true);
     setDeliveryNote("正在请求系统发送测试通知…");
@@ -223,7 +224,7 @@ export function SettingsModal({
             onCheckedChange={(nextChecked) => {
               // Play it on enable so the reader hears what they just turned on.
               if (nextChecked) {
-                playMessageSound();
+                onPreviewSound();
               }
               onUpdateSettings({ ...settings, soundEnabled: nextChecked });
             }}

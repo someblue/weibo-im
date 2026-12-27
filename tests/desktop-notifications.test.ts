@@ -41,7 +41,8 @@ afterEach(() => {
 
 describe("message sound", () => {
   it("submits the first sound and later sounds independently, even if playback stalls or fails", async () => {
-    const { playMessageSound } = await import("@/client/im/notifications");
+    const { MessageSounds } = await import("@/client/im/notifications");
+    const sounds = new MessageSounds();
     const coldStart = vi.fn();
     const play = vi.fn<() => Promise<void>>()
       .mockReturnValueOnce(new Promise(() => {}))
@@ -55,12 +56,50 @@ describe("message sound", () => {
     }
     const browser = { AudioContext: coldStart, webkitAudioContext: coldStart };
     vi.stubGlobal("window", browser);
-    playMessageSound(); // no media element support
+    sounds.play(); // no media element support
     Object.assign(browser, { Audio });
-    for (let i = 0; i < 4; i++) playMessageSound();
+    for (let i = 0; i < 4; i++) sounds.play();
     expect(coldStart).not.toHaveBeenCalled();
     expect(sources).toEqual(Array(4).fill("/message.wav"));
     expect(play).toHaveBeenCalledTimes(4);
+    sounds.clear();
+  });
+
+  it("bounds stalled bursts, reuses finished slots and clears remaining loads without a retry queue", async () => {
+    vi.useFakeTimers();
+    const { MessageSounds } = await import("@/client/im/notifications");
+    const sounds = new MessageSounds();
+    const requests: Audio[] = [];
+    class Audio {
+      constructor(public src: string) { requests.push(this); }
+      onended?: () => void;
+      onerror?: () => void;
+      play = () => new Promise<void>(() => {});
+      pause = vi.fn();
+      removeAttribute(name: string) { if (name === "src") this.src = ""; }
+      load = vi.fn();
+    }
+    vi.stubGlobal("window", { Audio });
+    for (let i = 0; i < 200; i++) sounds.play();
+    expect(requests).toHaveLength(20);
+    expect(requests[0].src).toBe("/message.wav");
+    expect(requests[1].src).toBe("/message.wav");
+    requests[0].onended!();
+    requests[1].onerror!();
+    sounds.play();
+    sounds.play();
+    expect(requests).toHaveLength(22);
+    vi.advanceTimersByTime(10_000);
+    expect(requests[0].pause).not.toHaveBeenCalled();
+    for (const request of requests.slice(1)) {
+      expect(request.src).toBe("");
+      expect(request.load).toHaveBeenCalledOnce();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    sounds.play();
+    expect(requests).toHaveLength(23);
+    expect(requests[22].src).toBe("/message.wav");
+    sounds.clear();
   });
 
   it("ships the original 150 ms sine sweep and exponential gain in a mono PCM file", () => {

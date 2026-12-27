@@ -1,12 +1,29 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { git, inventory, parse, platforms, read, select } from "./catalog.mjs";
 
 export const hash = value => createHash("sha256").update(value).digest("hex");
 export const digest = value => hash(JSON.stringify(value));
 export const hex = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
-export const load = file => JSON.parse(readFileSync(file, "utf8"));
+export function load(file) {
+  check(lstatSync(file).isFile(), "记录须为普通文件");
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+// Reject redirected ancestors as well as a redirected leaf. macOS aliases
+// /var and /tmp to /private even for a fresh system temporary directory.
+export function privateRun(dir) {
+  const path = resolve(dir);
+  const expected = process.platform === "darwin" ? path.replace(/^\/(tmp|var)\//, "/private/$1/") : path;
+  check(realpathSync.native(path) === expected, "运行路径不能通过链接转向其他目录");
+  for (const folder of [path, join(path, "results")]) {
+    const stat = lstatSync(folder);
+    check(stat.isDirectory() && (process.platform === "win32" ||
+      (stat.uid === process.getuid() && !(stat.mode & 0o077))), "需要本人独占的普通运行目录和结果目录");
+  }
+  return path;
+}
 export const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 export const fieldsFor = (meta, row) => [
   "取证", "系统", "架构", "版本", "提交", "构建", "角色", "对象", "取证时间", "动作",
@@ -18,15 +35,30 @@ const filled = s => typeof s === "string" && s.trim() && !/^(?:todo|待填|无|n
 const native = platform => platform.replace("mac-", "darwin-").replace(/^win-/, "win32-");
 const check = (ok, message) => { if (!ok) throw Error(message); };
 
-export function pin(dir, rows, meta, path) {
+function packageHash(file) {
+  const stat = file && lstatSync(file);
+  check(stat && stat.isFile() && stat.size > 0, "管理轮须提供受测安装包原件");
+  const sum = createHash("sha256"), buffer = Buffer.alloc(1024 * 1024);
+  const fd = openSync(file, "r");
+  try {
+    let n;
+    while ((n = readSync(fd, buffer)) > 0) sum.update(buffer.subarray(0, n));
+    return sum.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function pin(dir, rows, meta, path, installer) {
+  check(lstatSync(path).isFile(), "manifest 须为普通文件");
   const bytes = readFileSync(path);
   const manifest = JSON.parse(bytes.toString("utf8"));
   const row = rows.find(r => r.kind !== "service" && native(r.platform) === manifest.platform);
   check(row && manifest.revision === meta.revision && buildId(manifest.buildId) &&
     manifest.dirty === false && !manifest.qaSlot, "需要本轮指定平台的干净产品 manifest");
-  save(join(dir, "results", row.platform + ".build.json"), {
+  save(join(privateRun(dir), "results", row.platform + ".build.json"), {
     run: meta.id, scope: digest(meta), platform: row.platform, revision: meta.revision,
-    buildId: manifest.buildId, manifest: hash(bytes),
+    buildId: manifest.buildId, manifest: hash(bytes), ...(meta.round && { package: packageHash(installer) }),
   });
 }
 
@@ -95,7 +127,7 @@ function validate(event, row, meta, build) {
   check(event && Object.entries(binding(row, meta)).every(([k, v]) => event[k] === v) &&
     Date.parse(event.time) <= Date.now() && Date.parse(event.time) >= Date.parse(meta.started),
   row.key + " 记录轮次、候选或范围不符");
-  if (event.state === "blocked" || event.state === "skip" || (event.state === "fail" && row.kind === "service")) {
+  if (event.state === "blocked" || event.state === "skip") {
     check(filled(event.reason), row.key + " 需要原因和恢复条件");
     return;
   }
@@ -105,16 +137,34 @@ function validate(event, row, meta, build) {
     check(event.buildId === event.evidence.buildId, row.key + " 服务构建不符");
   } else {
     validateDetails(event, row, meta, build);
-    check(event.buildId === build.buildId && event.manifest === build.manifest, row.key + " 包摘要不符");
+    check(event.buildId === build.buildId && event.manifest === build.manifest && event.package === build.package, row.key + " 包摘要不符");
   }
 }
 
 function verifyContext(row, event, meta, context) {
+  if (event.state === "fail" && row.kind !== "service") {
+    for (const i of row.assertions.keys()) {
+      const [, source] = event.details["实见" + (i + 1)].split("|");
+      if (hex(source)) context.failedSources.add(source);
+    }
+  }
   if (event.state === "pass" && row.kind !== "service") {
     const d = event.details;
     if (meta.scope && d.角色.startsWith("同头/")) {
       const [, peer, , peerBuild] = d.角色.split("/");
       check(context.builds.get(peer)?.buildId === peerBuild, row.key + " 另一候选未绑定或构建不符");
+    }
+    if (row.journey === "core") {
+      const [account, chat, direction] = d.对象.split("/");
+      context.subject ??= digest([account, d.系统]);
+      check(context.subject === digest([account, d.系统]), row.key + " 七段身份或系统变化");
+      if (["core.baseline", "core.private", "core.restore"].includes(row.id)) {
+        context.chat ??= chat;
+        check(chat === context.chat, row.key + " 基线私聊对象变化");
+      }
+      if (["core.private", "core.group", "core.media"].includes(row.id)) {
+        check(direction === "双向", row.key + " 需双向收发实证");
+      }
     }
     if (row.journey === "core" && row.kind === "ab") {
       context.corePeer ??= d.角色;
@@ -122,8 +172,8 @@ function verifyContext(row, event, meta, context) {
     }
     for (const i of row.assertions.keys()) {
       const [kind, source] = d["实见" + (i + 1)].split("|");
-      const identity = digest([kind, row.platform, event.manifest, d.角色, d.对象, d.取证时间]);
-      check(!context.sources.has(source) || context.sources.get(source) === identity, row.key + " 原证跨对象或环境复用");
+      const identity = digest([kind, row.platform, event.manifest, d.系统, d.角色, d.对象, d.取证时间]);
+      if (context.sources.has(source) && context.sources.get(source) !== identity) context.conflict = row.key + " 原证跨对象或环境复用";
       context.sources.set(source, identity);
     }
   }
@@ -131,15 +181,18 @@ function verifyContext(row, event, meta, context) {
 
 export function record(dir, row, meta, data, build, context) {
   const event = { ...binding(row, meta), time: new Date().toISOString(), ...data,
-    buildId: data.evidence?.buildId ?? build?.buildId, manifest: build?.manifest };
+    buildId: data.evidence?.buildId ?? build?.buildId, manifest: build?.manifest, package: build?.package };
   validate(event, row, meta, build);
-  if (context) verifyContext(row, event, meta, context);
-  save(join(dir, "results", row.key + ".json"), event);
+  if (context) {
+    verifyContext(row, event, meta, context);
+    check(!context.conflict, context.conflict);
+  }
+  save(join(privateRun(dir), "results", row.key + ".json"), event);
 }
 
 export function invalidate(dir, row, meta, event, reason) {
   check(event?.state === "pass" && filled(reason), "只能作废已有通过，需填失败原因");
-  save(join(dir, "results", row.key + ".invalid.json"), {
+  save(join(privateRun(dir), "results", row.key + ".invalid.json"), {
     ...binding(row, meta), time: new Date().toISOString(), invalidates: digest(event), reason, state: "fail",
   });
 }
@@ -147,21 +200,20 @@ export function invalidate(dir, row, meta, event, reason) {
 // A confirmed defect outside the selected rows is never a positive observation.
 export function defect(dir, meta, reason) {
   check(filled(reason), "需填写失败事实和证据编号");
-  save(join(dir, "results", "defect.json"), {
+  save(join(privateRun(dir), "results", "defect.json"), {
     scope: digest(meta), state: "fail", time: new Date().toISOString(), reason,
   });
 }
 
 export function report(dir, rows, meta) {
-  const folder = join(dir, "results");
-  check(lstatSync(folder).isDirectory(), "结果须为本轮普通目录");
+  const folder = join(privateRun(dir), "results");
   const files = new Set(readdirSync(folder, { withFileTypes: true }).map(entry => {
-    check(entry.isFile(), "禁止非普通结果文件 " + entry.name);
+    check(entry.isFile(), "禁止非普通结果文件");
     return entry.name;
   }));
   const builds = new Map(), events = new Map(), evidence = [];
   const groups = { pass: [], fail: [], blocked: [], skip: [], pending: [] };
-  const context = { builds, sources: new Map() };
+  const context = { builds, sources: new Map(), failedSources: new Set() };
   if (files.delete("defect.json")) {
     const item = load(join(folder, "defect.json"));
     check(item.scope === digest(meta) && item.state === "fail" && filled(item.reason) &&
@@ -174,7 +226,7 @@ export function report(dir, rows, meta) {
     if (!files.delete(name)) continue;
     const build = load(join(folder, name));
     check(build.run === meta.id && build.scope === digest(meta) && build.platform === p &&
-      build.revision === meta.revision && hex(build.manifest) && buildId(build.buildId), name + " 绑定不符");
+      build.revision === meta.revision && hex(build.manifest) && (!meta.round || hex(build.package)) && buildId(build.buildId), name + " 绑定不符");
     builds.set(p, build);
     evidence.push(build);
   }
@@ -200,7 +252,8 @@ export function report(dir, rows, meta) {
       groups.fail.push(row.key);
     } else groups[event.state].push(row.key);
   }
-  check(!files.size, "多余或冲突文件 " + [...files].join(" "));
+  check(!files.size, "有多余或冲突文件");
+  check(groups.fail.length || !context.conflict, context.conflict);
   const code = groups.fail.length ? 1 : groups.blocked.length ? 2 : groups.skip.length ? 3 : groups.pending.length ? 4 : 0;
   return { dir, groups, builds, events, code, evidence, sources: context.sources, context };
 }
@@ -212,15 +265,20 @@ export const planDigest = (scope, rows) => digest({ scope, keys: rows.map(row =>
 function reconcile(dir, meta, round, actor) {
   const text = read("docs/testing/regression.md");
   const catalog = parse(text, inventory());
+  dir = privateRun(dir);
   const prefix = "im-run-" + round + "-";
   check(git("show", "HEAD:docs/testing/regression.md") === text.replaceAll("\r\n", "\n").trim(),
     "不能用未提交的清单判定整版");
-  check(hex(round) && hex(actor) && meta.round === round && meta.revision === git("rev-parse", "HEAD") &&
+  check(hex(round) && hex(actor) && meta.actor === actor && meta.round === round && meta.revision === git("rev-parse", "HEAD") &&
     meta.version === JSON.parse(read("package.json")).version && meta.catalog === hash(text.replaceAll("\r\n", "\n")),
     "须按原候选、原清单和原范围核验");
   const entries = readdirSync(dirname(dir), { withFileTypes: true }).filter(e => e.name.startsWith(prefix));
   check(entries.some(e => e.name === basename(dir)), "须保留原轮目录名并汇齐同轮记录");
-  const bundles = [], sources = new Set();
+  const bundles = [], sources = new Set(), identities = new Map(), conflicts = new Set();
+  const match = (key, value) => {
+    if (identities.has(key) && identities.get(key) !== value) conflicts.add(key);
+    identities.set(key, value);
+  };
   let missing = 0, failed = false, full = 0;
   for (const entry of entries) {
     check(entry.isDirectory(), "同轮目录不符");
@@ -236,22 +294,32 @@ function reconcile(dir, meta, round, actor) {
     check(planDigest(m.scope, rows) === m.plan, "发布范围与开轮不符");
     const result = report(path, rows, m);
     const { groups, evidence, builds } = result;
+    if (result.context.conflict) conflicts.add(result.context.conflict);
+    match("目标", digest([m.scope.mac, m.scope.win]));
+    check(m.actor === actor, "同轮验收者不符");
+    for (const [platform, b] of builds) match(platform, digest([b.buildId, b.manifest, b.package]));
+    for (const [key, e] of result.events) {
+      if (e.state !== "pass" || !e.details) continue;
+      const d = e.details;
+      match(key, digest([d.系统, d.对象, d.角色]));
+    }
     if (m.scope.full) full++;
     failed ||= result.code === 1;
     missing += groups.pending.length + groups.skip.length + groups.blocked.length;
     if (!result.code) check(platforms.every(p => builds.has(p)) && groups.pass.length === rows.length, "仍有缺口");
-    for (const source of result.sources.keys()) {
-      check(!sources.has(source), "不同执行轮复用了同一来源");
+    for (const source of new Set([...result.sources.keys(), ...result.context.failedSources])) {
+      if (sources.has(source)) conflicts.add("跨目录重复来源");
       sources.add(source);
     }
     bundles.push(digest({ meta: m, evidence }));
   }
   if (!failed) {
+    check(!conflicts.size, "同轮冲突 " + [...conflicts].join(" "));
     check(!missing, "仍有缺口，不能交付通过摘要");
     check(meta.scope.full === true && full === 1, "默认范围或多份全量不能交付整版通过摘要");
   }
   const candidate = meta.revision;
-  return { sources: [...sources], regression: {
+  return { sources: [...sources], conflicts: [...conflicts], regression: {
     candidate, kind: "real", result: failed ? "fail" : "pass", actor,
     proof: digest({ candidate, round, actor, bundles: bundles.sort() }), unverified: missing,
   } };
@@ -259,20 +327,20 @@ function reconcile(dir, meta, round, actor) {
 
 export function review(meta, result, round, actor, confirmation) {
   check(meta.mode === "release" && confirmation === "--verified", "仅限已核对原证的发布轮");
-  const { regression } = reconcile(result.dir, meta, round, actor);
+  const { regression, conflicts } = reconcile(result.dir, meta, round, actor);
+  if (conflicts.length) console.error("同轮失败，另有冲突 " + conflicts.join(" "));
   return { candidate: meta.revision, round, regression };
 }
 
 // The private path comes only from the operator, never from a PR or receipt.
-export function verifiedSources(candidate, round, actor, proof) {
+export function verifiedSources(candidate, round, actor, proof, result = "pass", unverified = 0) {
   const dir = process.env.IM_QA_REVIEW_DIR;
   if (!dir) return null;
   try {
-    const file = join(dir, "run.json");
-    if (!lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return null;
+    const file = join(privateRun(dir), "run.json");
     const { sources, regression } = reconcile(dir, load(file), round, actor);
     if (regression.candidate !== candidate) return null;
-    return regression.result === "pass" && regression.proof === proof ? sources : false;
+    return regression.result === result && regression.unverified === unverified && regression.proof === proof ? sources : false;
   } catch {
     return null;
   }

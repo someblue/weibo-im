@@ -14,10 +14,11 @@ export function transact(command, token, callback, home = directory) {
   if (init) mkdirSync(home, { mode: 0o700, recursive: true });
   const stat = lstatSync(home);
   assert(stat.isDirectory() && (stat.mode & 0o077) === 0 && stat.uid === process.getuid());
-  const db = new DatabaseSync(file, { open: true, readOnly: command === "show" });
+  const readOnly = command === "show" || command === "preflight";
+  const db = new DatabaseSync(file, { open: true, readOnly });
   try {
     // Acquire before collection. A stale response cannot overtake another process.
-    db.exec(command === "show" ? "BEGIN" : "BEGIN IMMEDIATE");
+    db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
     if (init) db.exec("CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const data = db.prepare("SELECT data FROM ledger WHERE id=1").get()?.data;
     assert(init || data);
@@ -31,7 +32,7 @@ export function transact(command, token, callback, home = directory) {
       assert(authenticated && state.operator === digest(token));
     }
     const result = callback(state);
-    if (command !== "show") {
+    if (!readOnly && !(command === "review" && result?.check?.ok === false)) {
       db.prepare("INSERT OR REPLACE INTO ledger VALUES (1, ?)").run(JSON.stringify(state));
     }
     db.exec("COMMIT");

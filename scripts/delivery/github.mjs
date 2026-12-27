@@ -1,3 +1,4 @@
+import { lightDiff } from "../ci/backup-scope.mjs";
 import { evidence } from "../ci/evidence.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -133,9 +134,81 @@ export function collect(api = github()) {
   return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
 }
 
+// A path only identifies a possible management change. Even a reproducible
+// merge of such a PR requires a separate reviewed attribution in verify-pr.
+function delta(from, to) {
+  const raw = run("git", ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff",
+    "--no-textconv", "--ignore-submodules=none", from, to, "--"]);
+  const fields = raw.split("\0");
+  assert(fields.pop() === "" && fields.length % 2 === 0);
+  let management = true;
+  for (let i = 0; i < fields.length; i += 2) {
+    const file = fields[i + 1];
+    if (!/^:(000000|100644|100755) (000000|100644|100755) [a-f0-9]+ [a-f0-9]+ [ADM]$/.test(fields[i]) ||
+      /[\x00-\x1f\x7f\ufffd\\]/u.test(file)) management = false;
+    else if (file === "package.json") management &&= lightDiff(from, to, (...args) =>
+      Buffer.from(run("git", args[0] === "diff" ? [...args, "package.json"] : args)));
+    else if (!/^(?:[^/]+\.md$|docs\/|tests\/)/.test(file) &&
+      !/^scripts\/(?:qa|ci|macos-rc|delivery)\//.test(file) &&
+      !/^scripts\/(?:delivery\.mjs|package-macos\.sh|prepare-macos-rc(?:\.test)?\.mjs)$/.test(file) &&
+      !/^\.github\/(?:actions\/download-mac\/|workflows\/(?:backup-exchange|ci)\.yml$)/.test(file)) management = false;
+  }
+  return { count: fields.length / 2, digest: digest(raw), management };
+}
+
+// Walk first parents oldest first. A side commit belongs to the first merge
+// that actually introduced it, not every descendant that can reach it.
+function ownership(latest, main, prs, git) {
+  const range = latest.sha + ".." + main;
+  const nodes = new Map(git("rev-list", "--parents", range).split("\n").filter(Boolean).map(line => {
+    const [id, ...parents] = line.split(" ");
+    return [id, parents];
+  }));
+  const chain = [], seen = new Set(), groups = [];
+  for (let m = main; nodes.has(m); m = nodes.get(m)[0]) chain.push(m);
+  // Recreate merges from both actual parents. No manual resolution, extra
+  // content, octopus or missing object gets an inferred ownership.
+  const merges = [...nodes].filter(([, parents]) => parents.length === 2).map(([id]) => id);
+  const clean = git("log", "--merges", "--remerge-diff", "--name-only", "--no-ext-diff",
+    "--no-textconv", "--format=%H", range).split("\n").filter(Boolean);
+  assert.deepEqual(clean.sort(), merges.sort());
+  for (const merge of chain.reverse()) {
+    const commits = [], stack = [merge];
+    while (stack.length) {
+      const id = stack.pop();
+      if (seen.has(id) || !nodes.has(id)) continue;
+      seen.add(id);
+      commits.push(id);
+      stack.push(...nodes.get(id));
+    }
+    const [first, head] = nodes.get(merge);
+    const matches = prs.filter(p => p.merged_at && p.merge_commit_sha === merge);
+    if (matches.length !== 1 || !head) continue;
+    const p = matches[0];
+    if (p.base.ref !== "main" || p.base.repo?.id !== project || p.head.repo?.id !== project ||
+      p.head.sha !== head || commits.some(id => ![1, 2].includes(nodes.get(id).length))) continue;
+    const base = git("merge-base", "--all", first, head);
+    if (!sha(base)) continue;
+    const branch = delta(base, head), net = delta(first, merge);
+    if (!net.count || !branch.count) continue;
+    let kind = "product", remaining;
+    if (head === latest.sha) {
+      if (!/^v\d+\.\d+\.\d+$/.test(latest.tag) || !Number.isFinite(Date.parse(latest.published)) ||
+        commits.length !== 1) continue;
+      remaining = delta(head, merge);
+      if (!remaining.management) continue;
+      kind = "released-sync";
+    } else if (!commits.includes(head)) continue;
+    else if (branch.management && net.management) kind = "management";
+    const group = { pr: p.number, first, head, merge, base, commits, kind, branch, net, ...(remaining && { remaining }) };
+    groups.push({ ...group, id: digest([latest.tag, latest.sha, group]) });
+  }
+  return groups;
+}
+
 // Missing local history never proves that a release contains a merge.
-export function history(latest, main) {
-  const result = { commits: null, included: new Set() };
+export function history(latest, main, prs = []) {
+  const result = { commits: null, included: new Set(), groups: [] };
   if (!latest || !sha(latest.sha) || !sha(main)) return result;
   try {
     const git = (...args) => run("git", args).trim();
@@ -143,6 +216,7 @@ export function history(latest, main) {
     git("merge-base", "--is-ancestor", latest.sha, main);
     result.included = new Set(git("rev-list", latest.sha).split("\n"));
     result.commits = git("rev-list", latest.sha + ".." + main).split("\n").filter(Boolean);
+    if (result.commits.length && prs.length) result.groups = ownership(latest, main, prs, git);
   } catch {
     // The manager can sync the checkout separately and repeat the read.
   }

@@ -36,7 +36,7 @@ try {
   else if (command === "init") {
     transact("init", token, () => {});
     console.log("本机状态已初始化。运行 doctor 检查 GitHub，只读采集用 once。");
-  } else if (["once", "show", "decide", "confirm", "verify-pr", "review", "accept", "handoff", "receipt", "observe", "prepare", "sheet"].includes(command)) {
+  } else if (["once", "show", "decide", "confirm", "verify-pr", "preflight", "review", "accept", "handoff", "receipt", "observe", "prepare", "sheet"].includes(command)) {
     const input = ["once", "show"].includes(command) ? null : JSON.parse(readFileSync(0, "utf8"));
     const report = transact(command, token, state => {
       if (["show", "observe", "prepare"].includes(command) && state.report?.issues && state.report.schema !== schema) {
@@ -55,6 +55,7 @@ try {
       if (command === "show") {
         assert(state.report);
         const cached = { ...state.report, cached: true, newDrafts: [] };
+        delete cached.check;
         if (cached.review?.bump) {
           cached.review = null;
           cached.release = "离线快照，重新对账原轮回归记录";
@@ -81,14 +82,15 @@ try {
         return { sheet, decisions, ...combined, ...checklist(sheet, report), cached: true, upgradeRequired: !!report.upgradeRequired };
       }
       const source = collect();
-      const current = refresh(source, history(source.releases[0], source.main), state, command, input);
+      const current = refresh(source, history(source.releases[0], source.main, source.prs), state, command, input);
       return option === "--daily" ? { brief: daily(current, source.prs, state.sheets) } : current;
     });
+    if (report.check?.ok === false) process.exitCode = 2;
     if (option !== "--json" && report.brief) console.log(report.brief);
-    else if (option === "--json" || !report.issues) console.log(JSON.stringify(report));
+    else if (option === "--json" || !report.issues || report.check?.ok === false) console.log(JSON.stringify(report));
     else console.log((report.cached ? "离线快照，仅供核查\n" : "") + brief(report));
   } else {
-    console.error("用法 node scripts/delivery.mjs once --daily 或 init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|review [--json]");
+    console.error("用法 node scripts/delivery.mjs once --daily 或 init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|preflight|review [--json]");
     process.exitCode = 2;
   }
 } catch (error) {

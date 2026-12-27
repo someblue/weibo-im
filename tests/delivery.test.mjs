@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { collect, digest } from "../scripts/delivery/github.mjs";
+import { collect, digest, history, project } from "../scripts/delivery/github.mjs";
 import { initial, transact } from "../scripts/delivery/store.mjs";
 import { checklist, decide, freezeSheet, parseReply, prepare, reconcileReplies } from "../scripts/delivery/decisions.mjs";
 import { edition, editionId } from "../scripts/delivery/proposals.mjs";
@@ -53,6 +53,13 @@ test("transaction contention, restart, interrupted read and credential isolation
   const run = (cmd, fn, secret = token) => transact(cmd, secret, fn, home);
   run("init", () => {});
   const report = run("once", state => refresh(data, hist, state));
+  assert.throws(() => run("preflight", () => {}, ""));
+  const preview = run("preflight", state => {
+    state.seen = { probe: true };
+    return refresh(data, hist, state, "preflight", {});
+  });
+  assert.ok(preview.readOnly && !preview.check.ok);
+  assert.deepEqual(run("show", state => state.seen), {});
   const input = decision(report);
   const approve = state => refresh(data, hist, state, "decide", input);
   assert.throws(() => run("decide", approve, ""));
@@ -317,7 +324,8 @@ test("review binds the round, merge ownership, actors and new proofs after failu
   data.prs.push({ number: 9, body: "Closes #2", base: { ref: "main" }, head: { sha: main },
     merged_at: "2026-01-01T01:00:00Z", merge_commit_sha: main, state: "closed" });
   // Isolate binding/retraction from the on-disk matrix exercised by the QA suite.
-  const verify = (_, __, ___, proof) => [proof];
+  const hist = { commits: [main], included: new Set(), groups: [{ kind: "product", pr: 9, head: main, merge: main, commits: [main] }] };
+  const verify = (_, __, ___, proof) => [digest(["event", proof])];
   const read = () => refresh(data, hist, state, "once", null, verify);
   let serial = 0;
   const proof = kind => ({ kind, actor: digest(kind), candidate: main,
@@ -330,9 +338,24 @@ test("review binds the round, merge ownership, actors and new proofs after failu
     proof: digest(++serial), checked: true, real: true, unverified: 0, implementers: [digest("dev")], result: "pass",
   }, verify);
   read();
+  const pending = structuredClone(state);
   assert.match(run(input()), /逐项独验/);
+  assert.deepEqual(state, pending);
   accept(read().acceptance[0]);
   const original = input();
+  const saved = structuredClone(state);
+  for (const bad of [{ compatible: false }, { changes: [] }, { implementers: [original.audit.actor] }]) {
+    assert.match(run({ ...original, ...bad }), /待验/);
+    assert.deepEqual(state, saved);
+  }
+  const preview = refresh(data, hist, state, "preflight", original, verify);
+  assert.ok(preview.readOnly && preview.check.ok && !preview.review && !preview.release);
+  assert.deepEqual(state, saved);
+  data.ci = structuredClone(data.ci);
+  data.ci[0].ok = false;
+  assert.throws(() => run(original));
+  assert.deepEqual(state, saved);
+  data.ci[0].ok = true;
   assert.match(run(original), /Patch/);
   const failure = { candidate: main, round: original.round,
     regression: { ...original.regression, result: "fail", proof: digest(++serial) } };
@@ -363,12 +386,13 @@ test("review binds the round, merge ownership, actors and new proofs after failu
   const pass = input();
   assert.match(run(pass), /Minor/);
   assert.match(run({ ...input(), changes: [{ sha: main, issues: [2], impact: "fix" }] }), /核实兼容性/);
-  for (const bad of [{ kind: "mock" }, { candidate: "wrong" }, { result: "fail" }, { unverified: 1 },
+  assert.throws(() => run({ ...input(), regression: { ...pass.regression, result: "fail" } }));
+  for (const bad of [{ kind: "mock" }, { candidate: "wrong" }, { unverified: 1 },
     { actor: digest("integration") }, { actor: digest("dev") }]) {
     const next = input();
     Object.assign(next.regression, bad);
     assert.match(run(next), /待验/);
-    assert.match(read().release, /待验/);
+    assert.match(read().release, /Minor/); // rejected input cannot alter the valid prior round
     assert.match(run(pass), /待验/);
   }
   assert.throws(() => run({ ...pass, round: state.round }));
@@ -623,4 +647,60 @@ test("a verified pre-merge delivery can record a late answer without an approval
   assert.deepEqual(act(reply), recorded);
   assert.equal(view().responses[5].reason, "已撤回");
   assert.equal(state.decisions[tech.number].action, "撤回");
+});
+
+test("only reviewed, exact two-parent introductions can classify a side branch or published sync", t => {
+  const cwd = process.cwd();
+  process.chdir(temp(t));
+  try {
+    const git = (args, input) => {
+      const result = spawnSync("git", args, { input, encoding: "utf8", env: { ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "test@example.invalid" } });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git(["init", "-q"]);
+    const commit = (paths, ...parents) => {
+      const files = paths.map(path => "100644 blob " + git(["hash-object", "-w", "--stdin"], path) + "\t" + path + "\n");
+      return git(["commit-tree", git(["mktree"], files.join("")), ...parents.flatMap(p => ["-p", p]), "-m", "test"]);
+    };
+    const root = commit([]), doc = commit(["a.md"], root), head = commit(["a.md", "b.md"], doc);
+    const first = commit(["a.md", "b.md"], root, head), stable = commit(["app.js"], root);
+    const main = commit(["a.md", "b.md", "app.js"], first, stable);
+    const data = fixture(), state = initial();
+    data.main = main;
+    data.ci.forEach(c => c.head = main);
+    const published = "2026-01-01T00:00:00Z", repo = { id: project };
+    const pr = (number, sha, merge) => ({ number, state: "closed", merged_at: published, merge_commit_sha: merge,
+      base: { ref: "main", repo, sha: root }, head: { repo, sha }, body: "Refs #1" });
+    data.prs = [pr(8, head, first), pr(9, stable, main)];
+    for (const p of data.prs) data.comments.set(p.number, []);
+    const latest = { sha: stable, published, tag: "v1.0.0" };
+    data.releases = [latest];
+    const h = history(latest, main, data.prs);
+    assert.deepEqual(h.groups.map(g => [g.kind, g.commits.length]), [["management", 3], ["released-sync", 1]]);
+    assert.ok(refresh(data, h, state).changes.every(c => !c.impact));
+    const verify = g => refresh(data, h, state, "verify-pr", { source: "manager", checked: true, audited: true,
+      issues: [], kind: g.kind, group: g.id, pr: g.pr, head: g.head, proof: digest(g.id) });
+    assert.throws(() => verify({ ...h.groups[0], id: digest("wrong") }));
+    h.groups.forEach(verify);
+    assert.ok(state.report.changes.every(c => c.impact && !c.issues.length));
+    assert.match(state.report.release, /无新增产品版本建议/);
+    assert.equal(state.review, null);
+    const product = history({ sha: root }, stable, data.prs);
+    assert.equal(product.groups.length, 0); // direct push
+    assert.ok(!history({ sha: stable }, main, data.prs).groups.some(g => g.pr === 9));
+    const fork = { ...data.prs[0], head: { sha: head, repo: { id: 1 } } };
+    for (const invalid of [[fork], [pr(8, doc, first)], [data.prs[0], pr(10, head, first)]]) {
+      assert.equal(history(latest, main, invalid).groups.length, 0);
+    }
+    const extra = commit(["a.md", "b.md", "app.js", "unknown.js"], first, stable);
+    assert.equal(history(latest, extra, [data.prs[0], pr(9, stable, extra)]).groups.length, 0);
+    const mixed = commit(["app.js", "other.js"], stable);
+    const merge = commit(["app.js", "other.js"], stable, mixed);
+    assert.equal(history(latest, merge, [pr(10, mixed, merge)]).groups[0].kind, "product");
+  } finally {
+    process.chdir(cwd);
+  }
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
+import { privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ const usage = `node scripts/qa/run.mjs
   audit | inventory | assertions | observations
   dev <journey|checkpoint|anchor> [platform] [--offline]
   integration <journey|checkpoint|anchor> [platform] [--offline]
-  release [--mac mac-arm64|mac-x64] [--win win-arm64|win-x64] [--change platform:target] [--risk platform:target] [--full] [--round <digest>]
-  bind <dir> <manifest.json>
+  release [--mac mac-arm64|mac-x64] [--win win-arm64|win-x64] [--change platform:target] [--risk platform:target] [--full] [--round <digest> --actor <digest>]
+  bind <dir> <manifest.json> [installer]
   invalidate <dir> <key> <reason>
   defect <dir> <reason>
   review <dir> <round> <actor> --verified
@@ -22,7 +22,7 @@ const usage = `node scripts/qa/run.mjs
 const host = ({ darwin: "mac", win32: "win" })[process.platform] + "-" + process.arch;
 function releaseArgs(args) {
   const scope = releaseScope();
-  let round;
+  let round, actor;
   const seen = new Set();
   while (args.length) {
     const flag = args.shift();
@@ -35,9 +35,11 @@ function releaseArgs(args) {
     if (flag === "--full") scope.full = true;
     else if ((flag === "--mac" || flag === "--win") && args.length) scope[flag.slice(2)] = args.shift();
     else if (flag === "--round" && hex(args[0])) round = args.shift();
+    else if (flag === "--actor" && hex(args[0])) actor = args.shift();
     else throw Error(usage);
   }
-  return { scope, round };
+  if (!!round !== !!actor) throw Error(usage);
+  return { scope, round, actor };
 }
 
 function cards(dir, catalog, rows, meta) {
@@ -86,8 +88,10 @@ function auto(row, meta, offline) {
   const result = spawnSync("bash", ["scripts/qa/parallel.sh", ...(offline ? ["--offline"] : [])], {
     cwd: root, env: { ...process.env, IM_QA_RUN: meta.id }, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
   });
-  if (result.error || result.status === 2) return { state: "blocked", reason: "检查依赖、平台和磁盘" };
-  if (result.status !== 0) return { state: "fail", reason: "parallel.sh exit " + (result.status ?? result.signal) };
+  if (result.error || result.status !== 0) {
+    return { state: "blocked", reason: "服务检查未完成，核对环境及原证，确证缺陷另记 defect，退出 " +
+      (result.status ?? result.signal ?? "unknown") };
+  }
   return { state: "pass", evidence: JSON.parse(result.stdout) };
 }
 
@@ -142,9 +146,9 @@ function main() {
     const selection = cmd === "release" ? releaseArgs(args) : { target: args[0], platform: args[1] ?? host };
     meta = { ...current, id: randomUUID(), mode: cmd, ...selection, started: new Date().toISOString() };
   } else {
-    const counts = { status: [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2], review: [4] };
+    const counts = { status: [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2, 3], review: [4] };
     if (!Object.hasOwn(counts, cmd) || !counts[cmd].includes(args.length)) throw Error(usage);
-    dir = args[0];
+    dir = privateRun(args[0]);
     meta = load(join(dir, "run.json"));
     if (Object.keys(current).some(key => meta[key] !== current[key]) ||
         !/^[a-f0-9-]{36}$/.test(meta.id) || !Number.isFinite(Date.parse(meta.started))) {
@@ -172,7 +176,8 @@ function main() {
     for (const [state, keys] of Object.entries(result.groups)) console.log(state, keys.length, keys.join(" "));
     process.exitCode = result.code;
   } else if (cmd === "bind") {
-    pin(dir, rows, meta, args[1]);
+    if (args.length === 3 && !meta.round) throw Error(usage);
+    pin(dir, rows, meta, args[1], args[2]);
   } else if (cmd === "defect") {
     defect(dir, meta, args[1]);
   } else if (cmd === "review") {
@@ -181,7 +186,7 @@ function main() {
     process.exitCode = summary.regression.result === "fail" ? 1 : 0;
   } else if (cmd === "record" || cmd === "invalidate") {
     const row = rows.find(r => r.key === args[1]);
-    if (!row) throw Error("目标不在本轮 " + args[1]);
+    if (!row) throw Error("目标不在本轮");
     if (cmd === "invalidate") invalidate(dir, row, meta, result.events.get(row.key), args[2]);
     else record(dir, row, meta, manual(dir, meta, row, args[2], args[3]), result.builds.get(row.platform), result.context);
   } else if (cmd !== "release") {
@@ -196,6 +201,6 @@ function main() {
 }
 
 try { main(); } catch (error) {
-  console.error(error.message);
+  console.error(error instanceof SyntaxError ? "JSON 格式错误，请核对输入" : error.code ? "读取或写入失败，核对目录和权限" : error.message);
   process.exitCode = 64;
 }

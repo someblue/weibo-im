@@ -210,7 +210,9 @@ test("a matching incident invalidates a cached candidate immediately and follows
   data.prs.push({ number: 8, body: "Closes #1", head: { sha: candidate }, base: { ref: "main" },
     state: "closed", merged_at: "2026-01-02T00:00:00Z", merge_commit_sha: candidate });
   // This fixture isolates actor checks. Real on-disk reconciliation is in the QA suite.
-  const run = (cmd, input) => refresh(data, { commits: [candidate], included: new Set() }, state, cmd, input, () => [input?.regression?.proof]);
+  const run = (cmd, input) => refresh(data, { commits: [candidate], included: new Set(),
+    groups: [{ kind: "product", pr: 8, head: candidate, merge: candidate, commits: [candidate] }] },
+  state, cmd, input, (_, __, ___, proof) => [digest(["event", proof])]);
   const { id, round } = run("once").acceptance[0];
   const implementers = [digest("dev")];
   const acceptance = { id, round, candidate, result: "pass", unverified: 0, checked: true,

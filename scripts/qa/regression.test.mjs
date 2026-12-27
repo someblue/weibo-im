@@ -1,9 +1,9 @@
 import { digest, load, pin, record, report, review } from "./evidence.mjs";
-import { assess } from "../delivery/review.mjs";
+import { assess, usedProof } from "../delivery/review.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, rmSync, copyFileSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
@@ -151,7 +151,7 @@ function release(t, ...args) {
   return releaseAt(t, round, ...args);
 }
 function releaseAt(t, round, ...args) {
-  const dir = start(t, "release", "--round", round, ...args);
+  const dir = start(t, "release", "--round", round, "--actor", actor, ...args);
   const meta = load(join(dir, "run.json"));
   const rows = select(catalog, "release", undefined, undefined, meta.scope);
   const status = () => report(dir, rows, meta);
@@ -161,7 +161,10 @@ function releaseAt(t, round, ...args) {
   for (const platform of ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"]) {
     const path = join(dir, "manifest.json");
     put(path, manifest(meta, platform));
-    pin(dir, rows, meta, path);
+    const installer = join(dir, "fixture-" + platform);
+    writeFileSync(installer, platform);
+    assert.throws(() => pin(dir, rows, meta, path), /安装包原件/);
+    pin(dir, rows, meta, path, installer);
   }
   const builds = status().builds;
   const pass = row => record(dir, row, meta, { state: "pass", details: details(meta, row) }, builds.get(row.platform));
@@ -347,6 +350,21 @@ test("a conflicting sibling, recycled source or unselected defect blocks the rea
   const { dir, rows, submit } = batch;
   const files = rows.map(r => join(dir, "results", r.key + ".json"));
   const source = load(files[0]).details.实见1;
+  for (const [id, patch] of [["core.restore", { 对象: "B/D/双向" }], ["core.restore", { 对象: "A/E/双向" }],
+    ["core.private", { 对象: "A/D/只读" }], ["core.tools", { 对象: "B/D/双向" }]]) {
+    const file = files[rows.findIndex(r => r.id === id)];
+    const original = load(file);
+    put(file, { ...original, details: { ...original.details, ...patch } });
+    assert.equal(submit().status, 64);
+    put(file, original);
+  }
+  const local = files[rows.findIndex(r => r.journey !== "core" && r.platform === "mac-arm64" && r.kind === "ab")];
+  const original = load(local);
+  put(local, { ...original, details: { ...original.details, 实见1: source } });
+  assert.equal(submit().status, 0); // one original event, multiple observations in the same environment
+  put(local, { ...original, details: { ...original.details, 系统: "macOS 13.1", 实见1: source } });
+  assert.equal(submit().status, 64);
+  put(local, original);
   const win = files[rows.findIndex(r => r.platform === "win-arm64")];
   const good = load(win);
   for (const edited of [{ 实见1: source }, { 实见2: undefined }, { 实见2: "对照|" + digest("mock") + "|sample" }]) {
@@ -379,7 +397,8 @@ test("real review output is re-read by delivery, not an arbitrary digest or a st
   const state = {};
   const main = git("rev-parse", "HEAD");
   const reportFor = main => ({ main, commits: [main], releases: [], missing: [], unlinked: [],
-    issues: [{ number: 1, type: "Bug", links: [{ main: true, direct: true, merge: main }] }],
+    groups: [{ kind: "product", pr: 9, head: main, merge: main, commits: [main] }],
+    issues: [{ number: 1, type: "Bug", links: [{ number: 9, main: true, direct: true, head: main, merge: main }] }],
     acceptance: [{ id: "scope", round: "test", issue: 1, candidate: main, state: "该范围已验",
       execution: { pending: false, known: [], ids: [] }, implementers: [] }],
     ci: [{ workflow: "ci", head: main, id: 1, attempt: 1, ok: true },
@@ -402,17 +421,103 @@ test("real review output is re-read by delivery, not an arbitrary digest or a st
   delete process.env.IM_QA_REVIEW_DIR;
   assert.match(check(valid, structuredClone(state)).release, /待验/);
   process.env.IM_QA_REVIEW_DIR = b.dir;
-  const prior = structuredClone(state);
   const reused = load(join(b.dir, "results", b.rows[0].key + ".json")).details.实见1.split("|")[1];
-  prior.qaSources = { [reused]: digest("another round") };
-  assert.match(check(valid, prior).release, /待验/);
+  for (const journal of [{ qaSources: { [reused]: digest("another round") } },
+    { prChecks: [{ proof: reused }] }, { work: { k: { history: [{ proof: reused }] } } },
+    { acceptance: { k: { history: [{ proof: reused }] } } }, { reviews: [{ proofs: [reused] }] }]) {
+    const prior = { ...structuredClone(state), ...journal };
+    const before = structuredClone(prior);
+    assert.match(check(valid, prior).release, /待验/);
+    assert.deepEqual(prior, before);
+  }
+  assert.match(check({ ...valid, audit: { ...valid.audit, proof: reused } }, structuredClone(state)).release, /待验/);
   assert.match(check({ ...valid, regression: { ...valid.regression, proof: digest("other") } }, structuredClone(state)).release, /待验/);
+  const failedState = structuredClone(state);
   assert.match(check(valid).release, /Patch/);
+  assert.equal(usedProof(state, reused), true);
   assert.equal(run("defect", b.dir, "confirmed failure EX-4").status, 0);
   assert.match(check().release, /待验/);
   const failure = JSON.parse(b.submit().stdout);
   assert.equal(failure.regression.result, "fail");
+  assert.equal(check(failure, failedState).review, null);
+  assert.equal(failedState.qaSources[reused], failure.round);
+  assert.notEqual(failedState.round, failure.round);
+  const retry = complete(t, failedState.round);
+  const path = join(retry.dir, "results", retry.rows[0].key + ".json");
+  const observed = load(path);
+  observed.details.实见1 = "实测|" + reused + "|fixture";
+  put(path, observed);
+  process.env.IM_QA_REVIEW_DIR = retry.dir;
+  const next = { ...valid, ...JSON.parse(retry.submit().stdout), audit: { ...valid.audit, proof: digest("next") } };
+  assert.match(check(next, failedState).release, /原证占用/);
+  assert.equal(failedState.round, next.round);
+  process.env.IM_QA_REVIEW_DIR = b.dir;
   assert.equal(check(failure).review, null);
   assert.match(check(valid).release, /待验/);
   assert.equal(state.reviews.at(-1).retracts, digest(valid));
+});
+
+test("private run roots, redacted JSON errors and unstarted service checks", t => {
+  const { dir, submit } = release(t, "--full");
+  const link = join(dir, "redirect");
+  if (process.platform !== "win32") {
+    symlinkSync(dir, link);
+    assert.equal(run("defect", link, "wrong run").status, 64);
+    chmodSync(join(dir, "results"), 0o777);
+    assert.equal(submit().status, 64);
+    chmodSync(join(dir, "results"), 0o700);
+  }
+  const bad = join(dir, "bad.json");
+  writeFileSync(bad, "PRIVATE_SENTINEL");
+  const rejected = run("bind", dir, bad);
+  assert.equal(rejected.status, 64);
+  assert.doesNotMatch(rejected.stderr, /PRIVATE_SENTINEL/);
+  assert.equal(run("status", dir).status, 4);
+  if (process.platform !== "darwin") return;
+  for (const code of [127, 143]) {
+    const service = releaseAt(t, digest(code), "--full");
+    writeFileSync(join(dir, "bash"), "#!/bin/sh\nexit " + code, { mode: 0o700 });
+    const auto = spawnSync(process.execPath, ["scripts/qa/run.mjs", "auto", service.dir], {
+      cwd: root, env: { ...process.env, PATH: dir + ":" + process.env.PATH }, encoding: "utf8",
+    });
+    assert.equal(auto.status, 2);
+    assert.equal(service.status().code, 2);
+    assert.equal(service.submit().status, 64);
+  }
+});
+
+test("sibling plans bind actor, package and target, and report a failure despite conflicting evidence", t => {
+  const id = digest([round, "companions"]);
+  const full = complete(t, id);
+  const side = releaseAt(t, id, "--risk", "win-x64:inbox.read");
+  side.rows.forEach(side.pass);
+  assert.equal(full.submit().status, 0);
+  assert.equal(run("review", full.dir, id, digest("someone else"), "--verified").status, 64);
+  const folder = join(side.dir, "results");
+  const file = name => join(folder, name + ".json");
+  const version = file("win-x64.build");
+  const build = load(version);
+  const events = side.rows.filter(r => r.platform === "win-x64").map(r => [file(r.key), load(file(r.key))]);
+  for (const patch of [{ manifest: digest("other manifest") }, { package: digest("other installer") }]) {
+    put(version, { ...build, ...patch });
+    for (const [path, event] of events) put(path, { ...event, ...patch });
+    assert.equal(side.status().code, 0);
+    assert.equal(full.submit().status, 64);
+  }
+  put(version, build);
+  for (const [path, event] of events) put(path, event);
+  const baseline = file(side.rows[0].key);
+  const good = load(baseline);
+  for (const patch of [{ 系统: "macOS 14.1" }, { 角色: "官方/2.0" }]) {
+    put(baseline, { ...good, details: { ...good.details, ...patch } });
+    assert.equal(full.submit().status, 64);
+  }
+  const first = load(join(full.dir, "results", full.rows[0].key + ".json"));
+  put(baseline, { ...good, details: { ...good.details, 实见1: first.details.实见1 } });
+  assert.equal(full.submit().status, 64);
+  assert.equal(run("defect", full.dir, "EX-5").status, 0);
+  const failed = full.submit();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /重复来源/);
+  assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
 });

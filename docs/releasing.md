@@ -32,15 +32,91 @@ macOS 最低支持 14，Apple 芯片和 Intel 分别构建 DMG。Windows 提供 
 
 ## 标签发布
 
-1. 同步 `package.json`、Cargo 版本及锁文件，准备有日期的同版本 CHANGELOG。预发布也使用完整版本号，例如 `0.4.0-beta.1`。
-2. 配置项目更新密钥 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。现有工作流在 `APPLE_CERTIFICATE_P12` 为空时使用 ad-hoc。若已配置该证书，工作流会走 [Developer ID 签名与公证](apple-signing.md)流程，还须配置 `APPLE_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_APP_PASSWORD` 和 `APPLE_TEAM_ID`。
-3. 可在 `main` 上手动运行 [Desktop release](../.github/workflows/release.yml) 预演四个架构的构建、签名和校验。预演按所选提交的 `package.json` 版本号生成校验用的标签名，同样要求更新日志已填写发布日期。成功后可从 Actions 下载各架构工件验收。预演不创建标签或 Release，也不核对稳定版的 ad-hoc 例外。
-4. **推送标签前完成验收和发布审批。** 按[集成与发布](delivery.md#集成与发布)核对标签指向的提交、验收记录、完整版本号和签名方式。在该版本的 CHANGELOG 写明签名和公证状态，供[发布说明](../scripts/release-notes.mjs)使用。macOS 用 ad-hoc 发布稳定版时，[现有工作流](../.github/workflows/release.yml)仍要求维护者将仓库变量 `MACOS_ADHOC_RELEASE_TAG` 设为获准的完整标签，否则停止发布。v0.3.0 获准以此方式发布。预发布不检查该变量，仍须获得发布授权。
-5. 将已验收提交的版本标签（`v` 加完整版本号）推到 GitHub，例如 `git push origin v0.3.0`。Actions 在原生 runner 上从标签指向的提交重新构建两个 macOS DMG（Apple 芯片、Intel）和两个 Windows EXE（x64、ARM64），不会复用预演工件。汇总任务用客户端内置公钥验证四份更新包签名，并逐项比对更新清单中的签名和下载地址。校验通过后直接创建 GitHub Release，没有草稿确认步骤。预发布版本标记为 GitHub 预发布，稳定客户端仍读取最新正式版。
+[生产候选](../.github/workflows/release.yml)只构建和签名一次。[晋升](../.github/workflows/promote.yml)只取验收过的原件。两个入口都由仓库所有者在 `main` 手动启动，共用一个并发组。**新流程推标签不会构建或发布。** 首轮成功仅表示生成了提案，须另查具体作业、运行轮次和回读结果。
 
-   Release 附件包含四个安装包、两个 macOS 更新压缩包、`latest.json` 和 `SHA256SUMS`。Windows 更新复用 EXE，四份签名内嵌于更新清单。Release 正文顶部按芯片提供安装包直达链接，下方是该标签的 CHANGELOG。
+### 上线前核对
 
-6. 从 Release 下载对应平台的最终安装包，核对该次发布的校验值，记录实机首次启动、登录、通知和保留历史的升级结果。
+- 在可信主干审查工作流及配套脚本。允许生产 `main` 本身或 `release/v完整版本号` 的冻结头。发行纯线可独立选择产品提交，但 `.github/workflows` 和 `scripts/release` 的文件集合、内容必须与受信主干一致。生产还比对 `scripts/` 下的 `build-desktop.mjs`、`sign-desktop.mjs`、`package-macos.sh`、`release-notes.mjs`。先在两边集成同一套发布逻辑。检查两个提交、完整差异、签名脚本、版本、日期、签名披露和 Checks。候选含有将在生产机执行的程序，只允许本人批准、独立审查过的代码。
+- **先排除旧入口，再推任何标签。** 对将打标签的完整 SHA 检查全部工作流，核实没有标签自建、旁路发布、待处理旧运行和旧草稿。历史提交仍可能自带标签触发器，禁止给它们新推发行标签或重跑旧发布作业。新工作流无法拦截历史 YAML。迁移期一批只走一条路径。旧工件缺少原始身份或汇总件时不得补写证据晋升。
+- 使用既有更新签名配置 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。本流程只支持已经批准的 macOS App ad-hoc 与 Windows 无发布者签名。生产预报和签名前发现任一旧 [Apple 凭据](apple-signing.md)已配置则拒绝，不按缺少凭据降级，不自动切换证书或公证路径。稳定版 ad-hoc 另须在晋升前按本人批准将 `MACOS_ADHOC_RELEASE_TAG` 精确设为本标签。结束时只在原值和最新修改记录均可核实、无人改动且已授权时恢复。该变量是本次运行读取的签名例外，须同时匹配独立授权中的标签。修改变量不能实时撤回已启动的作业。
+- 仅候选生产的独立签名作业在一个步骤使用更新签名秘密。核验只需 Actions 和 Contents 读取权，唯一写作业另需 Contents 写入权。保留期设 30 天，检查实际策略、配额、最早到期日和恢复余量。ZIP 及展开上限各 512 MiB，单项元数据 512 KiB。单页最多 100 项，有下一页则拒绝，用满前须审定分页处理。缺工具、权限、摘要、完整列表或余量不足一律停止。只读验证与晋升依赖 Python 3.11 以上及 Minisign，使用固定的 GitHub.com 仓库、工作流 ID、客户端公钥摘要和更新端点，变化须另审。
+- 当前信任边界是唯一写入者掌控代码、引用、授权与工作流。核对协作者、令牌、可写应用、机器人及历史运行，不能保证独占就不启用。脚本不能约束有权改写工作流、秘密或标签的人。多人写入之前应加主干、授权分支、标签保护以及受限环境和独立审核。不得向不受信任的分支或 PR 授予凭据。
+
+### 单次授权
+
+1. 两个入口分别预报。选 `main`，填写 UTC 截止时间 `expires`（如 `YYYY-MM-DDTHH:MM:SSZ`，不超过 24 小时）及下文输入。两个入口的只读 plan 先强制跑[离线预演](#离线预演)。第 1 轮只读，保留实际运行 ID、主干 SHA、请求和提案。不要预估下一个编号。
+2. 维护者另核本人在可信会话对**该动作、原件和范围**的明确授权。核对提案中 `action/main/run/sha/tag/expires/signing` 及完整请求摘要。晋升还要独立核 `manifest` 和 `acceptance` 摘要。摘要按 [encode](../scripts/release/github.py) 计算，UTF-8 JSON 递归按键排序，无多余空格，末尾一个 LF。原证与授权来源私存。不得仅凭按钮、评论、调用方声明、绿色状态或摘要值批准。
+3. 仅获准后由维护者将匹配的无敏感提案作为 `approval.json` 提交到同仓独立分支 `desktop-authorizations` 根目录。首次使用需另获准创建无工作流的孤立分支，只保留这一份文件，按正常提交顺序更新，不合入产品分支。记录授权提交 SHA。执行器查 Git 提交、树和 blob，要求作者对应仓库所有者、至多一个父提交、根树只有一个 100644 普通文件。单看提交作者无法鉴别实际写入者。维护者须独核分支创建、提交来源和历史连续，禁止强推或恢复旧许可。一次仅保留一项许可，撤销时改为 `{}` 并停止在途运行。禁止把凭据、本人原话、原始报告或用户信息放入分支或输入。
+4. 对同一运行选择 **Re-run all jobs**，复核第 2 轮实际使用的主干、授权提交与作业。第 2 轮 plan 固定授权提交，后续作业和补建均须沿用该输出。授权内容相同但提交改变也拒绝。每次核授权要求距截止超过 120 秒。另一次 dispatch、过期、移头或变更输入均须重新预报。晋升只接受第 2 轮。遇到 QA 作废、授权变更或独占失效，维护者立即撤回许可、取消运行并核在途请求和真实状态。
+
+### 一次生产与独验
+
+1. 生产输入 `source` 为获准源码的 40 位 SHA，`tag` 为含 `v` 的完整版本，预发布用完整后缀。主干提供执行逻辑，源码可以是另一个提交。先按上节独立审批。已公开同版会拒绝。只读凭据可能看不到草稿，须由维护者另核。生产入场、签名前和冻结时检查实际检出、主干、纯线和固定批准提交。
+
+   - 四个原生作业仅用读权限，执行构建、平台签名状态检查、应用或测试及制包。每份 ZIP 记录运行时身份、原生产作业、批准提交、校验表和模式。Mac 校验挂载 App 和待归档 App 的 ad-hoc 签名，Windows 检查 EXE 的 Authenticode 状态为 NotSigned。手动 Windows 工作流的普通包不能进入此批。
+   - `Sign updates` 用新的 Ubuntu 主机，只取主干发布脚本和工作流。按锁文件中的 SHA-512 校验 Tauri CLI 及 Linux 原生绑定，禁止安装产品依赖。先无密钥检查四个 ZIP 和完整来源，再只对四个固定更新文件逐次复核审批、库存和字节，签名子进程只接收路径环境和更新签名配置。绝不执行下载物。签名输出绑定四包记录摘要及签名作业 ID。
+   - `Freeze` 另机重取四份原件，用固定客户端公钥核四签，生成 `desktop-candidate`，和四份生产 ZIP 一起保留。汇总件含最终八件、`notes.md` 和 `manifest.json`。六个载荷为两个 DMG、两个 app.tar.gz 和两个 EXE，另有 `latest.json` 与覆盖前七件的 `SHA256SUMS`。外层清单单独覆盖校验表本身。
+
+2. 仅当原生作业失败，签名与冻结均从未运行，源件仍齐且目标从未上传时，按[托管容量处置](ci.md#托管容量处置)核实故障和授权后，在同一运行用 **Re-run failed jobs**。第 3、4 轮不得重跑 plan。每个历史轮需有失败作业记录且上传步骤明确跳过，或已取消、未分配 runner、零步骤并由维护者另核未分配证据。继承件回原 attempt 查作业 ID、平台、创建、开跑、身份和上传时窗，不能用最新列表的继承行代替。上传后收尾失败、旧件消失、历史缺行、下游已启动、同名冲突或证据不清都停下。不得悄悄重签或覆盖。若须另批重来须先查明原因、废止旧审批并另获授权，禁止借新运行重置补跑次数。任何件或轮次改变均重核全部来源，对新冻结批重新整版验收。
+
+3. 确认最终运行成功，把 Freeze 末步输出的完整 ticket 原样交给独立验收者。核对工件 ID、上传 job、ZIP 字节数、SHA-256、到期日，按 ID 取件，禁止执行工件携带的脚本。从相同受信发布逻辑的干净仓库根目录，用只读 `GH_TOKEN` 单独复验，命令会联网读 GitHub，不创建标签、草稿或批准，也不判断本标签的 ad-hoc 例外。
+
+   ```sh
+   python3 -B scripts/release/run.py inspect < ticket.json
+   ```
+
+   最小只读契约为 ticket 指定的独立 `manifest` 摘要和冻结清单原字节。先比原字节 SHA-256，再按 `schema=2` 核 `source` 的版本、源码、生产主干、run、最终 attempt、生产批准提交。以 `packages` 固定四个键读取 `artifact` 外层记录、`producer.job/attempt` 原作业、`identity.platform/buildId/runtime`（最后一项为运行时清单原字节 SHA-256）、`mode` 和 `files`。按下表核每个安装和更新文件的字节数及 SHA-256 与 `assets` 一致。顶层 `signer` 是同一最终轮的更新签名作业 ID，`ticket.job` 是冻结作业 ID。
+
+   | 生产件 | runtime 平台 | 安装文件 | 更新文件 |
+   | --- | --- | --- | --- |
+   | macos-release-arm64 | darwin-arm64 | Weibo-IM-macOS-arm64.dmg | Weibo-IM-macOS-arm64.app.tar.gz |
+   | macos-release-x86_64 | darwin-x64 | Weibo-IM-macOS-x86_64.dmg | Weibo-IM-macOS-x86_64.app.tar.gz |
+   | windows-release-arm64 | win32-arm64 | Weibo-IM-Windows-arm64.exe | 同一 EXE |
+   | windows-release-x64 | win32-x64 | Weibo-IM-Windows-x64.exe | 同一 EXE |
+
+4. 按[整版 QA 交接](testing/README.md#交给发布复核)和[集成审计](delivery.md#集成与发布)，逐架构核安装包、原生架构、版本、运行时清单 SHA-256、buildId、签名及公证状态、真实安装和升级。确认受测文件与清单一致，记录 ticket、完整清单摘要和本轮原证。#110 的整版证据与作废规则由 QA 入口维护。短测、未交齐或旧轮均不能代替。管理工具只核当前主干时，纯线另由 Manager 对实际 SHA 独立复核和归档，不借用主干结论。
+5. 维护者核实施、独审、验收人员独立，核原始记录、有效轮次和本人正式放行，留存不含原文的决策回执摘要。**仅在独验、审批和旧入口排查完成后**才可按另行授权推指向受测提交的轻量版本标签。注解标签、缺失、移动或指向别的提交均拒发。
+
+### 晋升和恢复
+
+晋升输入 `request` 是严格 JSON。用完整 ticket 和同轮原始复核片段组合，不新增未知字段。下例为字段示意，摘要均为 64 位小写十六进制，ID 和大小是正整数。生产 `main` 与晋升 `main` 可以不同，但发布逻辑必须一致。源码不等于当前主干时，必须仍能在同版本纯线头验证。
+
+```json
+{
+  "ticket": {
+    "tag": "vX.Y.Z", "sha": "<source>", "main": "<production-main>",
+    "approval": "<production-approval-commit>", "run": 100, "attempt": 2, "job": 101, "bundle": 102, "bytes": 103,
+    "zip": "<bundle-sha256>", "manifest": "<manifest-sha256>"
+  },
+  "acceptance": {
+    "candidate": "<source>", "manifest": "<manifest-sha256>",
+    "round": "<round>", "decision": "<manager-receipt-sha256>",
+    "audit": {"candidate":"<source>","kind":"integration","actor":"<audit-actor>","proof":"<audit-proof>","result":"pass","unverified":0},
+    "regression": {"candidate":"<source>","kind":"real","actor":"<qa-actor>","proof":"<qa-proof>","result":"pass","unverified":0}
+  },
+  "window": {"latest": 98, "tag": "vX.Y.Z", "proof": "<exclusive-window-sha256>"},
+  "resume": null
+}
+```
+
+- 每次申请含恢复都要重新核实独占。维护者先清点所有写入途径、旧运行、并发组内待处理项、相同版本和草稿。确认其他写入者已停止，独占到公开回读结束。记录实际稳定 latest ID 和标签，以及独立核查记录的摘要 `window.proof`。它随整份请求另行批准。共用并发组不保证排队顺序，也不能阻止历史工作流、其他客户端或管理员。程序另查旧发行工作流 ID 的未结束运行及 latest 基线，发现冲突即停止。
+- 按[单次授权](#单次授权)预报晋升并独立批准。只读作业和写作业各自重取五份固定 ZIP，验证源运行、生产 job、文件集、四签、版本、签名策略和逐件内容。发布不编译、不打包、不重签。写作业先建私有草稿，标题暂带清单摘要，正文用冻结原件。按 ID 回读八件，核完整集合和字节，确认授权与标签仍有效后才公开并恢复常规标题。草稿与资产读取放在写前复核之前，每次写入前后均复核两头、批准提交、时限、签名例外和实际标签。
+- 保存每次输出的 Release ID、资产 ID 表、运行记录和最终结果。中断后先停写并核实际状态。已建草稿时另开预报，`resume` 改为 `{"release":99,"assets":{"latest.json":100}}` 形式的**实际完整已传快照**，空草稿用空对象。响应丢失时由维护者按原日志、清单、草稿标题和 GitHub 读回数据核对。必须重新授权。只补缺件，已有件先按 ID 和字节核实。发现多余、缺失、替换、不完整上传、审批作废或冲突就停，另行处置，禁止自动删除或覆盖。
+- 已公开只允许按完整快照复核。正式地址重新下载八件逐字节核对，稳定版还核 API latest 的版本与 ID、实际 latest 更新入口跳转和清单原字节。禁止降级；预发布不切换稳定 latest。多次请求无法形成跨引用和 Release 的原子事务。最后一次读取之后发生的外部写入仍可能被在途公开请求抢先或覆盖 latest 指向。即使事后复查通过也不能证明期间无其他写入。公开后失败立即报告，保留证据，禁止移动标签、替包、重发或自动回滚。需要修复时另走新版本。原件过期后不得用新构建冒充旧件。
+- 正式源另由独立验收者逐平台用旧版客户端验证发现、下载、验签、安装、重启和保留历史，同版无更新，并复核首次启动、登录和通知。脚本的字节核对不代替这些实测。
+
+### 离线预演
+
+安装可信的 Python 3.11+、Minisign 和 actionlint。以下测试不需要凭据，使用公开签名向量、内存 GitHub 夹具和真实生产校验、晋升代码。覆盖原件不变、补建、错批、审批撤回、草稿断传、恢复和已公开拒绝覆盖，不产生外部发布能力。
+
+```sh
+actionlint .github/workflows/release.yml .github/workflows/windows.yml .github/workflows/promote.yml
+python3 -IB tests/desktop_promotion.py -v
+```
+
+两个发布入口在 plan 中运行同一套件，现有 PR 的 Checks 不包含它。无发布能力预演只在断网、空凭据、独立临时目录中串行执行。签名步骤用公开向量模拟 CLI 输出，实际调用 Minisign 验签。以模拟的错误轮次、旧入口、移头、撤销、签名中断、外部并发和断传验证停写。需要实物时只取另获准的只读副本，独核原摘要和四签，旧格式仍须在真实准入中被拒。
+
+没有真实调度证据时，不能把夹具结果当作 GitHub 作业成功。合入后仍需单独核实首轮跳过与次轮重跑、可复用工作流上下文、作业名和 runner、上传时间精度和继承行、摘要与实际留存、签名机依赖、私有草稿权限、公共地址和 latest 跳转。证据不符即停，不放宽校验。
 
 ## 本机预览
 

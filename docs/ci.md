@@ -6,7 +6,7 @@
 
 - PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围与 CI 证据测试、回归目录测试、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
 - 备份保留 `scope`、`windows`、`windows-self`。轻量时后两项在 Ubuntu 明示豁免。全量时三个云端作业成功只说明云端部分通过，交付还须核对本机回执。
-- 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。发布工作流仅手动或版本标签触发，Windows 打包仅手动或被调用，均不参与本策略。
+- 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。[生产候选与晋升](releasing.md#标签发布)仅手动触发，Windows 打包仅手动或被调用，均不参与本策略。
 
 ## 范围与产物
 

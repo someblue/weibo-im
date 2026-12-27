@@ -1,0 +1,750 @@
+"""Offline release rehearsal. The only subprocess allowed is the installed signature verifier."""
+
+import base64
+from contextlib import redirect_stdout
+from copy import deepcopy
+from datetime import datetime, timezone, timedelta
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import sys
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path("scripts/release").resolve()))
+import candidate as c
+import control
+import github as gh
+import publish
+import run
+
+# Public prehashed example from minisign-verify 0.2.5 (Frank Denis). No private material.
+KEY = b"""untrusted comment: minisign public key E7620F1842B4E81F
+RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
+"""
+SIGNED = base64.b64encode(b"""untrusted comment: signature from minisign secret key
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=
+trusted comment: timestamp:1633700835\tfile:test\tprehashed
+wLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==
+""")
+TAG = "v9.8.7"
+SHA = "a" * 40
+MAIN = "b" * 40
+BOT = {"login": "github-actions[bot]", "id": 41898282}
+PLANNED = "c" * 40
+SOURCE = dict(tag=TAG, sha=SHA, main=MAIN, run=100, attempt=3, approval="d"*40)
+OWNER = {"id": c.OWNER_ID}
+
+
+def utc(hours=0):
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def archive(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def b64(data):
+    return dict(type="file", encoding="base64", content=base64.b64encode(data).decode())
+
+
+def package(name, job_id, attempt):
+    platform, runtime, suffix, _ = c.TARGETS[name]
+    mac = platform.startswith("darwin")
+    base = "Weibo-IM-" + suffix
+    update = base + (".app.tar.gz" if mac else ".exe")
+    files = {update: b"test", "signing-mode.txt": b"unsigned-publisher\r\n"}
+    if mac:
+        files[base + ".dmg"] = name.encode()
+        files.update({"signing-mode.txt": b"release-adhoc\n", "notes.md": b"notes\n",
+                      "body.md": b"downloads\nnotes\n"})
+    prefix, end = ("./", "\n") if mac else ("", "\r\n")
+    files["SHA256SUMS"] = "".join(c.digest(v) + "  " + prefix + k + end for k, v in files.items()).encode()
+    files["identity.json"] = gh.encode(dict(job=job_id, revision=SHA, platform=runtime, run=100, tag=TAG,
+                                            approval=SOURCE["approval"], buildId=name, runtime="e"*64, attempt=attempt))
+    return files
+
+
+class Memory:
+    def __init__(self):
+        self.approved = PLANNED
+        self.context = dict(action="publish", run=200, main=MAIN, expires=utc(1))
+        self.run = dict(id=100, run_attempt=3, repository=dict(id=gh.REPO_ID, full_name=gh.REPO, owner=OWNER),
+                        head_repository=dict(id=gh.REPO_ID), actor=OWNER, triggering_actor=OWNER,
+                        head_branch="main", head_sha=MAIN, event="workflow_dispatch", path=c.WORKFLOW,
+                        workflow_id=c.WORKFLOW_ID, status="in_progress", conclusion=None, created_at=utc(-3),
+                        referenced_workflows=[dict(path=f"{gh.REPO}/{c.WINDOWS}@{MAIN}", sha=MAIN,
+                                                   ref="refs/heads/main")])
+        self.workflows = {}
+        for folder in (".github/workflows", "scripts/release"):
+            self.workflows[folder] = []
+            for path in Path(folder).iterdir():
+                if path.is_file():
+                    data = path.read_bytes()
+                    sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+                    self.workflows[folder].append(dict(name=path.name, type="file", sha=sha))
+        self.tag = dict(ref="refs/tags/" + TAG, object=dict(type="commit", sha=SHA))
+        self.items, self.zips, self.jobs, self.writes, self.public_reads = [], {}, [], [], []
+        self.release, self.assets, self.data = None, [], {}
+        self.latest = dict(id=7, draft=False, prerelease=False, tag_name="v9.8.6")
+        self.config = gh.encode({"plugins":{"updater":dict(pubkey=base64.b64encode(KEY).decode(),
+                                                         endpoints=[gh.DOWNLOAD + "/latest/download/latest.json"])}})
+        for n, (name, target) in enumerate(c.TARGETS.items()):
+            attempt = 2 if n else 3
+            self.add(name, target[-1], attempt, package(name, 10 + n, attempt))
+        self.signing_job()
+        self.final = c.freeze(self, SOURCE, KEY, self.signed())
+        self.add(c.BUNDLE, "Freeze", 3, self.final)
+        self.run.update(status="completed", conclusion="success")
+        ticket = dict(SOURCE, bundle=5, job=14, zip=c.digest(self.zips[5]), bytes=len(self.zips[5]),
+                      manifest=c.digest(self.final["manifest.json"]))
+        audit = dict(kind="integration", result="pass", unverified=0, actor="1"*64, proof="2"*64, candidate=SHA)
+        qa = dict(audit, kind="real", actor="3"*64, proof="4"*64)
+        review = dict(round="5"*64, audit=audit, regression=qa, decision="6"*64,
+                      candidate=SHA, manifest=ticket["manifest"])
+        self.payload = dict(ticket=ticket, acceptance=review, resume=None,
+                            window=dict(latest=self.latest["id"], tag=self.latest["tag_name"], proof="7"*64))
+        self.record = control.approval(self.context, self.payload)
+
+    def signing_job(self):
+        for name in ("Sign updates", "Freeze", "Mac arm64"):
+            self.jobs.append(dict(name=name, run_attempt=2, run_id=100, head_sha=MAIN, status="completed",
+                                  conclusion="cancelled" if name=="Mac arm64" else "skipped", runner_id=0, steps=[]))
+        step = dict(name="Sign validated payloads", started_at=utc(-0.8), completed_at=utc(-0.7), conclusion="success")
+        self.jobs.append(dict(name="Sign updates", labels=["ubuntu-24.04"], runner_id=65, id=80, run_id=100, head_sha=MAIN, run_attempt=3,
+                              created_at=utc(-0.9), started_at=utc(-0.85), completed_at=utc(-0.65),
+                              status="completed", conclusion="success", steps=[step]))
+
+    def signed(self):
+        items = c.inventory(self, SOURCE, False)
+        records = c.collect(self, SOURCE, items)[1]
+        return dict(job=80, inputs=c.digest(gh.encode(records)),
+                    signatures={v[0]:SIGNED.decode() for v in c.TARGETS.values()})
+
+    def add(self, name, job, attempt, files):
+        index = len(self.items)
+        raw = archive(files)
+        self.zips[index+1] = raw
+        self.items.append(dict(name=name, id=index+1, created_at=utc(-0.5 if name==c.BUNDLE else -1), expires_at=utc(24),
+                               size_in_bytes=len(raw), digest="sha256:" + c.digest(raw), expired=False,
+                               workflow_run=dict(id=100, head_sha=MAIN, head_branch="main", repository_id=gh.REPO_ID,
+                                                 head_repository_id=gh.REPO_ID)))
+        step = dict(name="Upload sealed artifact", started_at=utc(-2), completed_at=utc(), conclusion="success")
+        prior = dict(name="Verify signed batch" if name == c.BUNDLE else "Record producer identity",
+                     conclusion="success", started_at=utc(-2.15), completed_at=utc(-2.1))
+        if name == c.BUNDLE:
+            prior.update(started_at=utc(-0.60), completed_at=utc(-0.56))
+            step.update(started_at=utc(-0.55))
+        self.jobs.append(dict(name=job, runner_id=index+10, labels=[c.RUNNERS[job]], run_id=100, head_sha=MAIN, run_attempt=attempt, status="completed",
+                              id=index+10, conclusion="success", steps=[prior,step], created_at=utc(-2.5),
+                              started_at=utc(-2.2), completed_at=utc()))
+
+    def get(self, path):
+        if path.startswith(f"/actions/workflows/{c.WORKFLOW_ID}/runs?status="):
+            return dict(total_count=0, workflow_runs=[])
+        if path == control.APPROVAL:
+            return dict(ref="refs/heads/desktop-authorizations", object=dict(type="commit", sha=self.approved))
+        if path == "/commits/" + self.approved:
+            return dict(sha=self.approved, author=dict(id=5562124), parents=[], commit=dict(tree=dict(sha="6"*40)))
+        if path == "/git/trees/" + "6"*40:
+            return dict(sha="6"*40, truncated=False,
+                        tree=[dict(path="approval.json", type="blob", mode="100644", sha="5"*40)])
+        if path == "/git/blobs/" + "5"*40:
+            return dict(b64(gh.encode(self.record)), sha="5"*40)
+        if path == "/git/ref/heads/main":
+            return dict(ref="refs/heads/main",object=dict(type="commit",sha=MAIN))
+        if path == "/git/ref/heads/release/" + TAG:
+            return dict(ref="refs/heads/release/"+TAG,object=dict(type="commit",sha=SHA))
+        if path == "/git/ref/tags/" + TAG:
+            return self.tag
+        if path == "/contents/package.json?ref=" + SHA:
+            return b64(gh.encode(dict(version=TAG[1:])))
+        if path == "/contents/src-tauri/tauri.conf.json?ref=" + SHA:
+            return b64(self.config)
+        if path.startswith("/contents/scripts/") and path.split("?")[0].endswith((".sh",".mjs")):
+            return b64(Path(path[10:].split("?")[0]).read_bytes())
+        if path.startswith("/contents/") and path.endswith(("?ref=" + SHA,"?ref=" + MAIN)):
+            return self.workflows[path[10:].split("?")[0]]
+        if path in ("/actions/runs/100/attempts/2", "/actions/runs/100/attempts/3"):
+            return dict(id=100, run_attempt=int(path[-1]), head_sha=MAIN, run_started_at=utc(-3),
+                        status="completed", conclusion="failure" if path.endswith("2") else "success")
+        if path == "/actions/runs/100":
+            return self.run
+        if path == "/actions/runs/100/artifacts?per_page=100":
+            return dict(total_count=len(self.items), artifacts=self.items)
+        match = re.fullmatch(r"/actions/runs/100/attempts/(\d+)/jobs\?per_page=100", path)
+        if match:
+            jobs = [j for j in self.jobs if j["run_attempt"] == int(match[1])]
+            return dict(jobs=jobs, total_count=len(jobs))
+        if path == "/releases?per_page=100":
+            return [self.release] if self.release else []
+        if path == "/releases/99":
+            return self.release
+        if path == "/releases/99/assets?per_page=100":
+            return self.assets
+        if path == "/releases/latest":
+            return self.latest
+        raise AssertionError(path)
+
+    def archive(self, artifact):
+        return self.zips[artifact]
+
+    def create(self, data):
+        if self.release:
+            raise AssertionError("duplicate draft")
+        self.writes.append("draft")
+        self.release = dict(data, id=99, author=BOT)
+        return self.release
+
+    def upload(self, release, name, data):
+        if release != 99 or not self.release["draft"] or name in self.writes:
+            raise AssertionError("overwrite or public upload")
+        self.writes.append(name)
+        item = dict(id=len(self.assets)+20, name=name, size=len(data), digest="sha256:" + c.digest(data),
+                    state="uploaded", uploader=BOT, browser_download_url=f"{gh.DOWNLOAD}/download/{TAG}/{name}")
+        self.data[item["id"]] = data
+        self.assets.append(item)
+        return item
+
+    def asset(self, asset, size):
+        return self.data[asset]
+
+    def publish(self, release, prerelease, name):
+        self.writes.append("publish")
+        self.release.update(name=name, draft=False, prerelease=prerelease)
+        self.latest = self.release
+        return self.release
+
+    def public(self, tag, name, size, latest=False):
+        self.public_reads.append((name, latest))
+        item, = [a for a in self.assets if a["name"] == name]
+        return self.data[item["id"]]
+
+    def promote(self, attempt=2, adhoc=TAG):
+        with redirect_stdout(io.StringIO()):
+            publish.promote(self, self.context, self.payload, attempt, adhoc, PLANNED)
+
+    def recover(self):
+        self.context["run"] += 1
+        self.payload["window"].update(latest=self.latest["id"], tag=self.latest["tag_name"])
+        self.payload["resume"] = dict(release=99, assets={a["name"]:a["id"] for a in self.assets})
+        self.record = control.approval(self.context, self.payload)
+
+
+class Rehearsal(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(patch.object(c, "KEY_HASH", c.digest(KEY)))
+        cls.enterClassContext(patch("socket.create_connection", side_effect=AssertionError("network denied")))
+        isolated = {k: os.environ[k] for k in ("PATH", "TMPDIR", "TEMP", "TMP") if k in os.environ}
+        cls.enterClassContext(patch.dict(os.environ, isolated, clear=True))
+        cls.original = Memory()
+
+    def setUp(self):
+        self.api = deepcopy(self.original)
+
+    def test_real_signatures_no_build_and_round_trip(self):
+        api = self.api
+        with patch("subprocess.run", wraps=c.subprocess.run) as commands:
+            api.promote()
+            self.assertEqual([args.args[0][0] for args in commands.call_args_list], ["minisign"] * 4)
+        self.assertEqual(len(api.writes), 10)
+        self.assertEqual(api.writes[0], "draft")
+        self.assertEqual(api.writes[-1], "publish")
+        self.assertEqual(len(api.public_reads), 9)
+        self.assertEqual(api.public_reads[-1], ("latest.json", True))
+        self.assertEqual({a["name"]:api.data[a["id"]] for a in api.assets},
+                         {k:v for k,v in api.final.items() if k not in {"notes.md","manifest.json"}})
+        self.assertEqual([r["producer"]["attempt"] for r in gh.parse(api.final["manifest.json"])["packages"].values()],
+                         [3, 2, 2, 2])
+
+    def test_plan_read_only_and_exact_run(self):
+        api = self.api
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(run.plan(api, api.context, api.payload, 1, TAG))
+            self.assertTrue(run.plan(api, api.context, api.payload, 2, TAG))
+            build = dict(api.context, action="build", run=100)
+            payload = dict(ticket=dict(tag=TAG, sha=SHA))
+            self.assertFalse(run.plan(api, build, payload, 1, TAG))
+            api.record = control.approval(build, payload)
+            self.assertTrue(run.plan(api, build, payload, 2, TAG))
+        self.assertFalse(api.writes)
+
+    def test_refuse_before_mutation(self):
+        for label, change in {
+            "wrong repo": lambda a:a.run["head_repository"].update(id=3),
+            "wrong owner": lambda a:a.run.update(actor={"id":33}),
+            "wrong branch": lambda a:a.items[0]["workflow_run"].update(head_branch="other"),
+            "wrong runner": lambda a:a.jobs[0].update(labels=["other"]),
+            "no runner": lambda a:a.jobs[1].update(runner_id=0),
+            "wrong job date": lambda a:a.jobs[0].update(created_at=utc(-4)),
+            "old freeze": lambda a:a.jobs[-1]["steps"][0].update(started_at=utc(-2)),
+            "unexpected policy": lambda a:setattr(a,"config",a.config.replace(b'"pubkey":', b'"more":true,"pubkey":')),
+            "wrong event": lambda a:a.run.update(event="push"),
+            "wrong workflow": lambda a:a.run.update(workflow_id=3),
+            "legacy launcher": lambda a:a.workflows[".github/workflows"].pop(),
+            "job failed": lambda a:a.jobs[1].update(conclusion="failure"),
+            "job replaced": lambda a:a.jobs[1].update(id=345),
+            "later attempt": lambda a:a.run.update(run_attempt=4),
+            "extra artifact": lambda a:a.items.append(a.items[1]),
+            "missing artifact": lambda a:a.items.pop(),
+            "expired": lambda a:a.items[1].update(expired=True),
+            "expires soon": lambda a:a.items[0].update(expires_at=utc()),
+            "outer digest": lambda a:a.zips.update({1:b"changed"}),
+            "wrong ID": lambda a:a.items[0].update(id=3),
+            "wrong key": lambda a:setattr(a, "config", a.config.replace(b"latest",b"other")),
+            "tag moved": lambda a:a.tag["object"].update(sha=MAIN),
+            "annotated tag": lambda a:a.tag["object"].update(type="tag"),
+            "unapproved run": lambda a:a.context.update(run=900),
+            "foreign run": lambda a:a.items[1]["workflow_run"].update(id=800),
+            "late approval": lambda a:a.context.update(expires=utc(-1)),
+            "manifest": lambda a:a.payload["ticket"].update(manifest="a"*64),
+            "incomplete": lambda a:a.payload["acceptance"]["regression"].update(unverified=1),
+            "self approval": lambda a:a.payload["acceptance"]["audit"].update(actor="3"*64),
+            "changed evidence": lambda a:a.payload["acceptance"]["regression"].update(proof="9"*64),
+            "rollback": lambda a:a.latest.update(tag_name="v10.0.0"),
+        }.items():
+            with self.subTest(label=label):
+                api = deepcopy(self.original)
+                change(api)
+                with self.assertRaises(ValueError):
+                    api.promote()
+                self.assertFalse(api.writes)
+        for args in ({"adhoc":""},{"attempt":1},{"attempt":3}):
+            with self.assertRaises(ValueError):
+                self.api.promote(**args)
+        self.assertFalse(self.api.writes)
+
+    def test_interrupted_upload_recovery_and_replay(self):
+        api = self.api
+        def fail(*args):
+            result = Memory.upload(api, *args)
+            if len(api.assets) == 3:
+                raise TimeoutError()
+            return result
+        with patch.object(api, "upload", fail), self.assertRaises(TimeoutError):
+            api.promote()
+        self.assertTrue(api.release["draft"])
+        with self.assertRaises(ValueError):
+            api.promote()
+        api.recover()
+        api.promote()
+        self.assertEqual(len(api.writes), 10)
+        api.recover()
+        api.promote()
+        self.assertEqual(len(api.writes), 10)
+
+    def test_reject_private_corruption_and_id_replacement(self):
+        api = self.api
+        with patch.object(api, "asset", return_value=b"corrupt"), self.assertRaises(ValueError):
+            api.promote()
+        self.assertTrue(api.release["draft"])
+        api.recover()
+        api.assets[0]["id"] += 100
+        with self.assertRaises(ValueError):
+            api.promote()
+        self.assertEqual(len(api.writes), 9)
+
+    def test_public_fault_is_terminal(self):
+        api = self.api
+        def stale(*args, **kwargs):
+            return b"stale" if kwargs.get("latest") else Memory.public(api,*args, **kwargs)
+        with patch.object(api, "public", stale), self.assertRaises(ValueError):
+            api.promote()
+        self.assertFalse(api.release["draft"])
+        with self.assertRaises(ValueError):
+            api.promote()
+        self.assertEqual(len(api.writes), 10)
+
+    def test_latest_change_during_public_readback_is_reported(self):
+        api = self.api
+        def change(*args, **kwargs):
+            result = Memory.public(api, *args, **kwargs)
+            if kwargs.get("latest"):
+                api.latest = dict(api.latest, id=777)
+            return result
+        with patch.object(api, "public", change), self.assertRaisesRegex(ValueError, "wrong latest"):
+            api.promote()
+        self.assertFalse(api.release["draft"])
+        self.assertEqual(len(api.writes), 10)
+
+    def test_published_version_and_prior_signer_failure_stop_production(self):
+        api = self.api
+        context = dict(api.context, action="build", run=100)
+        payload = dict(ticket=dict(tag=TAG, sha=SHA))
+        api.record = control.approval(context, payload)
+        with patch.object(api, "release", dict(tag_name=TAG)), self.assertRaisesRegex(ValueError, "already released"):
+            run.plan(api, context, payload, 1, "")
+        with patch.object(run, "GitHub", return_value=api), patch.object(control, "checkout_head", return_value=MAIN), \
+                patch.object(run, "current", return_value=(context, payload, 3)), redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, APPLE_CONFIGURED="false", PLANNED_APPROVAL=PLANNED,
+                           SIGNED="{}", RUNNER_TEMP="unused"):
+            for name in ("Sign updates", "Freeze"):
+                old, = [j for j in api.jobs if j["name"] == name and j["run_attempt"] == 2]
+                for command in ("before-signing", "sign", "freeze"):
+                    with patch.dict(old, conclusion="failure"), self.assertRaisesRegex(ValueError, "already attempted"):
+                        run.main(command)
+
+    def test_producer_retry_requires_missing_artifact_and_no_prior_success(self):
+        import tempfile
+        api = self.api
+        target = "macos-release-arm64"
+        context = dict(api.context, action="build", run=100)
+        payload = dict(ticket=dict(tag=TAG, sha=SHA))
+        api.record = control.approval(context, payload)
+        api.jobs[0].update(status="in_progress")
+        api.jobs = [j for j in api.jobs if j["name"] != "Mac arm64" or j["run_attempt"] != 2]
+        api.items.pop()
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()), \
+                patch.object(run, "GitHub", return_value=api), \
+                patch.object(run, "current", return_value=(context, payload, 3)), \
+                patch.object(control, "checkout_head", return_value=SHA), \
+                patch.dict(os.environ, TARGET=target, GITHUB_ENV=folder + "/out", PLANNED_APPROVAL=PLANNED):
+            with self.assertRaises(ValueError):
+                run.main("producer")
+            api.items.pop(0)
+            with self.assertRaises(ValueError):
+                run.main("producer")
+            api.jobs.append(dict(api.jobs[0], run_attempt=2, id=1, conclusion="success"))
+            with self.assertRaises(ValueError):
+                run.main("producer")
+            api.jobs[-1].update(status="completed", conclusion="failure")
+            with self.assertRaises(ValueError):
+                run.main("producer")
+            api.jobs[-1].update(conclusion="cancelled", runner_id=0, steps=[])
+            run.main("producer")
+            self.assertEqual(Path(folder + "/out").read_text(), "PRODUCER_JOB=10\n")
+
+    def test_read_only_candidate_before_tag(self):
+        api = self.api
+        api.tag = None
+        api.record = None
+        with redirect_stdout(io.StringIO()) as log:
+            run.inspect(api, api.payload["ticket"])
+        self.assertIn(api.payload["ticket"]["manifest"], log.getvalue())
+        self.assertFalse(api.writes)
+
+    def test_inner_mismatch_even_with_fresh_zip_hash(self):
+        for label in ("extra", "notes", "sum", "identity", "mode", "duplicate key", "approval"):
+            with self.subTest(label=label):
+                api = deepcopy(self.original)
+                files = package("macos-release-arm64", 10, 3)
+                if label == "extra":
+                    files["../launch"] = b"not executable"
+                elif label == "notes":
+                    files["notes.md"] = b"wrong"
+                elif label == "approval":
+                    files["identity.json"] = files["identity.json"].replace(SOURCE["approval"].encode(), MAIN.encode())
+                elif label == "identity":
+                    files["identity.json"] = files["identity.json"].replace(SHA.encode(), MAIN.encode())
+                elif label == "mode":
+                    files["signing-mode.txt"] = b"release\n"
+                elif label == "duplicate key":
+                    files["identity.json"] = b'{"job":10,' + files["identity.json"][1:]
+                files["SHA256SUMS"] = "".join(c.digest(v) + "  " + k + "\n" for k,v in files.items()
+                        if k not in {"SHA256SUMS","identity.json"}).encode()
+                if label == "sum":
+                    files["SHA256SUMS"] += files["SHA256SUMS"]
+                api.zips[1] = raw = archive(files)
+                api.items[0].update(size_in_bytes=len(raw), digest="sha256:" + c.digest(raw))
+                items = c.inventory(api, SOURCE, True)
+                with self.assertRaises(ValueError):
+                    c.collect(api, SOURCE, items)
+                with self.assertRaisesRegex(ValueError, "artifact set changed"):
+                    api.promote()
+                self.assertFalse(api.writes)
+
+    def test_reseal_cannot_smuggle_a_different_feed_or_unsigned_installer(self):
+        for key in ("latest.json", "SHA256SUMS", "Weibo-IM-macOS-arm64.dmg", "notes.md", "manifest.json"):
+            with self.subTest(key=key):
+                api = deepcopy(self.original)
+                api.final[key] += b"x"
+                api.zips[5] = raw = archive(api.final)
+                api.items[4].update(size_in_bytes=len(raw), digest="sha256:" + c.digest(raw))
+                api.payload["ticket"].update(zip=c.digest(raw), bytes=len(raw))
+                api.record = control.approval(api.context, api.payload)
+                with self.assertRaises(ValueError):
+                    api.promote()
+                self.assertFalse(api.writes)
+
+    def test_revoked_while_checking_private_draft(self):
+        api = self.api
+        def revoke(*args):
+            api.record = {}
+            return Memory.asset(api, *args)
+        with patch.object(api, "asset", revoke), self.assertRaises(ValueError):
+            api.promote()
+        self.assertTrue(api.release["draft"])
+        self.assertNotIn("publish", api.writes)
+
+    def test_reject_untrusted_context_and_duplicate_input(self):
+        env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY=gh.REPO,
+                   GITHUB_REPOSITORY_ID=str(gh.REPO_ID), GITHUB_ACTOR="someblue", GITHUB_TRIGGERING_ACTOR="someblue",
+                   GITHUB_SHA=MAIN, GITHUB_WORKFLOW_SHA=MAIN, GITHUB_REF="refs/heads/main",
+                   GITHUB_WORKFLOW_REF=f"{gh.REPO}/{control.PROMOTE}@refs/heads/main", OPERATION="publish",
+                   GITHUB_RUN_ID="200", GITHUB_RUN_ATTEMPT="2", EXPIRES=utc(1),
+                   REQUEST=gh.encode(self.api.payload).decode())
+        with patch.dict(os.environ, env):
+            self.assertEqual(control.current()[1], self.api.payload)
+            for key,value in (("GITHUB_REPOSITORY_ID","1"), ("GITHUB_EVENT_NAME","pull_request"),
+                              ("GITHUB_REF","refs/tags/" + TAG), ("GITHUB_TRIGGERING_ACTOR","stranger"),
+                              ("GITHUB_WORKFLOW_SHA",SHA), ("GITHUB_WORKFLOW_REF",c.WORKFLOW),
+                              ("REQUEST",'{"ticket":1,"ticket":2}')):
+                with patch.dict(os.environ,{key:value}), self.assertRaises(ValueError):
+                    control.current()
+
+    def test_transport_redirects_strip_authorization(self):
+        from unittest.mock import MagicMock
+        import http.client
+        calls = []
+        def connection(host, **kwargs):
+            conn = MagicMock()
+            def request(method, path, body, headers):
+                calls.append((host, method, path, headers.get("Authorization")))
+            conn.request = request
+            response = conn.getresponse.return_value
+            cdn = "release-assets.githubusercontent.com"
+            response.status = 200 if host == cdn else 302
+            response.read.return_value = b"test"
+            def header(name, default):
+                if name != "Location":
+                    return default
+                if "/latest/" in calls[-1][2]:
+                    return gh.DOWNLOAD + "/download/" + TAG + "/latest.json"
+                return "https://" + cdn + "/asset"
+            response.getheader.side_effect = header
+            return conn
+        with patch.dict(os.environ, GH_TOKEN="fixture"), patch.object(http.client,"HTTPSConnection",connection):
+            self.assertEqual(gh.GitHub().asset(77,4), b"test")
+            self.assertEqual(gh.GitHub().public(TAG,"latest.json",4,latest=True), b"test")
+            with self.assertRaises(ValueError):
+                gh.GitHub().public("v1.0.0","latest.json",4,latest=True)
+        self.assertEqual(calls[0][-1],"Bearer fixture")
+        self.assertTrue(all(not call[-1] for call in calls[1:]))
+
+    def test_plan_pin_and_moved_refs_block_producer_and_signer(self):
+        api = self.api
+        context = dict(api.context, action="build", run=100)
+        payload = dict(ticket=dict(tag=TAG, sha=SHA))
+        api.record = control.approval(context, payload)
+        with redirect_stdout(io.StringIO()):
+            pinned = run.plan(api, context, payload, 2, "")
+        self.assertEqual(pinned, PLANNED)
+        with self.assertRaises(ValueError):
+            run.plan(api, context, payload, 3, "")
+        for command in ("producer", "before-signing", "sign", "freeze"):
+            head = SHA if command == "producer" else MAIN
+            with patch.object(run, "GitHub", return_value=api), patch.object(control, "checkout_head", return_value=head), \
+                    patch.object(run, "current", return_value=(context, payload, 3)), \
+                    patch.dict(os.environ, APPLE_CONFIGURED="false", PLANNED_APPROVAL=pinned):
+                for ref in ("main", "release/" + TAG):
+                    def moved(path):
+                        item = Memory.get(api, path)
+                        if path == "/git/ref/heads/" + ref:
+                            item["object"]["sha"] = "7"*40
+                        return item
+                    with patch.object(api, "get", moved), self.assertRaisesRegex(ValueError, "branch moved"):
+                        run.main(command)
+                with patch.object(control, "checkout_head", return_value="8"*40), self.assertRaisesRegex(ValueError, "checkout"):
+                    run.main(command)
+                with patch.dict(os.environ, PLANNED_APPROVAL=""), self.assertRaisesRegex(ValueError, "missing planned"):
+                    run.main(command)
+                with patch.object(api, "approved", "8"*40), self.assertRaisesRegex(ValueError, "replaced"):
+                    run.main(command)
+                if command in ("before-signing", "sign"):
+                    with patch.dict(os.environ, APPLE_CONFIGURED="true"), self.assertRaisesRegex(ValueError, "Apple"):
+                        run.main(command)
+
+    def test_signer_only_gets_validated_bytes_and_rechecks_each_file(self):
+        import tempfile
+        api = self.api
+        context = dict(api.context, action="build", run=100)
+        payload = dict(ticket=dict(tag=TAG, sha=SHA))
+        api.record = control.approval(context, payload)
+        api.approved = SOURCE["approval"]
+        api.run.update(status="in_progress", conclusion=None)
+        api.items.pop()
+        signer, = [j for j in api.jobs if j["name"]=="Sign updates" and j["run_attempt"]==3]
+        signer.update(status="in_progress", conclusion=None)
+        calls = []
+        def fake_sign(args, *, cwd, env, **options):
+            self.assertEqual(set(env), {"PATH","TAURI_SIGNING_PRIVATE_KEY","TAURI_SIGNING_PRIVATE_KEY_PASSWORD"})
+            self.assertEqual(args[0], "node")
+            self.assertTrue(args[1].endswith("/signer/node_modules/@tauri-apps/cli/tauri.js"))
+            self.assertEqual(args[2:4], ["signer","sign"])
+            self.assertEqual((cwd / args[4]).read_bytes(), b"test")
+            calls.append(args[4])
+            (cwd / (args[4]+".sig")).write_bytes(SIGNED)
+        with tempfile.TemporaryDirectory() as temp, patch.object(run, "GitHub", return_value=api), \
+                patch.object(control, "checkout_head", return_value=MAIN), redirect_stdout(io.StringIO()), \
+                patch.object(run, "current", return_value=(context,payload,3)), \
+                patch.dict(os.environ, PLANNED_APPROVAL=SOURCE["approval"], APPLE_CONFIGURED="false",
+                           RUNNER_TEMP=temp, GITHUB_OUTPUT=temp+"/output", GH_TOKEN="dummy"):
+            run.main("before-signing")
+            folder = Path(temp)/"payloads"
+            self.assertEqual(len(list(folder.iterdir())),5)
+            with self.assertRaisesRegex(ValueError,"missing updater"):
+                run.main("sign")
+            with patch.dict(os.environ, TAURI_SIGNING_PRIVATE_KEY="dummy", TAURI_SIGNING_PRIVATE_KEY_PASSWORD="dummy"):
+                with patch("subprocess.run", fake_sign):
+                    run.main("sign")
+                self.assertEqual(len(set(calls)),4)
+                result = gh.parse((Path(temp)/"output").read_text().removeprefix("signed="))
+                self.assertEqual(result,api.signed())
+                file = folder / calls[0]
+                file.write_bytes(b"fail")
+                with patch("subprocess.run", fake_sign), self.assertRaisesRegex(ValueError,"input changed"):
+                    run.main("sign")
+                file.write_bytes(b"test")
+                def revoke(*args, **kwargs):
+                    fake_sign(*args, **kwargs)
+                    api.record = {}
+                with patch("subprocess.run",revoke), self.assertRaisesRegex(ValueError,"independent authorization"):
+                    run.main("sign")
+                self.assertEqual(len(calls),5)
+
+    def test_inherited_synthetic_job_and_prior_signing_are_not_evidence(self):
+        api = self.api
+        job = api.jobs[0]
+        job.update(created_at=utc(-0.5), started_at=utc(-2.2))
+        with self.assertRaisesRegex(ValueError, "inherited"):
+            c.producer(api, SOURCE, api.items[0], job["name"], 3)
+        for phase in ("Sign updates","Freeze"):
+            old, = [j for j in api.jobs if j["name"]==phase and j["run_attempt"]==2]
+            with patch.dict(old, conclusion="failure"), self.assertRaisesRegex(ValueError,"already attempted"):
+                c.history(api,SOURCE,None)
+        with self.assertRaises(ValueError):
+            c.history(api,SOURCE,"missing")
+        with self.assertRaisesRegex(ValueError,"retry limit"):
+            c.history(api,dict(SOURCE,attempt=5),None)
+        old, = [j for j in api.jobs if j["name"]=="Mac arm64" and j["run_attempt"]==2]
+        with patch.dict(old, conclusion="failure", steps=[dict(name="Upload sealed artifact",conclusion="success")]):
+            with self.assertRaisesRegex(ValueError,"previous upload"):
+                c.history(api,SOURCE,old["name"])
+            with self.assertRaisesRegex(ValueError,"previous upload"):
+                c.producer(api,SOURCE,api.items[0],old["name"],3)
+        with patch.dict(old, conclusion="failure", steps=[dict(name="Upload sealed artifact",conclusion="skipped")]):
+            c.history(api,SOURCE,old["name"])
+
+    def test_final_metadata_read_must_precede_live_guard(self):
+        for change in ("revoke", "expiry", "tag", "latest", "replace"):
+            api = deepcopy(self.original)
+            seen = 0
+            def mutate(path):
+                nonlocal seen
+                result = Memory.get(api,path)
+                if path == "/releases/99/assets?per_page=100" and len(api.assets)==8:
+                    seen += 1
+                    if seen == 3:
+                        if change == "revoke":
+                            api.record = {}
+                        if change == "expiry":
+                            api.context["expires"] = utc(-1)
+                        if change == "tag":
+                            api.tag["object"]["sha"] = MAIN
+                        if change == "latest":
+                            api.latest["id"] = 666
+                        if change == "replace":
+                            api.approved = "3"*40
+                return result
+            with patch.object(api, "get", mutate), self.assertRaises(ValueError):
+                api.promote()
+            self.assertEqual(seen,3)
+            self.assertTrue(api.release["draft"])
+            self.assertNotIn("publish",api.writes)
+
+    def test_lost_exclusivity_or_in_flight_revoke(self):
+        api = self.api
+        def competing(path):
+            if path.endswith("status=in_progress&per_page=1"):
+                return dict(total_count=1, workflow_runs=[{}])
+            return Memory.get(api,path)
+        with patch.object(api,"get",competing), self.assertRaisesRegex(ValueError,"another release"):
+            api.promote()
+        self.assertFalse(api.writes)
+        def in_flight(*args):
+            result = Memory.publish(api,*args)
+            api.record = {}
+            return result
+        with patch.object(api,"publish",in_flight), self.assertRaisesRegex(ValueError,"independent authorization"):
+            api.promote()
+        self.assertFalse(api.release["draft"])
+        self.assertEqual(api.writes.count("publish"),1)
+
+    def test_approval_file_cannot_be_a_link_or_foreign_commit(self):
+        for mode in ("link", "author", "multiple"):
+            api = self.api
+            def bad(path):
+                data = Memory.get(api,path)
+                if path.startswith("/git/trees/") and mode=="link":
+                    data["tree"][0]["mode"]="120000"
+                if path.startswith("/commits/") and mode=="author":
+                    data["author"]["id"]=1
+                if path.startswith("/git/trees/") and mode=="multiple":
+                    data["tree"].append(data["tree"][0])
+                return data
+            with patch.object(api,"get",bad), self.assertRaises(ValueError):
+                api.promote()
+            self.assertFalse(api.writes)
+
+    def test_verify_rejects_newly_hashed_invalid_feed(self):
+        for field in ("url","signature"):
+            api = deepcopy(self.original)
+            feed = gh.parse(api.final["latest.json"])
+            entry = feed["platforms"]["windows-x86_64"]
+            entry[field] = ("https://invalid.test/" if field=="url" else "eA==")
+            api.final["latest.json"] = gh.encode(feed)
+            meta = gh.parse(api.final["manifest.json"])
+            meta["assets"]["latest.json"] = c.summary({"latest.json":api.final["latest.json"]})["latest.json"]
+            api.final["manifest.json"] = gh.encode(meta)
+            api.zips[5] = raw = archive(api.final)
+            api.items[4].update(size_in_bytes=len(raw),digest="sha256:"+c.digest(raw))
+            api.payload["ticket"].update(zip=c.digest(raw),bytes=len(raw),manifest=c.digest(api.final["manifest.json"]))
+            api.payload["acceptance"]["manifest"]=api.payload["ticket"]["manifest"]
+            api.record=control.approval(api.context,api.payload)
+            with self.assertRaises(ValueError if field=="url" else c.subprocess.CalledProcessError):
+                api.promote()
+            self.assertFalse(api.writes)
+
+    def test_workflow_boundary(self):
+        new = Path(".github/workflows/promote.yml").read_text()
+        old = Path(".github/workflows/release.yml").read_text()
+        for workflow in (new,old):
+            check = "run: python3 -IB tests/desktop_promotion.py -v"
+            self.assertLess(workflow.index(check),workflow.index("run: python3 -B scripts/release/run.py plan"))
+            self.assertNotIn("push:",workflow)
+            self.assertIn("group: desktop-release", workflow)
+            self.assertIn("cancel-in-progress: false", workflow)
+            self.assertIn("github.ref == 'refs/heads/main'",workflow)
+        self.assertEqual(new.count("contents: write"),1)
+        self.assertIn("needs.plan.outputs.ready == 'yes' && github.run_attempt == '2'",new)
+        self.assertNotIn("contents: write",old)
+        windows = Path(".github/workflows/windows.yml").read_text()
+        for producer in (old,windows):
+            self.assertIn("SOURCE_SHA: ${{ inputs.source }}", producer)
+            self.assertIn("node scripts/release/identity.mjs", producer)
+            self.assertIn("PLANNED_APPROVAL:", producer)
+            self.assertNotIn("retention-days: 3\n", producer)
+        self.assertNotIn("secrets.",windows)
+        self.assertNotIn("TAURI_SIGNING",old.split("  sign:")[0])
+        signer=old.split("  sign:")[1].split("  freeze:")[0]
+        self.assertIn("sparse-checkout:",signer)
+        self.assertNotRegex(signer,r"pnpm|package-macos|inputs.source|test:desktop")
+        installer=Path("scripts/release/install-signer.sh").read_text()
+        lock=Path("pnpm-lock.yaml").read_text()
+        pins = re.findall(r"install_cli_part (cli[\w-]*) '([^']+)'",installer)
+        self.assertEqual(len(pins),2)
+        for package, sha in pins:
+            self.assertIn(f"'@tauri-apps/{package}@2.11.4':\n    resolution: {{integrity: sha512-{sha}}}",lock)
+        self.assertNotRegex(new,r"secrets\.|\b(cargo|npm|pnpm|tauri|codesign|signer|upload-artifact)\b")
+
+
+if __name__ == "__main__":
+    unittest.main()

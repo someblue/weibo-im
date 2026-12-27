@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImController } from "@/client/im/controller";
+import { knownBanner } from "@/domain/im/banner-filter";
 import * as transport from "@/client/im/transport";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
@@ -539,6 +540,55 @@ describe("Astro state-machine acceptance", () => {
       expect(transport.postRead).not.toHaveBeenCalled();
       await controller.acknowledge();
       await vi.advanceTimersByTimeAsync(4000);
+      await controller.acknowledge();
+      expect(transport.postRead).toHaveBeenCalledOnce();
+    });
+
+  it.each(["recall", "correction", "deletion", "hidden", "repeat", "filter on", "filter off", "banners only", "matching", "earlier"])(
+    "checks the visible body behind filtered banners during a search update (%s)", async change => {
+      const key = "group:101" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const banner = knownBanner("luck");
+      const earlier = message("1012", 9), body = message("1013");
+      const tail = [1014, 1015].map(n => ({ ...message(String(n), n - 1000), banner }));
+      const filter = async (enabled: boolean) => {
+        const contact = { ...contacts[0], message: tail[1], unread_count: 1,
+          bannerFilter: { enabled, keys: enabled ? [banner.key] : [] } };
+        vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+          contacts: [contact, contacts[1]], upstream: upstreamOk });
+        await controller.refreshContacts();
+      };
+      await filter(change !== "filter on");
+      const original = [earlier, body, ...tail];
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", original), upstream: upstreamOffline });
+      await controller.loadConversation();
+      expect(view().awaitingBodyId).toBe("1015");
+      const pending = deferred<transport.PollResponse>();
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+      await vi.advanceTimersByTimeAsync(4000);
+      const index = change === "earlier" ? 0 : 1;
+      const project = (row: WeiboMessage | null) =>
+        controller.reconcileSearchWindow("test-account", key, new Map([[view().messages[index], row]]));
+      if (change === "repeat") project({ ...body, content: "intermediate" });
+      project(change === "deletion" ? null : change === "hidden" ? { ...body, banner } :
+        change === "recall" ? { ...body, isRecalled: true, kind: "recalled", hasRecallArchive: true } :
+        { ...original[index], content: "corrected" });
+      const current = view().messages;
+      if (change === "filter on" || change === "filter off") await filter(change === "filter on");
+      const response = { ok: true as const, accountId: "test-account", conversationKey: key, upstream: upstreamOk };
+      pending.resolve({ ...response, newMessages: change === "matching" ? current :
+        change === "banners only" ? tail : original });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view().messages).toEqual(current);
+      if (change !== "matching" && change !== "earlier") {
+        await controller.acknowledge();
+        expect(transport.postRead).not.toHaveBeenCalled();
+        expect(view()).toMatchObject({ awaitingBodyId: "1015", pollAfter: "99" });
+        expect(controller.getSnapshot().contacts[0].unread_count).toBe(1);
+        vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...response, newMessages: current });
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+      expect(view()).toMatchObject({ awaitingBodyId: null, pollAfter: "1015" });
       await controller.acknowledge();
       expect(transport.postRead).toHaveBeenCalledOnce();
     });

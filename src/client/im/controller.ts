@@ -181,6 +181,18 @@ function pendingBody(target: string | null, messages: WeiboMessage[], upstream: 
     hasBody(message)) ? null : target;
 }
 
+// The unread boundary can be a collapsed banner. The pane checks the
+// last visible body, including a banner temporarily revealed by a jump.
+function readTargets(view: ConversationViewState, filter?: BannerFilter) {
+  const ids = new Set([view.awaitingBodyId, view.unreadPreviewId]);
+  for (let i = view.messages.length - 1; i >= 0; i--) {
+    const row = view.messages[i];
+    ids.add(getMessageId(row));
+    if (!hidesBanner(filter, row)) break;
+  }
+  return ids;
+}
+
 /** Per-page size for search extension; the messages route caps `count` at 100. */
 const EXTEND_PAGE_SIZE = 100;
 /**
@@ -294,7 +306,9 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
-  private searchHeadRevision = 0;
+  // Only rows reprojected during this request. Older neighbours can be
+  // protected from overwrite without withholding a valid receipt.
+  private readonly pollProjections = new Map<string, "read" | "history">();
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private refreshingFilterKey: string | null = null;
@@ -434,6 +448,7 @@ export class ImController {
   private cancelSelection() {
     this.generation += 1;
     this.latestPageVerified = false;
+    this.pollProjections.clear();
     this.recheckReadAfterPoll = false;
     this.requests.forEach(request => request.abort());
     this.requests.clear();
@@ -793,14 +808,18 @@ export class ImController {
     const view = this.snapshot.conversations[key];
     if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key || !view) return;
     // A concurrent poll can have replaced a row since the window read began.
-    const head = view.messages.at(-1);
-    if (head && changes.has(head)) {
-      this.searchHeadRevision++;
-      this.latestPageVerified = false;
+    const accepted = view.messages.filter(row => changes.has(row));
+    if (!accepted.length) return;
+    const filter = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key)?.bannerFilter;
+    const targets = readTargets(view, filter);
+    for (const row of accepted) {
+      const id = getMessageId(row);
+      if (targets.has(id)) this.latestPageVerified = false;
+      if (this.requests.has("poll") && this.pollProjections.get(id) !== "read") {
+        this.pollProjections.set(id, targets.has(id) ? "read" : "history");
+      }
     }
-    if (view.messages.some(row => changes.has(row))) {
-      this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
-    }
+    this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
   };
 
   setLike = async (messageId: string, selected: boolean) => {
@@ -1023,8 +1042,7 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const { request, current } = this.begin("poll");
     this.latestPageVerified = false;
-    const searchHeadRevision = this.searchHeadRevision;
-    const head = this.snapshot.conversations[key].messages.at(-1);
+    this.pollProjections.clear();
     const { toastSession } = this.snapshot;
     try {
       const { id, isGroup } = parseConversationKey(key);
@@ -1034,21 +1052,32 @@ export class ImController {
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       const before = this.snapshot.conversations[key].messages;
-      // Search reprojected the live tail while this page was in flight. A
-      // conflicting page cannot certify the new body or advance its cursor.
-      // The next scheduled poll will retry from the same boundary.
-      if (head && searchHeadRevision !== this.searchHeadRevision) {
-        const headId = getMessageId(head);
-        const projected = before.at(-1);
-        const conflicts = (row: WeiboMessage) => getMessageId(row) === headId && !areStructurallyEqual(projected, row);
-        if (result.newMessages.some(conflicts) || result.backfill?.messages.some(conflicts) ||
-            !result.newMessages.some(row => getMessageId(row) === headId || newerThan(getMessageId(row), headId))) return;
-      }
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
-      const incoming = mergeMessages([], result.newMessages);
-      incoming.forEach(message => this.forgetWithdrawn(key, message));
       const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
       const activeView = this.snapshot.conversations[key];
+      let latestPage = result.newMessages;
+      let recovered = result.backfill?.messages ?? [];
+      if (this.pollProjections.size) {
+        const filter = priorContact?.bannerFilter;
+        const targets = readTargets(activeView, filter);
+        const stale = new Set<string>();
+        for (const row of [...latestPage, ...recovered]) {
+          const id = getMessageId(row);
+          if (this.pollProjections.has(id) && !areStructurallyEqual(previousRows.get(id), row)) stale.add(id);
+        }
+        // A filter or deletion can change which body will be observed. Check
+        // both ends of the race before transferring any cursor or read state.
+        const delivered = new Set(latestPage.map(getMessageId));
+        const visible = newestId(latestPage.filter(row => !stale.has(getMessageId(row)) && !hidesBanner(filter, row)));
+        for (const [id, role] of this.pollProjections) {
+          if (role === "history" && !targets.has(id)) continue;
+          if (stale.has(id) || (!delivered.has(id) && (!visible || !newerThan(visible, id)))) return;
+        }
+        latestPage = latestPage.filter(row => !stale.has(getMessageId(row)));
+        recovered = recovered.filter(row => !stale.has(getMessageId(row)));
+      }
+      const incoming = mergeMessages([], latestPage);
+      incoming.forEach(message => this.forgetWithdrawn(key, message));
       const awaitingBodyId = pendingBody(activeView.awaitingBodyId, incoming, result.upstream);
       const unreadPreviewId = pendingBody(activeView.unreadPreviewId, incoming, result.upstream);
       // Only the actual latest group page can certify already-read arrivals.
@@ -1081,7 +1110,6 @@ export class ImController {
       });
       // Recovered history fills the gap without counting it as fresh or moving
       // the reader's older cursor. Only bootstrap that cursor for an empty start.
-      const recovered = result.backfill?.messages ?? [];
       const pageRows = recovered.length ? [...recovered, ...incoming] : incoming;
       const messages = mergeMessages(before, pageRows);
       const pendingPreviews = handOffPreviews(held, pageRows, previousRows, arrival, verified ? mid : undefined);
@@ -1152,7 +1180,10 @@ export class ImController {
       if (current()) this.patchView(key, { error: message });
     } finally {
       if (current()) this.schedulePoll();
-      if (this.requests.get("poll") === request) this.requests.delete("poll");
+      if (this.requests.get("poll") === request) {
+        this.requests.delete("poll");
+        this.pollProjections.clear();
+      }
     }
   }
 

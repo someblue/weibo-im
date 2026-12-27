@@ -1,19 +1,29 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { knownBanner } from "../../src/domain/im/banner-filter";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE, SYNTHETIC_UPSTREAM_UNREACHABLE } from "../fixtures/synthetic-data";
 
-test("a stationary search replaces the unread head before an older poll can certify it", async ({ page }) => {
+test("a stationary search replaces the unread head before an older poll can certify it", ({ page }) =>
+  checkUnreadHead(page, false));
+
+test("a collapsed banner cannot certify the old body replaced by a stationary search", ({ page }) =>
+  checkUnreadHead(page, true));
+
+async function checkUnreadHead(page: Page, filtered: boolean) {
   const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
   const head = { id: "1003", time: 1700000100, text: "sample" };
-  const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: head, unread_count: 1 };
+  const banner = { id: "1004", time: head.time + 1, text: "notice", banner: knownBanner("luck") };
+  const tail = filtered ? [banner] : [];
+  const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: filtered ? banner : head, unread_count: 1,
+    bannerFilter: filtered ? { enabled: true, keys: [banner.banner.key] } : undefined };
   const recall = { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
-  const saved = [head];
+  const saved = [head, ...tail];
   const { getRecordedReads } = await setupDeterministicMocks(page, {
     contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [contact] },
     savedMessages: { [scope.conversationKey]: saved },
-    messagesMap: { "101": { ...scope, messages: [head], hasMore: false, nextCursor: null,
+    messagesMap: { "101": { ...scope, messages: [head, ...tail], hasMore: false, nextCursor: null,
       upstream: SYNTHETIC_UPSTREAM_UNREACHABLE } },
-    pollResponseMap: { "101": { ...scope, newMessages: [recall] } },
+    pollResponseMap: { "101": { ...scope, newMessages: [recall, ...tail] } },
   });
   let release!: () => void, confirm!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -25,12 +35,13 @@ test("a stationary search replaces the unread head before an older poll can cert
       return route.fallback();
     }
     await held;
-    await route.fulfill({ json: { ok: true, ...scope, upstream: SYNTHETIC_CONTACTS_RESPONSE.upstream, newMessages: [head] } });
+    await route.fulfill({ json: { ok: true, ...scope, upstream: SYNTHETIC_CONTACTS_RESPONSE.upstream, newMessages: [head, ...tail] } });
   });
   const first = page.waitForRequest("**/api/weibo/poll*");
   await page.goto("/");
   await page.getByTestId("message-search-toggle").click();
-  await expect(page.getByTestId("message-search")).toContainText("1 条");
+  await expect(page.getByTestId("message-search")).toContainText(saved.length + " 条");
+  if (filtered) await expect(page.getByTestId("message-" + banner.id)).toHaveCount(0);
   await first;
   saved[0] = recall;
   const row = page.getByTestId("message-" + head.id);
@@ -44,7 +55,7 @@ test("a stationary search replaces the unread head before an older poll can cert
   confirm();
   await expect.poll(() => getRecordedReads()).toEqual([expect.objectContaining({ id: "101", isGroup: true })]);
   await expect(badge).toHaveCount(0);
-});
+}
 
 test("the first search covers 115 saved messages with only 20 in the timeline", async ({ page }) => {
   const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };

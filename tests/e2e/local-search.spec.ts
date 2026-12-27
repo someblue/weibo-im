@@ -1,6 +1,85 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { knownBanner } from "../../src/domain/im/banner-filter";
 import { setupDeterministicMocks } from "./helpers/mock-network";
-import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE } from "../fixtures/synthetic-data";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE, SYNTHETIC_UPSTREAM_UNREACHABLE } from "../fixtures/synthetic-data";
+
+test("a stationary search replaces the unread head before an older poll can certify it", ({ page }) =>
+  checkUnreadHead(page, "none"));
+
+test("a collapsed banner cannot certify the old body replaced by a stationary search", ({ page }) =>
+  checkUnreadHead(page, "collapsed"));
+
+test("collapsing a banner after a poll cannot transfer its read permission to a search recall", ({ page }) =>
+  checkUnreadHead(page, "collapse later"));
+
+async function checkUnreadHead(page: Page, mode: "none" | "collapsed" | "collapse later") {
+  const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
+  const head = { id: "1003", time: 1700000100, text: "sample" };
+  const banner = { id: "1004", time: head.time + 1, text: "notice", banner: knownBanner("luck") };
+  const tail = mode === "none" ? [] : [banner];
+  const filter = { enabled: true, keys: [banner.banner.key] };
+  const contact = { ...SYNTHETIC_CONTACTS_RESPONSE.contacts[0], message: tail[0] ?? head,
+    unread_count: mode === "collapse later" ? 2 : 1, bannerFilter: mode === "collapsed" ? filter : undefined };
+  const recall = { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+  const saved = [head, ...tail];
+  const { getRecordedReads } = await setupDeterministicMocks(page, {
+    contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [contact] },
+    savedMessages: { [scope.conversationKey]: saved },
+    messagesMap: { "101": { ...scope, messages: [head, ...tail], hasMore: false, nextCursor: null,
+      upstream: SYNTHETIC_UPSTREAM_UNREACHABLE } },
+    pollResponseMap: { "101": { ...scope, newMessages: [recall, ...tail] } },
+  });
+  let release!: () => void, confirm!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const current = new Promise<void>(resolve => { confirm = resolve; });
+  let polls = 0;
+  await page.route("**/api/weibo/poll*", async route => {
+    if (++polls > 1) {
+      await current;
+      return route.fallback();
+    }
+    await held;
+    await route.fulfill({ json: { ok: true, ...scope, upstream: SYNTHETIC_CONTACTS_RESPONSE.upstream, newMessages: [head, ...tail] } });
+  });
+  const first = page.waitForRequest("**/api/weibo/poll*");
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  await expect(page.getByTestId("message-search")).toContainText(saved.length + " 条");
+  if (mode === "collapsed") await expect(page.getByTestId("message-" + banner.id)).toHaveCount(0);
+  await first;
+  saved[0] = recall;
+  const row = page.getByTestId("message-" + head.id);
+  await expect(row.getByText("已撤回", { exact: true })).toBeInViewport();
+  if (mode === "collapse later") {
+    await page.keyboard.press("Escape");
+    await page.route("**/api/weibo/banner-filter*", route => {
+      if (route.request().method() === "POST") {
+        contact.bannerFilter = filter;
+        contact.unread_count = 1;
+      }
+      return route.fulfill({ json: { accountId: scope.accountId, id: "101",
+        filter: contact.bannerFilter, choices: [{ ...banner.banner, examples: [] }] } });
+    });
+    await page.getByRole("button", { name: "群设置", exact: true }).click();
+    await page.getByRole("tab", { name: "横幅过滤" }).click();
+  }
+  const next = page.waitForRequest("**/api/weibo/poll*");
+  release();
+  const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
+  if (mode === "collapse later") {
+    await expect(page.getByTestId("mark-read")).toBeEnabled();
+    await page.getByRole("checkbox", { name: banner.banner.label }).click();
+    await expect(page.getByTestId("message-" + banner.id)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(row.getByText("已撤回", { exact: true })).toBeInViewport();
+  }
+  await next;
+  expect(getRecordedReads()).toHaveLength(0);
+  await expect(badge).toHaveText("1");
+  confirm();
+  await expect.poll(() => getRecordedReads()).toEqual([expect.objectContaining({ id: "101", isGroup: true })]);
+  await expect(badge).toHaveCount(0);
+}
 
 test("the first search covers 115 saved messages with only 20 in the timeline", async ({ page }) => {
   const scope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };

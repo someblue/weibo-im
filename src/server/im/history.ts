@@ -7,7 +7,7 @@ import type { WeiboMessage } from "@/types/im";
 import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
 import { classifyMessage, isBroadcastNotice } from "@/domain/im/message-kind";
 import { normalizeMessage, quoteSourceId, referenceId, type RawWeiboMsg } from "@/server/weibo/normalize";
-import { fetchRawMessages } from "@/server/weibo/service";
+import { fetchRawMessagePage } from "@/server/weibo/service";
 import { UpstreamProtocolError } from "@/server/weibo/errors";
 import {
   type MessageRange, type MessageUpsert, type StoredMessageRow,
@@ -122,15 +122,19 @@ export function messageIdOf(raw: RawWeiboMsg): string {
   return referenceId(raw.id ?? raw.mid) ?? "";
 }
 
-export function historyPage(session: ServerSession, params: Parameters<typeof fetchRawMessages>[1],
+function requestHistoryPage(session: ServerSession, params: Parameters<typeof fetchRawMessagePage>[1],
   timeout = 8000, background = false) {
   const request = () => historyRequest(session.accountId, () => {
     params.signal?.throwIfAborted();
-    return fetchRawMessages(session.cookie, params, timeout);
+    return fetchRawMessagePage(session.cookie, params, timeout);
   }, background);
   if (params.signal) return request();
   return singleFlight(JSON.stringify(["page", session.accountId, params.isGroup, params.id,
     params.maxMid, params.count, timeout]), request);
+}
+
+export async function historyPage(...args: Parameters<typeof requestHistoryPage>) {
+  return (await requestHistoryPage(...args)).messages;
 }
 
 export function toUpsert(raw: RawWeiboMsg): MessageUpsert {
@@ -235,7 +239,9 @@ function projectMessage(row: StoredMessageRow, raw: RawWeiboMsg, ownUserId?: str
   return message;
 }
 
-interface PageOutcome {
+export interface PageOutcome {
+  /** Held only for the shared request, never saved as an account-wide read position. */
+  readPage?: { mid?: string; rows: MessageUpsert[] };
   /** Short-page hint for interactive pagination, never proof of date coverage. */
   shortPage: boolean;
   minOrd: bigint | null;
@@ -263,7 +269,7 @@ export async function fetchAndStorePage(
   const limit = params.isGroup ? GROUP_HISTORY_PAGE_LIMIT : DIRECT_HISTORY_PAGE_LIMIT;
   // An inclusive cursor with count=1 would only ever return itself.
   const count = Math.min(Math.max(params.maxMid === "0" ? 1 : 2, params.count), limit);
-  const rawMessages = await historyPage(session, {
+  const { messages: rawMessages, readMid } = await requestHistoryPage(session, {
     id: params.id,
     isGroup: params.isGroup,
     maxMid: params.maxMid,
@@ -324,5 +330,9 @@ export async function fetchAndStorePage(
   });
   if (anchorOrd === null) storeGlobals().lastFetchMs.set(scope, now);
 
-  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped };
+  const readPage = params.isGroup && anchorOrd === null && !params.probe && rawMessages.every(row =>
+    (row.gid === undefined || referenceId(row.gid) === params.id) &&
+    (row.mid === undefined || referenceId(row.mid) === messageIdOf(row)))
+    ? { mid: readMid, rows: upserts } : undefined;
+  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped, readPage };
 }

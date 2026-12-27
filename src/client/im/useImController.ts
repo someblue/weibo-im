@@ -42,6 +42,7 @@ export function useImController(options: ControllerOptions) {
     sendMessage: controller.sendMessage,
     setLike: controller.setLike,
     loadHistory: controller.loadHistory,
+    retryPollGap: controller.retryPollGap,
     extendHistory: controller.extendHistory,
     markCurrentConversationAsRead,
     readBlockedReason: readBlockedReason(snapshot) || (waitingForReadBody(activeState)

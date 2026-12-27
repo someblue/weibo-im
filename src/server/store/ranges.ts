@@ -42,8 +42,16 @@ export function findRangeContaining(
   conversationKey: string,
   ord: bigint
 ): MessageRange | null {
-  const ranges = listRanges(accountId, conversationKey);
-  return ranges.find((range) => range.minOrd <= ord && ord <= range.maxOrd) ?? null;
+  // Ranges never overlap. Seek the nearest lower bound via the primary key,
+  // then test its upper end without walking every isolated contact snapshot.
+  const statement = getDatabase().prepare(
+    `select min_ord, max_ord, reached_start from message_ranges
+     where account_id = ? and conversation_key = ? and min_ord <= ?
+     order by min_ord desc limit 1`
+  );
+  statement.setReadBigInts(true);
+  const row = statement.get(accountId, conversationKey, ord) as unknown as RawRangeRecord | undefined;
+  return row && asBigInt(row.max_ord) >= ord ? toRange(row) : null;
 }
 
 export function rangesOverlap(first: MessageRange, second: MessageRange): boolean {

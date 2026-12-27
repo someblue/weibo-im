@@ -1,6 +1,6 @@
 {
   "name": "weibo-im",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "scripts": {
     "delivery": "node scripts/delivery.mjs",

@@ -1,19 +1,31 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { getMessageSearchText } from "@/domain/im/search";
+import { areStructurallyEqual } from "@/domain/im/structural-equality";
 import { getMessageId, mergeMessages } from "@/domain/im/message";
 import type { WeiboMessage } from "@/types/im";
 import { fetchTimeline, type TimelinePage } from "./transport";
 
 export interface ReadingPosition {
-  id: string;
+  /** Null when the entire starting window was filtered. */
+  id: string | null;
   offset?: number;
   fromSearch?: boolean;
 }
 
 type Frame = { page: TimelinePage | null; position: ReadingPosition };
 
+export type ReconcileSearchTarget = (account: string, key: string, previous: WeiboMessage, target?: WeiboMessage) => void;
+
+function reconcilePage(page: TimelinePage | null, id: string, target?: WeiboMessage) {
+  const previous = page?.messages.find(message => getMessageId(message) === id);
+  if (!page || !previous || areStructurallyEqual(previous, target)) return page;
+  return { ...page, messages: page.messages.flatMap(message => message === previous ? target ?? [] : message) };
+}
+
 /** The tail remains owned by live sync. A reader can visit another continuous
  * interval without changing that tail, its cursor, or the search corpus. */
-export function useTimeline(accountId: string, key: string | null, live: WeiboMessage[], hasOlder: boolean) {
+export function useTimeline(accountId: string, key: string | null, live: WeiboMessage[], hasOlder: boolean,
+  reconcileSearchTarget: ReconcileSearchTarget) {
   const [visitedHead, setVisitedHead] = useState<string | undefined>();
   const latestId = live.length ? getMessageId(live[live.length - 1]) : undefined;
   const [page, setPage] = useState<TimelinePage | null>(null);
@@ -30,7 +42,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     setError(null);
   }, []);
 
-  const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal, localOnly = false) => {
+  const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal, searchText?: string) => {
     if (!key) return false;
     cancel();
     const task = new AbortController();
@@ -40,15 +52,32 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     try {
       const index = (messages: WeiboMessage[], includeSummary = false) =>
         messages.findIndex(m => getMessageId(m) === id && (includeSummary || !m.summaryOnly));
-      const inPage = page ? index(page.messages) : -1;
-      const inLive = index(live);
+      const localOnly = searchText !== undefined;
+      const inPage = page ? index(page.messages, localOnly) : -1;
+      const inLive = index(live, localOnly);
+      const needsWindow = inPage < 0 && (inLive < 0 || (inLive === 0 && hasOlder));
+      let source = page;
       let destination = inPage >= 0 ? page : null;
-      if (inPage < 0 && (inLive < 0 || (inLive === 0 && hasOlder))) {
-        destination = await fetchTimeline(accountId, key, id, "around", task.signal, localOnly);
-        if (!destination || index(destination.messages, localOnly) < 0) return false;
+      if (localOnly || needsWindow) {
+        const fresh = await fetchTimeline(accountId, key, id, "around", task.signal, localOnly);
+        if (task.signal.aborted || signal?.aborted) return false;
+        const target = fresh?.messages[index(fresh.messages, localOnly)];
+        if (localOnly) {
+          // A newer stored projection may correct, recall or remove this ID.
+          // Keep the reader's window and back stack, but never revive the old body.
+          source = reconcilePage(page, id, target);
+          if (source !== page) setPage(source);
+          setStack(frames => frames.map(frame => ({ ...frame, page: reconcilePage(frame.page, id, target) })));
+          if (inLive >= 0 && !areStructurallyEqual(live[inLive], target)) {
+            reconcileSearchTarget(accountId, key, live[inLive], target);
+          }
+          if (!target || getMessageSearchText(target) !== searchText) return false;
+        }
+        if (!target) return false;
+        destination = needsWindow ? fresh : inPage >= 0 ? source : null;
       }
       if (task.signal.aborted || signal?.aborted) return false;
-      if (origin) setStack(frames => [...frames, { page, position: origin }]);
+      if (origin) setStack(frames => [...frames, { page: source, position: origin }]);
       setPage(destination);
       setVisitedHead(latestId);
       return true;
@@ -59,7 +88,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
       signal?.removeEventListener("abort", stop);
       if (request.current === task) request.current = null;
     }
-  }, [accountId, key, live, page, hasOlder, cancel, latestId]);
+  }, [accountId, key, live, page, hasOlder, cancel, latestId, reconcileSearchTarget]);
 
   const extend = useCallback(async (direction: "older" | "newer") => {
     const cursor = page?.[direction];

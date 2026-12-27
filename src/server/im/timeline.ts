@@ -1,3 +1,5 @@
+import { canRevealMessage } from "@/domain/im/banner-filter";
+import { savedBannerFilter } from "./banner-filter";
 import { historyProgress } from "@/server/store/history-state";
 import { mergeMessages } from "@/domain/im/message";
 import type { ConversationKey } from "@/types/api";
@@ -78,9 +80,10 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
   const rows = [...older, record, ...newer];
   const first = rows[0], last = rows[rows.length - 1];
   const files = offlineAttachments(account, key, rows.map(row => row.messageId));
+  const filter = localOnly && key.startsWith("group:") ? savedBannerFilter(account, key.slice(6)) : undefined;
   const messages = rows.flatMap(row => {
     const message = visibleMessage(row, session.ownUserId);
-    if (!message) return [];
+    if (!message || !canRevealMessage(filter, message)) return [];
     const attachments = files.get(row.messageId);
     if (attachments) message.offlineAttachments = attachments;
     return [message];

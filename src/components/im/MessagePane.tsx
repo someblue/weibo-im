@@ -58,7 +58,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { useTimeline } from "@/client/im/useTimeline";
+import { useTimeline, type ReconcileSearchTarget } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -149,6 +149,7 @@ interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
   locateQuote: LocateQuote;
+  reconcileSearchTarget: ReconcileSearchTarget;
   accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
@@ -180,7 +181,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  onReply, onLike, locateQuote,
+  onReply, onLike, locateQuote, reconcileSearchTarget,
   accountId,
   contact,
   conversationKey,
@@ -208,7 +209,7 @@ export const MessagePane = React.memo(function MessagePane({
   searchExtendError = null,
   onExtendHistory,
 }: MessagePaneProps) {
-  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder);
+  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchTarget);
   const { page, extend, visit } = timeline;
   const history = page?.messages ?? live;
   const loadingHistory = page ? !!timeline.loading : tailLoading;
@@ -234,9 +235,10 @@ export const MessagePane = React.memo(function MessagePane({
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery,
-    live, history, JSON.stringify(filter ?? null));
-  const { setOffset, refresh: refreshSearch } = search;
+    JSON.stringify(filter ?? null));
+  const { setCursor, refresh: refreshSearch } = search;
   const searchJump = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => searchJump.current?.abort(), [search.page?.revision]);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
@@ -974,7 +976,7 @@ export const MessagePane = React.memo(function MessagePane({
   };
 
   const handleScrollToBottom = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (messages.length === 0) return;
+    if (!page && !timeline.returnLabel && messages.length === 0) return;
     quote.cancel();
     timeline.latest();
     advanceScrollIntent("explicit-bottom");
@@ -1004,17 +1006,17 @@ export const MessagePane = React.memo(function MessagePane({
     setSearchOpen(false);
     setSearchQuery("");
     searchJump.current?.abort();
-    setOffset(0);
+    setCursor(null);
     setActiveMatchIndex(0);
     searchToggleRef.current?.focus({ preventScroll: true });
-  }, [setOffset]);
+  }, [setCursor]);
 
   const handleQueryChange = useCallback((value: string) => {
     setSearchQuery(value);
     searchJump.current?.abort();
-    setOffset(0);
+    setCursor(null);
     setActiveMatchIndex(0);
-  }, [setOffset]);
+  }, [setCursor]);
 
   const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
@@ -1037,7 +1039,7 @@ export const MessagePane = React.memo(function MessagePane({
       setRenderWindowState({ conversationKey, endMessageId: null });
       const focus: ReadingFocus | undefined = event.detail === 0
         ? { destination: position.fromSearch ? "message" : "quote", source: event.currentTarget } : undefined;
-      setReveal({ scope, ...position, reason: "return", focus });
+      setReveal(position.id ? { scope, id: position.id, offset: position.offset, reason: "return", focus } : null);
     }
   };
 
@@ -1056,7 +1058,8 @@ export const MessagePane = React.memo(function MessagePane({
   }, [advanceScrollIntent, focusMessageIndex, stopHistoryAdjustment]);
 
   const handleJumpToMatch = useCallback((id: string) => {
-    if (!id) return;
+    const hit = search.page?.hits.find(match => match.messageId === id);
+    if (!hit) return;
     quote.cancel();
     const container = streamContainerRef.current;
     const top = container?.getBoundingClientRect().top;
@@ -1067,19 +1070,19 @@ export const MessagePane = React.memo(function MessagePane({
     const originId = anchor && getMessageId(anchor);
     const row = originId ? document.getElementById(messageDomId(originId)) : null;
     const origin = originId && row && top !== undefined
-      ? { id: originId, offset: row.getBoundingClientRect().top - top, fromSearch: true } : undefined;
+      ? { id: originId, offset: row.getBoundingClientRect().top - top, fromSearch: true }
+      : { id: null, fromSearch: true };
     searchJump.current?.abort();
     const jump = new AbortController();
     searchJump.current = jump;
-    void visit(id, origin, jump.signal, true).then(found => {
+    void visit(id, origin, jump.signal, hit.text).then(found => {
       if (jump.signal.aborted) return;
       if (found) setReveal({ scope, id, reason: "search-result" });
       else refreshSearch();
     }).catch(() => {
-      // A loaded search result remains navigable if its surrounding page is offline.
-      if (!jump.signal.aborted && !page) setReveal({ scope, id, reason: "search-result" });
+      if (!jump.signal.aborted) refreshSearch();
     });
-  }, [scope, quote, visit, page, renderedWindow.messages, refreshSearch]);
+  }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch]);
 
   const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
@@ -1359,11 +1362,10 @@ export const MessagePane = React.memo(function MessagePane({
       {searchOpen && (
         <MessageSearch
           page={search.page}
-          offset={search.offset}
-          onPageChange={offset => {
+          onPageChange={cursor => {
             searchJump.current?.abort();
             setActiveMatchIndex(0);
-            setOffset(offset);
+            setCursor(cursor);
           }}
           onRetry={refreshSearch}
           query={searchQuery}

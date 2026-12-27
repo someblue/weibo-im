@@ -1,37 +1,49 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ConversationSearchPage } from "@/types/api";
-import type { WeiboMessage } from "@/types/im";
-import { fetchConversationSearch } from "./transport";
+import type { ConversationSearchCursor, ConversationSearchPage } from "@/types/api";
+import { fetchConversationSearch, fetchSearchRevision } from "./transport";
 
 const SEARCH_DEBOUNCE_MS = 50;
+const REVISION_CHECK_MS = 1000;
 
-/** A request belongs to one opening, query, page and history revision. The
- * timeline arrays invalidate a read but never supply its searchable rows. */
+/** Only an open search watches the store. Checking the commit marker after
+ * each reply coalesces writes without overlapping or starving a long scan. */
 export function useConversationSearch(accountId: string, key: string | null, open: boolean,
-  query: string, live: WeiboMessage[], history: WeiboMessage[], filterKey: string) {
-  const [offset, setOffset] = useState(0);
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision(n => n + 1), []);
+  query: string, filterKey: string) {
+  const [cursor, setCursor] = useState<ConversationSearchCursor | null>(null);
+  const [retry, setRetry] = useState(0);
+  const refresh = useCallback(() => setRetry(n => n + 1), []);
   const request = useMemo(() => open && key
-    ? { accountId, key, query: query.trim(), offset, revision, live, history, filterKey } : null,
-  [open, key, accountId, query, offset, revision, live, history, filterKey]);
+    ? { accountId, key, query: query.trim(), cursor, retry, filterKey } : null,
+  [open, key, accountId, query, cursor, retry, filterKey]);
   const [result, setResult] = useState<{ request: typeof request; page: ConversationSearchPage | null }>();
   if (!open && result) setResult(undefined);
 
   useEffect(() => {
     if (!request) return;
     const task = new AbortController();
-    const timer = window.setTimeout(async () => {
+    const { accountId, key, query, cursor } = request;
+    let revision: string | undefined;
+    let timer: number;
+    const read = async () => {
       try {
-        const page = await fetchConversationSearch(request.accountId, request.key,
-          request.query, request.offset, task.signal);
+        if (revision && revision === await fetchSearchRevision(accountId, key, task.signal)) return;
         if (task.signal.aborted) return;
-        if (request.offset && request.offset >= page.matchCount) setOffset(0);
-        else setResult({ request, page });
+        const page = await fetchConversationSearch(accountId, key, query, cursor, task.signal);
+        if (task.signal.aborted) return;
+        if (cursor && !page.hits.length) {
+          setCursor(null);
+          return;
+        }
+        revision = page.revision;
+        setResult({ request, page });
       } catch {
+        revision = undefined;
         if (!task.signal.aborted) setResult({ request, page: null });
+      } finally {
+        if (!task.signal.aborted) timer = window.setTimeout(read, REVISION_CHECK_MS);
       }
-    }, request.query ? SEARCH_DEBOUNCE_MS : 0);
+    };
+    timer = window.setTimeout(read, query ? SEARCH_DEBOUNCE_MS : 0);
     return () => {
       window.clearTimeout(timer);
       task.abort();
@@ -39,5 +51,5 @@ export function useConversationSearch(accountId: string, key: string | null, ope
   }, [request]);
 
   const page = result?.request === request ? result.page : undefined;
-  return { page, offset, setOffset, refresh };
+  return { page, setCursor, refresh };
 }

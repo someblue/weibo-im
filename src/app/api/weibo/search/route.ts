@@ -7,7 +7,7 @@ import {
   parsePaginationCount,
   parseSearchQuery,
 } from "@/server/weibo/validation";
-import { searchConversation } from "@/server/im/conversation-search";
+import { searchConversation, searchRevision } from "@/server/im/conversation-search";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { InvalidParamsError, SessionMissingError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -47,11 +47,17 @@ export async function POST(request: NextRequest) {
     const input = await request.json().catch(() => null);
     const session = sessionForAccount(input?.accountId);
     const conversationKey = parseConversationKeyParam(input.conversationKey);
+    if (conversationKey && input.revisionOnly === true) {
+      return jsonResponse({ ok: true, accountId: session.accountId, conversationKey,
+        revision: searchRevision(session.accountId, conversationKey) });
+    }
+    const cursor = input.cursor ?? null;
     if (!conversationKey || typeof input.query !== "string" ||
-        !Number.isSafeInteger(input.offset) || input.offset < 0) {
+        (cursor !== null && (typeof cursor.messageId !== "string" || !Number.isSafeInteger(cursor.time) ||
+          (cursor.direction !== "older" && cursor.direction !== "newer")))) {
       throw new InvalidParamsError("Invalid conversation search");
     }
-    const page = await searchConversation(session, conversationKey, input.query.trim(), input.offset, request.signal);
+    const page = await searchConversation(session, conversationKey, input.query.trim(), cursor, request.signal);
     sessionForAccount(session.accountId);
     return jsonResponse({ ok: true, accountId: session.accountId, conversationKey, ...page });
   } catch (error) {

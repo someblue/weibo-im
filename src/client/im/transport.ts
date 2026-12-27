@@ -1,6 +1,7 @@
 import { WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
+  ConversationSearchCursor,
   ConversationSearchPage,
   MessagesResponse,
   PollResponse,
@@ -250,19 +251,39 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
   return { messages: payload.messages, inferredSourceId };
 }
 
-export async function fetchConversationSearch(accountId: string, conversationKey: string,
-  query: string, offset: number, signal: AbortSignal): Promise<ConversationSearchPage> {
+async function requestSearch(accountId: string, conversationKey: string, signal: AbortSignal,
+  input: { revisionOnly: true } | { query: string; cursor: ConversationSearchCursor | null }) {
   const response = await fetch("/api/weibo/search", {
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
-    body: JSON.stringify({ accountId, conversationKey, query, offset }),
+    body: JSON.stringify({ accountId, conversationKey, ...input }),
   });
   if (!response.ok) throw new Error("本地搜索失败");
-  const page = await response.json();
-  assertIdentity(page, accountId, conversationKey);
-  if (page.ok !== true || !Array.isArray(page.hits) || page.hits.length > SEARCH_RESULT_LIMIT ||
+  const result = await response.json();
+  assertIdentity(result, accountId, conversationKey);
+  if (result.ok !== true || typeof result.revision !== "string" || !result.revision) {
+    throw new ImTransportError("Invalid search revision", 502, "PROTOCOL_ERROR");
+  }
+  return result;
+}
+
+export async function fetchSearchRevision(accountId: string, conversationKey: string, signal: AbortSignal): Promise<string> {
+  return (await requestSearch(accountId, conversationKey, signal, { revisionOnly: true })).revision;
+}
+
+function validSearchCursor(cursor: ConversationSearchCursor | null, direction: ConversationSearchCursor["direction"]) {
+  return cursor === null || (cursor?.direction === direction &&
+    Number.isSafeInteger(cursor.time) && typeof cursor.messageId === "string");
+}
+
+export async function fetchConversationSearch(accountId: string, conversationKey: string,
+  query: string, cursor: ConversationSearchCursor | null, signal: AbortSignal): Promise<ConversationSearchPage> {
+  const page = await requestSearch(accountId, conversationKey, signal, { query, cursor });
+  if (!Number.isSafeInteger(page.offset) || page.offset < 0 ||
+      !validSearchCursor(page.previous, "newer") || !validSearchCursor(page.next, "older") ||
+      !Array.isArray(page.hits) || page.hits.length > SEARCH_RESULT_LIMIT ||
       page.hits.some((hit: ConversationSearchPage["hits"][number]) => !hit || typeof hit.messageId !== "string" ||
         typeof hit.sender !== "string" || typeof hit.text !== "string" || !Number.isFinite(hit.time)) ||
-      !Number.isSafeInteger(page.total) || page.matchCount < page.hits.length || page.matchCount > page.total ||
+      !Number.isSafeInteger(page.total) || page.matchCount < page.offset + page.hits.length || page.matchCount > page.total ||
       !Number.isSafeInteger(page.matchCount) || !Number.isFinite(page.earliest) ||
       !(page.olderCursor === null || typeof page.olderCursor === "string")) {
     throw new ImTransportError("Invalid local search page", 502, "PROTOCOL_ERROR");

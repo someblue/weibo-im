@@ -597,6 +597,13 @@ export class ImController {
     });
   };
 
+  reconcileSearchTarget = (account: string, key: string, previous: WeiboMessage, target?: WeiboMessage) => {
+    const view = this.snapshot.conversations[key];
+    if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key ||
+        !view?.messages.includes(previous)) return;
+    this.patchView(key, { messages: view.messages.flatMap(message => message === previous ? target ?? [] : message) });
+  };
+
   setLike = async (messageId: string, selected: boolean) => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!accountId || !key?.startsWith("group:")) return;

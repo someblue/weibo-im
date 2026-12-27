@@ -362,6 +362,11 @@ export function selectHistoryDates(account: string, key: string, start: number, 
   return (query.all(account, key, start, end) as unknown as RawMessageRecord[]).map(toStoredRow);
 }
 
+export function messageRevision(account: string, key: string) {
+  return getDatabase().prepare("select revision from search_revisions where account_id=? and conversation_key=?")
+    .get(account, key)?.revision;
+}
+
 /** Read every interval, including old imports without range evidence. The date
  * index keeps each batch bounded without rounding 64-bit message identities. */
 export async function* conversationSearchRows(account: string, key: string, signal: AbortSignal) {

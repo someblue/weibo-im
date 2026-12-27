@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Page, Route, Request } from "@playwright/test";
 import type { WeiboMessage } from "../../../src/types/im";
 import {
@@ -97,13 +98,32 @@ export async function setupDeterministicMocks(
     cursors.set(key, payload.hasMore ? String(payload.nextCursor) : null);
   }
   await page.route("**/api/weibo/search", route => {
-    const { accountId, conversationKey, query, offset } = route.request().postDataJSON();
+    const { accountId, conversationKey, query, cursor, revisionOnly } = route.request().postDataJSON();
     const rows = saved.get(conversationKey) ?? [];
+    const revision = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    const response = { ok: true, accountId, conversationKey, revision };
+    if (revisionOnly) return route.fulfill({ json: response });
     const hits = query ? rows.filter(m => (m.text || m.content || "").toLowerCase().includes(query.toLowerCase())).reverse() : [];
-    return route.fulfill({ json: { ok: true, accountId, conversationKey, total: rows.length,
+    const boundary = hits.findIndex(hit => String(hit.id) === cursor?.messageId);
+    const end = cursor?.direction === "newer" ? boundary : Math.min(hits.length, boundary + 101);
+    const offset = cursor?.direction === "newer" ? Math.max(0, end - 100) : boundary + 1;
+    const edge = (direction: string, m: WeiboMessage) => ({ direction, time: m.time, messageId: m.id });
+    return route.fulfill({ json: { ...response, total: rows.length, offset,
+      previous: offset ? edge("newer", hits[offset]) : null, next: end < hits.length ? edge("older", hits[end - 1]) : null,
       earliest: rows[0]?.time ?? 0, matchCount: hits.length, olderCursor: cursors.get(conversationKey) ?? null,
-      hits: hits.slice(offset, offset + 100).map(m => ({ messageId: m.id, time: m.time,
+      hits: hits.slice(offset, end).map(m => ({ messageId: m.id, time: m.time,
         text: m.text || m.content, sender: m.sender_screen_name || "成员" })) } });
+  });
+
+  await page.route("**/api/weibo/timeline?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("localOnly") !== "true") return route.fallback();
+    const conversationKey = params.get("conversationKey")!;
+    const rows = saved.get(conversationKey) ?? [];
+    const index = rows.findIndex(row => String(row.id) === params.get("messageId"));
+    return route.fulfill({ json: { ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey,
+      page: index < 0 ? null : { messages: rows.slice(Math.max(0, index - 24), index + 25),
+        older: null, newer: null } } });
   });
 
   await page.route("**/api/weibo/messages*", async (route: Route, requestItem: Request) => {

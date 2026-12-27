@@ -70,7 +70,17 @@ export interface ReadResponse {
   conversationKey: ConversationKey;
 }
 
+export interface ConversationSearchCursor {
+  direction: "older" | "newer";
+  time: number;
+  messageId: string;
+}
+
 export interface ConversationSearchPage {
+  revision: string;
+  offset: number;
+  previous: ConversationSearchCursor | null;
+  next: ConversationSearchCursor | null;
   total: number;
   earliest: number;
   olderCursor: string | null;

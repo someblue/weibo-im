@@ -6,17 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { highlightRanges, SEARCH_RESULT_LIMIT } from "@/domain/im/search";
+import { highlightRanges } from "@/domain/im/search";
 import { Spinner } from "@/components/ui/spinner";
 import { cn, formatSmartTime } from "@/lib/utils";
-import type { ConversationSearchPage } from "@/types/api";
+import type { ConversationSearchCursor, ConversationSearchPage } from "@/types/api";
 import { MessagePreviewText } from "./MessageInlineText";
 import { buildSearchSnippet, formatCoverageTime } from "./message-presentation";
 
 interface MessageSearchProps {
   page: ConversationSearchPage | null | undefined;
-  offset: number;
-  onPageChange: (offset: number) => void;
+  onPageChange: (cursor: ConversationSearchCursor | null) => void;
   onRetry: () => void;
   query: string;
   activeIndex: number;
@@ -34,7 +33,6 @@ interface MessageSearchProps {
 
 export function MessageSearch({
   page,
-  offset,
   onPageChange,
   onRetry,
   query,
@@ -258,13 +256,13 @@ export function MessageSearch({
           </div>
         </ScrollArea>
       )}
-      {page && page.matchCount > SEARCH_RESULT_LIMIT && (
+      {page && (page.previous || page.next) && (
         <div data-testid="message-search-results-limited" className="flex items-center justify-center gap-2 text-2xs">
-          <Button type="button" variant="ghost" size="xs" disabled={!offset}
-            onClick={() => onPageChange(offset - SEARCH_RESULT_LIMIT)}>上一页</Button>
-          <span>{offset + 1}–{offset + matches.length} / {page.matchCount}</span>
-          <Button type="button" variant="ghost" size="xs" disabled={offset + matches.length >= page.matchCount}
-            onClick={() => onPageChange(offset + SEARCH_RESULT_LIMIT)}>下一页</Button>
+          <Button type="button" variant="ghost" size="xs" disabled={!page.previous}
+            onClick={() => onPageChange(page.previous)}>上一页</Button>
+          <span>{page.offset + 1}–{page.offset + matches.length} / {page.matchCount}</span>
+          <Button type="button" variant="ghost" size="xs" disabled={!page.next}
+            onClick={() => onPageChange(page.next)}>下一页</Button>
         </div>
       )}
     </div>

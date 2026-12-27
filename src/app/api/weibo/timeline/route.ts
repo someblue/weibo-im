@@ -16,6 +16,7 @@ export async function GET(request: NextRequest) {
       throw new InvalidParamsError("Invalid timeline query");
     }
     const page = await readTimeline(session, key, id, direction, request.signal, params.get("localOnly") === "true");
+    sessionForAccount(session.accountId);
     return jsonResponse({ ok: true, accountId: session.accountId, conversationKey: key, page });
   } catch (error) {
     return toErrorResponse(error);

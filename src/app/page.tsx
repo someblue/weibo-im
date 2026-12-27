@@ -81,6 +81,7 @@ export default function Home() {
     locateQuote,
     loadHistory,
     extendSearch,
+    reconcileSearchTarget,
     markCurrentConversationAsRead,
     readBlockedReason,
     retryActiveConversationMessages,
@@ -237,6 +238,7 @@ export default function Home() {
           onMessageJump={handleMessageJump}
           onLoadHistory={loadHistory}
           onExtendHistory={extendSearch}
+          reconcileSearchTarget={reconcileSearchTarget}
           onSaveDesktopReminder={saveDesktopReminder}
           onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}

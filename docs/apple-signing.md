@@ -2,7 +2,7 @@
 
 Apple Developer Program 按会员年收费，美国价格为 99 美元，实际付款以注册地区显示的金额和币种为准。同一个有效会员可为多个 macOS 和 iOS App 开发、测试和分发。每个 App 使用自己的 Bundle ID。将来上架 iOS 时，在同一团队下配置 Apple Distribution、对应的描述文件及 App Store Connect 记录，再走 TestFlight 或 App Review。[会员权益](https://developer.apple.com/programs/whats-included/) · [注册条件与费用](https://developer.apple.com/programs/enroll/)
 
-Weibo IM 通过 GitHub 直接分发 DMG。本页说明如何使用 **Developer ID Application** 签名并提交 Apple 公证。缺少证书时的 ad-hoc 分发条件见[标签发布](releasing.md#标签发布)。Developer ID Installer 用于签署安装程序包（.pkg）。[Apple 的证书说明](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+**当前[桌面发布](releasing.md#标签发布)只接受已批准的 ad-hoc App，不使用 Developer ID 或 Apple 公证。** 本页保留个人开发者证书背景，不能据此给仓库添加凭据或切换签名模式。Developer ID Application 用于 App，Developer ID Installer 用于安装程序包（.pkg）。[Apple 的证书说明](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 
 ## 1. 注册个人会员并找到 Team ID
 
@@ -21,37 +21,8 @@ Weibo IM 通过 GitHub 直接分发 DMG。本页说明如何使用 **Developer I
    security find-identity -v -p codesigning
    ```
 
-## 3. 生成公证专用密码并配置 GitHub
+## 3. 发行边界
 
-登录 Apple Account，打开 **Sign-In and Security → App-Specific Passwords**，新建一条并取名为 `Weibo IM notarization`。复制这次生成的专用密码。Apple 账户的日常登录密码留在自己手中。[Apple Account](https://account.apple.com/) · [专用密码帮助](https://support.apple.com/en-us/102654)
+旧工作流曾支持导入证书并公证。当前候选流程发现旧 Apple 凭据已配置就停止，不自动改用其他签名方式。若未来申请启用，先另行审查独立签名机、凭据隔离、App 与 DMG 签名、公证和票据校验，在干净设备上验收，再更新授权、清单和晋升策略。[Apple 公证指南](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-打开仓库的 **Settings → Secrets and variables → Actions → New repository secret**，填写以下五项。证书通过终端传入，避免手工复制长字符串。[仓库 Actions Secrets](https://github.com/someblue/weibo-im/settings/secrets/actions)
-
-| Secret | 填什么 |
-| --- | --- |
-| `APPLE_CERTIFICATE_P12` | 第 2 步导出的 .p12 的 Base64 内容，可用下面的命令直接写入 |
-| `APPLE_CERTIFICATE_PASSWORD` | 导出 .p12 时自己设置的密码 |
-| `APPLE_ID` | Apple 开发者账户的登录邮箱 |
-| `APPLE_APP_PASSWORD` | 刚生成的 App 专用密码 |
-| `APPLE_TEAM_ID` | Membership details 中的十位 Team ID |
-
-在已登录 GitHub CLI 的终端，把引号内的示例路径换成自己的文件路径。
-
-```sh
-base64 -i "/path/to/developer-id.p12" | gh secret set APPLE_CERTIFICATE_P12 --repo someblue/weibo-im
-```
-
-应用内更新另用 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。已配置的更新签名密钥继续使用，客户端里保存着对应公钥。
-
-## 4. 完成第一次正式发布
-
-1. 按[仓库发布流程](releasing.md#标签发布)同步版本，填写实际发布日期和版本说明，确认 `main` 的检查通过。要在发布前取得验收包，可在 Actions 中选择 `main`，手动运行 [Desktop release](../.github/workflows/release.yml) 预演。预演不创建 GitHub Release。
-2. 配好上述 Developer ID 证书和公证凭据后，预演和标签构建都会签署 App 和 DMG。工作流用 `notarytool` 分别提交 App 的 ZIP 和 DMG，公证通过后用 `stapler` 为对应的 App 和 DMG 装订票据。公证拒绝时，用提交 ID 查看 `notarytool log` 的具体原因。[Apple 公证指南](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
-3. 从本次预演的 Actions 工件中解压对应架构的 DMG。先验证票据，再挂载并将 App 拖到「应用程序」。在干净的 Mac 账户里确认 Gatekeeper 接受，从 Finder 启动并确认登录和通知正常。下例使用 Apple 芯片版。
-
-   ```sh
-   xcrun stapler validate "$HOME/Downloads/Weibo-IM-macOS-arm64.dmg"
-   spctl --assess --type execute --verbose "/Applications/Weibo IM.app"
-   ```
-
-4. 推送标签前，确认已获发布授权，核对版本号、签名方式和已验收的提交。推送后工作流从标签指向的提交重新构建，校验通过后直接发布，没有草稿确认步骤。匹配 `-preview` 等预发布版本的标签也会公开发布，标记为 GitHub 预发布版。发布后从 Release 下载最终安装包，按[发布流程](releasing.md#标签发布)复核。
+自动更新另用项目更新密钥。客户端公钥和四个更新载荷的验签始终必需。

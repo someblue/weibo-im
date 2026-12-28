@@ -2,7 +2,7 @@
 
 原生操作前按[桌面验收的输入边界](../development-workflow.md#桌面验收的输入边界)核对本次输入方式及授权范围。
 
-每次发布记录：Git revision/dirty、Next build ID、bundle 哈希、CPU 架构、实际启动路径/进程、端口、日期、执行命令与退出码。不保存会话 Cookie 或真实消息正文。旧 Web 报告不是本规范通过记录。
+按[回归入口](README.md#换机开始)使用标准客户端和 Computer Use。下表是核对依据，已有同轮记录直接引用。每次发布记录Git revision/dirty、Next build ID、bundle 哈希、CPU 架构、实际启动路径/进程、端口、日期、执行命令与退出码。不保存会话 Cookie 或真实消息正文。旧 Web 报告不是本规范通过记录。
 
 | ID | Given / When | Then（必须断言） | 验证层 |
 | --- | --- | --- | --- |
@@ -49,4 +49,4 @@ Chromium/WebKit 场景使用生产 bundle 的实际 JS，并 mock 微博 API：�
 
 APP-NOTIFY 只能在打包应用里验收。`tauri dev` 下的通知以终端身份投递，既可能被系统设置里 Terminal 的通知开关拦下，也会挂在 Terminal 名下，因此既不能用来判定功能可用，也不能用来判定失败。Windows 的 toast 另有一条硬前提——应用必须处于已安装状态（开始菜单快捷方式携带 AppUserModelID），未安装时要么不显示，要么显示成 PowerShell 的名字与图标；在 Windows 安装版上应发送测试通知，并在对应应用名下核对系统通知历史。Windows 实测结果见[Windows 验收记录](windows-acceptance.md)。
 
-macOS 原生 UI 自动化依赖辅助功能授权。本机权限不具备时不得绕过；保留人工 APP-* 验收项，并说明已执行的原生启动/网络/生命周期范围。无真实新消息或正数未读时，相应项目记未测，不制造消息或谎称通过。
+缺少必要输入权限时不得绕过。保留人工 APP-* 验收项，并说明已执行的原生启动/网络/生命周期范围。无真实新消息或正数未读时，相应项目记未测，不制造消息或谎称通过。

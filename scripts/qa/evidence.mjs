@@ -418,7 +418,7 @@ export function defect(dir, meta, reason) {
   });
 }
 
-export function report(dir, rows, meta, collectConflicts = false) {
+export function report(dir, rows, meta, collectConflicts = false, beforeAuto = false) {
   const folder = join(privateRun(dir), "results");
   const files = new Set(readdirSync(folder, { withFileTypes: true }).map(entry => {
     check(entry.isFile(), "禁止非普通结果文件");
@@ -484,7 +484,8 @@ export function report(dir, rows, meta, collectConflicts = false) {
     catch { context.packageConflict = "缺失或冲突的冻结批次原件"; }
   }
   if (meta.scope044) groups.unbound = platforms.filter(p => !builds.has(p));
-  if (!collectConflicts && !groups.fail.length) {
+  // Missing inputs must not suppress a known failure, but cannot authorize a new execution.
+  if (beforeAuto || (!collectConflicts && !groups.fail.length)) {
     if (meta.round && meta.scope?.full && meta.version === "0.4.4") check(meta.scope044, "本版缺范围决定");
     if (meta.scope044) {
       const approved = scope044(meta, rows);

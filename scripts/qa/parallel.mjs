@@ -101,7 +101,7 @@ async function read(s, path, status = 200) {
 }
 
 async function verify(s) {
-  console.error(s.name, "checking owner, health, assets, login boundary and CLI");
+  s.stage = "QA_HEALTH";
   for (let n = 0; n < 100 && live(s.child) && !ownsPort(s); n++) await delay(100);
   const health = await (await read(s, "/api/desktop/health")).json();
   assert.equal(health.service, "weibo-im-desktop");
@@ -114,8 +114,10 @@ async function verify(s) {
   const asset = html.match(/src="(\/_next\/static\/[^"]+\.js[^"]*)"/)?.[1];
   assert.ok(asset);
   assert.ok((await (await read(s, asset)).arrayBuffer()).byteLength);
+  s.stage = "QA_CONTACTS";
   const contacts = await (await read(s, "/api/weibo/contacts", 401)).json();
   assert.equal(contacts.error.code, "SESSION_MISSING");
+  s.stage = "QA_CLI";
   const handoff = await (await read(s, "/api/agent/cli")).json();
   assert.equal(handoff.server, s.url);
   assert.equal(handoff.command, s.cli);
@@ -162,21 +164,27 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => {
   for (const s of slots) if (live(s.child)) s.child.kill();
 });
 
-let evidence;
+let evidence, stage = "QA_PREPARE";
 try {
   execFileSync(process.execPath, ["scripts/build-cli.mjs"], { stdio: ["ignore", "ignore", "inherit"] });
   execFileSync("node_modules/.bin/esbuild", [join(import.meta.dirname, "store-probe.ts"),
     "--bundle", "--platform=node", "--alias:@=" + resolve("src"), "--outfile=" + join(root, "probe.cjs")]);
   const a = prepare("A"), b = prepare("B");
+  stage = "QA_START";
   const first = await reserve(), second = await reserve();
   assert.notEqual(first.port, second.port);
   assert.ok(!interrupted);
   start(a, first);
   start(b, second);
   const checks = await Promise.allSettled(slots.map(verify));
-  for (const result of checks) if (result.status === "rejected") throw result.reason;
+  for (const [i, result] of checks.entries()) {
+    if (result.status === "rejected") {
+      stage = slots[i].stage;
+      throw result.reason;
+    }
+  }
   assert.ok(slots.every(ownsPort));
-  console.error("both listening, checking SQLite, workspace and cache separation");
+  stage = "QA_STORE";
   const schema = probe(a, "write");
   assert.ok(schema > 0);
   assert.equal(probe(b, "write"), schema);
@@ -184,10 +192,12 @@ try {
     assert.equal(probe(s, "read"), schema);
     assert.ok(fs.readdirSync(s.env.NODE_COMPILE_CACHE, { recursive: true }).length > 1);
   }
+  stage = "QA_ISOLATION";
   rejectCross(a, b);
   await stop(a);
   await rejectRebound(a);
   fs.rmSync(a.dir, { recursive: true });
+  stage = "QA_SURVIVOR";
   await verify(b);
   assert.equal(probe(b, "read"), schema);
   await stop(b);
@@ -197,6 +207,10 @@ try {
     ports: slots.map(s => s.port), schema, whoami: "exit 4 SESSION_MISSING",
     concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true, isolatedStoreProbe: true, survivorRechecked: true,
   };
+} catch (error) {
+  // The parent accepts only fixed stage names. Never serialize the exception.
+  console.log(stage);
+  throw error;
 } finally {
   for (const socket of reservations) if (socket.listening) socket.close();
   await Promise.all(slots.map(stop));

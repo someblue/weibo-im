@@ -25,7 +25,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| pair.live | mac/service | +api:desktop/health +test:desktop-runtime | 运行 parallel.sh，双启动并分别取健康、首页静态资源、联系人、Agent CLI 地址与 whoami，再停 A 复查 B | 两个 PID 各自监听动态回环端口；构建一致；CLI 只到本端且未登录；QA 文件独占创建冲突被拒；独立日志缓存和数据库标记；退出后清理 | 机器输出含端口、版本、schema、存活复查和清理 |
+| pair.live | mac/service | +api:desktop/health +test:desktop-runtime | 在对应 Mac 用本轮目录运行 `node scripts/qa/run.mjs auto "$RUN" --offline`（仅 pnpm 安装离线，构建可能联网，先核网络边界），双启动并分别取健康、首页静态资源、联系人、Agent CLI 地址与 whoami，再停 A 复查 B | 两个 PID 各自监听动态回环端口；构建一致；CLI 只到本端且未登录；QA 文件独占创建冲突被拒；独立日志缓存和数据库标记；退出后清理 | 机器输出含端口、版本、schema、存活复查和清理 |
 
 ## install 安装、窗口和版本
 

@@ -7,9 +7,9 @@ import { basename, join } from "node:path";
 import { git, inventory, parse, read, root, select, releaseScope } from "./catalog.mjs";
 
 const usage = `node scripts/qa/run.mjs
-  audit | inventory | assertions | observations
-  dev <journey|checkpoint|anchor> [platform] [--offline]
-  integration <journey|checkpoint|anchor> [platform] [--offline]
+  audit | inventory | observations
+  dev <journey|checkpoint|anchor> [platform]
+  integration <journey|checkpoint|anchor> [platform]
   release [--mac mac-arm64|mac-x64] [--win win-arm64|win-x64] [--change platform:target] [--risk platform:target] [--full] [--round <digest> --actor <digest>] [--plan-044|--scope-044]
   bind <dir> <manifest.json> [installer]
   invalidate <dir> <key> <reason>
@@ -43,8 +43,9 @@ function releaseArgs(args) {
 }
 
 function template(meta, row, values = {}) {
+  const fields = { 取证: row.kind, 角色: ["native", "package", "provider"].includes(row.kind) ? row.kind : "", ...values };
   return "轮次=" + meta.id + "\n检查点=" + row.key + "\n" +
-    fieldsFor(meta, row).map(k => k + "=" + (values[k] ?? "") + "\n").join("");
+    fieldsFor(meta, row).map(k => k + "=" + (fields[k] ?? "") + "\n").join("");
 }
 
 // report has already matched this directory's bindings against the live freeze.
@@ -61,10 +62,11 @@ function preview(dir, meta, rows, result, key) {
     const file = join(dir, row.key + ".txt");
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.nlink !== 1) throw Error("模板须为独立普通文件");
-    const empty = template(meta, row, { 取证: row.kind });
-    if (stat.size > Buffer.byteLength(empty) || ![empty, template(meta, row)].includes(readFileSync(file, "utf8"))) continue;
+    const empty = template(meta, row);
+    if (stat.size > Buffer.byteLength(empty) ||
+        ![empty, template(meta, row, { 取证: "", 角色: "" })].includes(readFileSync(file, "utf8"))) continue;
     const values = { 架构: build.platform.split("-")[1], 版本: meta.version, 提交: build.revision, 构建: build.buildId };
-    if (key !== "all") return template(meta, row, { 取证: row.kind, ...values });
+    if (key !== "all") return template(meta, row, values);
     if (!groups.has(row.platform)) {
       groups.set(row.platform, [row.platform, ...Object.entries(values).map(([k, v]) => k + "=" + v)]);
     }
@@ -99,8 +101,7 @@ function cards(dir, catalog, rows, meta) {
       lines.push("", "### " + row.key + " " + row.kind, row.action,
         ...row.assertions.map((a, i) => (i + 1) + ". " + a), "留证 · " + row.proof);
       if (row.kind !== "service") {
-        const values = meta.mode === "release" ? { 取证: row.kind } : {};
-        writeFileSync(join(dir, row.key + ".txt"), template(meta, row, values), { flag: "wx" });
+        writeFileSync(join(dir, row.key + ".txt"), template(meta, row), { flag: "wx" });
       }
     }
   }
@@ -122,12 +123,15 @@ function manual(dir, meta, row, state, reason) {
 }
 
 function auto(row, meta, offline) {
-  console.error(row.key + " 正在验证服务隔离");
+  console.error(row.key + " 正在验证服务隔离。--offline 仅限 pnpm 安装，构建仍可能联网。");
   const result = spawnSync("bash", ["scripts/qa/parallel.sh", ...(offline ? ["--offline"] : [])], {
     cwd: root, env: { ...process.env, IM_QA_RUN: meta.id }, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8",
   });
   if (result.error || result.status !== 0) {
-    return { state: "blocked", reason: "服务检查未完成，核对环境及原证，确证缺陷另记 defect，退出 " +
+    const stages = ["QA_INSTALL", "QA_BUILD", "QA_PREPARE", "QA_START", "QA_HEALTH",
+      "QA_CONTACTS", "QA_CLI", "QA_STORE", "QA_ISOLATION", "QA_SURVIVOR"];
+    const stage = stages.find(name => result.stdout === name + "\n") ?? "QA_UNKNOWN";
+    return { state: "blocked", reason: stage + " 服务检查未完成，核对环境及原证，确证缺陷另记 defect，退出 " +
       (result.status ?? result.signal ?? "unknown") };
   }
   try {
@@ -142,26 +146,18 @@ function auto(row, meta, offline) {
 function main() {
   const [cmd, ...args] = process.argv.slice(2);
   if (!cmd || cmd === "--help") return console.log(usage);
-  const offline = args.at(-1) === "--offline" && ["dev", "integration", "release", "auto"].includes(cmd);
+  if (["dev", "integration", "release"].includes(cmd) && args.includes("--offline")) {
+    console.error("选例已停用 --offline，不启动服务。双服务依赖离线安装时，先选例，再运行 node scripts/qa/run.mjs auto \"$RUN\" --offline，构建仍可能联网。");
+    process.exitCode = 64;
+    return;
+  }
+  const offline = cmd === "auto" && args.at(-1) === "--offline";
   if (offline) args.pop();
   const text = read("docs/testing/regression.md");
   const catalog = parse(text, inventory());
   const { journeys, owners, sources } = catalog;
   if (cmd === "observations") {
     for (const o of catalog.observations) console.log(o.id, o.targets.join(" "), o.note);
-    return;
-  }
-  if (cmd === "assertions") {
-    for (const [anchor, file] of sources) {
-      if (!anchor.startsWith("test:")) continue;
-      const scope = [owners.get(anchor), ...(catalog.references.get(anchor) ?? [])].join(",");
-      const mode = anchor === "test:e2e/screenshots" ? "截图工具，默认跳过" : "未执行";
-      console.log(file, scope, mode);
-      for (const [n, line] of read(file).split(/\r?\n/).entries()) {
-        const match = line.match(/^\s*(?:it|test)(?:\.\w+)*\(\s*(["'`])(.+?)\1/);
-        if (match) console.log(" ", n + 1, match[2]);
-      }
-    }
     return;
   }
   if (cmd === "inventory" || cmd === "audit") {
@@ -229,9 +225,11 @@ function main() {
     cards(dir, catalog, rows, meta);
     console.log(dir);
     console.error(rows.length, "项，查看 cards.md，运行 status 判定");
+    if (rows.some(r => r.kind === "service" && (!meta.scope044 || onsite044(r)))) console.error("双服务尚未执行。核对资源后在对应 Mac 用 auto 单独运行。");
   }
   const negative = meta.scope044 && cmd === "record" && args[2] === "fail";
-  const result = report(dir, rows, meta, negative || ["review", "defect", "invalidate"].includes(cmd));
+  const collectConflicts = negative || ["review", "defect", "invalidate"].includes(cmd);
+  const result = report(dir, rows, meta, collectConflicts, cmd === "auto");
   if (cmd === "status") {
     if (result.context.conflict) console.error("QA_SOURCE_CONFLICT 原证冲突");
     if (result.context.packageConflict) console.error("QA_PACKAGE_CONFLICT 批次待核");
@@ -260,14 +258,13 @@ function main() {
     if (!row) throw Error("目标不在本轮");
     if (cmd === "invalidate") invalidate(dir, row, meta, result.events.get(row.key), args[2]);
     else record(dir, row, meta, manual(dir, meta, row, args[2], args[3]), result.builds.get(row.platform), result.context);
-  } else if (cmd !== "release") {
+  } else if (cmd === "auto") {
     const row = rows.find(r => r.kind === "service" && (!meta.scope044 || onsite044(r)) && r.platform === host && !result.events.has(r.key));
-    if (row) {
-      const data = auto(row, meta, offline);
-      record(dir, row, meta, data);
-      console.error(row.key, data.state);
-      if (data.state !== "pass") process.exitCode = data.state === "blocked" ? 2 : 1;
-    } else if (cmd === "auto") throw Error("无适合本机的待测服务项");
+    if (!row) throw Error("无适合本机的待测服务项");
+    const data = auto(row, meta, offline);
+    record(dir, row, meta, data);
+    console.error(row.key, data.state, data.reason ?? "");
+    if (data.state === "blocked") process.exitCode = 2;
   }
 }
 

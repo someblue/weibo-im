@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
+import { basename, delimiter, dirname, join } from "node:path";
 import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
 // Never loosen production checks to allow an ordinary full-pass control on the scoped release.
@@ -120,6 +120,86 @@ function start(t, ...args) {
   return dir;
 }
 const put = (file, value) => writeFileSync(file, JSON.stringify(value));
+
+test("selection only prepares cards, even when service isolation is in scope", t => {
+  const temp = mkdtempSync(join(tmpdir(), "im-selection-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const platform = process.platform === "darwin" ? "mac-" + process.arch : "mac-arm64";
+  // Intercept the service command even if selection starts running it again.
+  writeFileSync(join(temp, "bash"), `#!/bin/sh
+test "$1" = scripts/qa/parallel.sh && test "$2" = --offline && test "$IM_QA_RUN" = "$EXPECTED_RUN" || exit 9
+echo PRIVATE_SENTINEL >&2
+echo "$STAGE"
+exit 1
+`, { mode: 0o700 });
+  const env = { ...process.env, PATH: temp + delimiter + process.env.PATH, TMPDIR: temp, TEMP: temp, TMP: temp };
+  const invoke = (...args) => spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], {
+    cwd: ordinary.cwd, encoding: "utf8", env,
+  });
+  for (const [args, stage] of [
+    [["dev", "pair", platform], "QA_INSTALL"],
+    [["integration", "cli.write", platform], "QA_CONTACTS"],
+    [["release", "--full"], "QA_UNKNOWN"],
+  ]) {
+    env.STAGE = stage === "QA_UNKNOWN" ? "QA_CONTACTS PRIVATE_SENTINEL" : stage;
+    const init = invoke(...args);
+    assert.equal(init.status, 0, init.stderr);
+    const dir = init.stdout.trim();
+    const cards = readFileSync(join(dir, "cards.md"), "utf8");
+    assert.ok(cards.includes('node scripts/qa/run.mjs auto "$RUN" --offline'));
+    assert.doesNotMatch(cards, /parallel\.sh/);
+    const pending = run("status", dir);
+    assert.equal(pending.status, 4);
+    assert.match(pending.stdout, /pending .*mac-\w+\.pair\.live/);
+    assert.equal(run("record", dir, platform + ".pair.live", "pass").status, 64);
+    if (process.platform === "darwin") {
+      env.EXPECTED_RUN = load(join(dir, "run.json")).id;
+      const result = invoke("auto", dir, "--offline");
+      assert.equal(result.status, 2);
+      const file = join(dir, "results", platform + ".pair.live.json");
+      const blocked = readFileSync(file, "utf8");
+      assert.doesNotMatch(result.stdout + result.stderr + blocked, /PRIVATE_SENTINEL/);
+      assert.equal(JSON.parse(blocked).reason.split(" ")[0], stage);
+      assert.equal(run("status", dir).status, 2);
+      assert.equal(run("defect", dir, "confirmed separately EX-1").status, 0);
+      assert.equal(run("status", dir).status, 1);
+      assert.equal(readFileSync(file, "utf8"), blocked);
+    }
+    const old = invoke(...args, "--offline");
+    assert.deepEqual([old.status, old.stdout], [64, ""]);
+    assert.match(old.stderr, /auto "\$RUN" --offline/);
+  }
+  assert.equal(run("assertions").status, 64);
+});
+
+test("cards prefill fixed types and roles only, leaving peer and observed evidence blank", t => {
+  for (const [id, kind, role] of [["compose.send", "ab", ""], ["backup.export", "transfer", ""],
+    ["agent.find", "provider", "provider"], ["install.fresh", "package", "package"], ["login.entry", "native", "native"]]) {
+    const dir = start(t, "dev", id, "mac-arm64");
+    const file = join(dir, "mac-arm64." + id + ".txt");
+    const card = readFileSync(file, "utf8");
+    assert.equal(card.match(/^取证=(.*)$/m)[1], kind);
+    assert.equal(card.match(/^角色=(.*)$/m)[1], role);
+    assert.doesNotMatch(card, /^(系统|架构|版本|提交|构建|对象|取证时间|动作|实见\d+|对端或系统|在途|恢复)=.+$/m);
+    if (kind === "ab") {
+      assert.equal(run("record", dir, key, "pass").status, 64);
+      assert.equal(run("status", dir).status, 4);
+    }
+    if (kind !== "native") continue;
+    const meta = load(join(dir, "run.json"));
+    const row = select(catalog, "dev", id, meta.platform)[0];
+    const bundle = join(dir, "manifest.json");
+    put(bundle, manifest(meta, "darwin-arm64"));
+    assert.equal(run("bind", dir, bundle).status, 0);
+    const data = details(meta, row);
+    const filled = card.replace(/^([^=\n]+)=$/gm, (_, k) => k + "=" + data[k]);
+    writeFileSync(file, filled.replace("角色=native", "角色=package"));
+    assert.equal(run("record", dir, row.key, "pass").status, 64);
+    assert.equal(run("status", dir).status, 4);
+    writeFileSync(file, filled);
+    assert.equal(run("record", dir, row.key, "pass").status, 0);
+  }
+});
 
 test("cross-run imports, extra files, placeholder or mismatched manual proof cannot pass", t => {
   const dir = start(t), other = start(t);
@@ -295,6 +375,10 @@ test("status --card is a read-only hint for a pristine pending card with a curre
   assert.equal(batch.status, 4);
   assert.match(batch.stdout, /^mac-arm64.core.group 取证=ab$/m);
   assert.doesNotMatch(batch.stdout, /win-|mac-x64|实见|对象|取证时间/);
+  const fixed = show("mac-arm64.core.restore");
+  assert.equal(fixed.status, 4);
+  assert.match(fixed.stdout, /^角色=native$/m);
+  assert.match(fixed.stdout, /^恢复=$/m);
   denied(show("win-arm64.install.fresh"));
   denied(show("../run"));
   if (process.platform !== "win32") {
@@ -847,6 +931,38 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   cli(64, ...base, "--risk", "win-x64:inbox.read", "--scope-044");
   const dir = cli(0, ...open), meta = load(join(dir, "run.json"));
   cli(64, ...open);
+
+  // A separate runner has the same plan and no service result yet.
+  const runner = mkdtempSync(join(cwd, "runner-")), failed = join(runner, basename(dir));
+  const output = join(failed, "results"), calls = join(runner, "calls");
+  mkdirSync(output, { recursive: true, mode: 0o700 });
+  copyFileSync(join(dir, "run.json"), join(failed, "run.json"));
+  writeFileSync(calls, "");
+  writeFileSync(join(runner, "bash"), '#!/bin/sh\necho call >> "$CALLS"\necho QA_INSTALL\nexit 1\n', { mode: 0o700 });
+  const auto = () => spawnSync(process.execPath, ["scripts/qa/run.mjs", "auto", failed, "--offline"], {
+    cwd, encoding: "utf8", env: { ...env, PATH: runner + delimiter + env.PATH, CALLS: calls },
+  });
+  env.IM_QA_SCOPE_044 = join(runner, "missing");
+  for (const known of [false, true]) {
+    if (known) cli(0, "defect", failed, "independent failure EX-1");
+    const refused = auto();
+    assert.equal(refused.status, 64);
+    assert.match(refused.stderr, /QA_IO/);
+    assert.equal(readFileSync(calls, "utf8"), "");
+    assert.deepEqual(readdirSync(output), known ? ["defect.json"] : []);
+  }
+  const failure = readFileSync(join(output, "defect.json"));
+  cli(1, "status", failed);
+  assert.equal(JSON.parse(cli(1, "review", failed, round, actor, "--verified")).regression.result, "fail");
+  env.IM_QA_SCOPE_044 = file;
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    assert.equal(auto().status, 2);
+    assert.equal(readFileSync(calls, "utf8"), "call\n");
+    assert.equal(load(join(output, "mac-arm64.pair.live.json")).state, "blocked");
+    cli(1, "status", failed);
+  }
+  assert.deepEqual(readFileSync(join(output, "defect.json")), failure);
+
   assert.doesNotMatch(readFileSync(join(dir, "cards.md"), "utf8"), /^### (?:win-|mac-x64)/m);
   const rows = select(catalog, "release", undefined, undefined, meta.scope);
   const windows = rows.filter(r => r.platform.startsWith("win-"));

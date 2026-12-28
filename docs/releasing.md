@@ -138,7 +138,7 @@ python3 -IB tests/desktop_promotion.py -v
 
 ## 本机预览
 
-需要在正式版运行时验收另一份 Mac App，请按[隔离验收版的重建和回退流程](testing/macos-rc.md)操作。下方常规预览沿用正式版的应用标识和端口。
+下方常规预览沿用正式版的应用标识和端口。验收另一份 Mac App 时使用[独立测试环境](testing/README.md#分配与取证边界)，核实原包、实例和回退条件，避免与在用版本争用端口或数据。
 
 在对应架构的 macOS 构建环境中使用官方自包含 Node（Apple 芯片用 arm64，Intel 用 x64）及相同架构的 Rust 工具链。从干净 checkout 安装依赖，让 pnpm 选择对应的原生模块。以下命令生成本机 ad-hoc 签名的预览包。用新的空目录接收每次打包结果。
 

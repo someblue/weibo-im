@@ -783,6 +783,7 @@ describe("Astro state-machine acceptance", () => {
     const pending = deferred<transport.ContactsResponse>();
     vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
     const refresh = controller.refreshContacts();
+    vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValue({ revision: "1", messages: [] });
     const switched = scenario === "switch";
     if (switched) {
       vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("202", [message("1013")]));
@@ -798,6 +799,90 @@ describe("Astro state-machine acceptance", () => {
     expect(row).toMatchObject(notice);
     expect(row?.hasRecallArchive).not.toBe(true);
   });
+
+  it.each(["other", "self", "empty", "failed", "ordinary", "switched again", "logout",
+    "search", "quote", "poll", "displaced", "archived"])(
+    "recovers a recall locally when contacts cross a selection (%s)", async mode => {
+      const key = "group:202" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const reply = { ...message("2022", 9), quote: { id: "2001", text: "quote", sender: "" } };
+      const head = message("2023");
+      const notice = { id: head.id, type: 344, content: "成员撤回了一条消息" };
+      const archive = { ...head, kind: "recalled" as const, hasRecallArchive: true, recallNotice: notice.content,
+        sender_screen_name: "author", content: "stored correction", isSelf: mode === "self" };
+      const newer = { ...archive, content: "later projection" };
+      const contactsResult = deferred<transport.ContactsResponse>();
+      vi.mocked(transport.fetchContacts).mockReturnValueOnce(contactsResult.promise);
+      const refresh = controller.refreshContacts();
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("202", [reply, mode === "archived" ? archive : head]));
+      await controller.selectConversation(key);
+      const release = deferred<void>();
+      const lookup = vi.spyOn(transport, "fetchTimelineWindow").mockImplementationOnce(async () => {
+        await release.promise;
+        if (mode === "failed") throw new Error("local read unavailable");
+        return { revision: "1", messages: mode === "empty" ? [] : [mode === "ordinary" ? head : archive] };
+      }).mockResolvedValue({ revision: "2", messages: [newer] });
+      const poll = deferred<transport.PollResponse>();
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+      await vi.advanceTimersByTimeAsync(4000);
+      contactsResult.resolve({ ok: true, accountId: "test-account", upstream: upstreamOk,
+        contacts: [contacts[0], { ...contacts[1], message: notice }],
+        activeRecall: { conversationKey: "group:101", message: { ...archive, content: "other group" } } });
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = view().messages.at(-1)!;
+      const response = { ok: true as const, accountId: "test-account", conversationKey: key, upstream: upstreamOk };
+      poll.resolve({ ...response, newMessages: [head] });
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode === "archived") {
+        await refresh;
+        expect(pending).toBe(archive);
+        expect(view().messages.at(-1)).toBe(archive);
+        expect(lookup).not.toHaveBeenCalled();
+        return;
+      }
+      expect(pending).toMatchObject(notice);
+      expect(view().awaitingBodyId).toBe(head.id);
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(view().messages.at(-1)).toBe(pending);
+      expect(lookup).toHaveBeenCalledWith("test-account", key, [head.id], expect.any(AbortSignal));
+      if (mode === "logout") {
+        controller.sessionChanged(true);
+        release.resolve();
+        await refresh;
+        expect(controller.getSnapshot()).toMatchObject({ selectedKey: null, accountId: "", contacts: [], conversations: {} });
+        expect(view()).toBeUndefined();
+        return;
+      }
+      if (mode === "switched again") {
+        lookup.mockResolvedValueOnce({ revision: "2", messages: [message("1013")] });
+        await controller.selectConversation("group:101");
+        expect(lookup.mock.calls[0][3].aborted).toBe(true);
+      } else if (mode === "search") {
+        controller.reconcileSearchWindow("test-account", key, new Map([[pending, newer]]));
+      } else if (mode === "quote") {
+        vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValue({ messages: [message("2001", 1), newer] });
+        expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("2001");
+      } else if (mode === "poll" || mode === "displaced") {
+        const latest = mode === "poll" ? newer : message("2024", 11);
+        vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...response, newMessages: [latest] });
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+      release.resolve();
+      await refresh;
+      const expected = ["other", "self", "displaced"].includes(mode) ? archive :
+        ["quote", "search", "poll"].includes(mode) ? newer : pending;
+      expect(view().messages.find(row => row.id === head.id)).toBe(expected);
+      expect(lookup.mock.calls.filter(([, chat]) => chat === key)).toHaveLength(mode === "quote" ? 2 : 1);
+      expect(controller.getSnapshot().contacts[1].message).toEqual(mode === "displaced" ? message("2024", 11) : notice);
+      expect(transport.postRead).not.toHaveBeenCalled();
+      if (mode === "switched again") {
+        expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([message("1013")]);
+      } else {
+        await controller.acknowledge();
+        expect(transport.postRead).toHaveBeenCalledTimes(mode === "poll" || mode === "displaced" ? 1 : 0);
+      }
+    });
 
   it("keeps a newer arrival readable when a late contact withdraws an earlier message", async () => {
     const pending = deferred<transport.ContactsResponse>();

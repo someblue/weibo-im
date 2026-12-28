@@ -165,7 +165,7 @@ export const EMPTY_VIEW: ConversationViewState = {
   searchExtending: false, searchExtendError: null,
 };
 
-type RequestKind = "load" | "history" | "poll" | "read" | "extend" | "gap";
+type RequestKind = "load" | "history" | "poll" | "read" | "extend" | "gap" | "recall";
 
 function newerThan(id: string, baseline: string) {
   return /^\d+$/.test(id) && /^\d+$/.test(baseline) && BigInt(id) > BigInt(baseline);
@@ -325,6 +325,7 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   private restoring?: { ids: Set<string>; invalidated: boolean };
   private pollRecalls?: Set<string>;
+  private archiveRead?: { id: string; invalidated: boolean };
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
   // Search changes since this page was requested. A row that was only a
@@ -498,6 +499,7 @@ export class ImController {
     this.generation += 1;
     this.restoring = undefined;
     this.pollRecalls = undefined;
+    this.archiveRead = undefined;
     this.latestPageVerified = false;
     this.unverifiedProjections.clear();
     this.recheckReadAfterPoll = false;
@@ -619,6 +621,7 @@ export class ImController {
     const request = new AbortController();
     this.contactsRequest = request;
     const capturedVersions = new Map(this.contactVersions);
+    let archiveRead: Promise<void> | undefined;
     const wasEmpty = !this.snapshot.accountId;
     if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null, contactsErrorCode: null });
     else if (this.snapshot.readVerification === "failed") this.publish({ readVerification: "checking" });
@@ -637,6 +640,7 @@ export class ImController {
       const recheckFilter = this.refreshingFilterKey !== null && this.refreshingFilterKey === selectedKey;
       this.refreshingFilterKey = null;
       let conversations = this.snapshot.conversations;
+      let missingArchive: WeiboMessage | undefined;
       const active = selectedKey && conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
@@ -659,6 +663,11 @@ export class ImController {
               this.latestPageVerified = false;
               awaitingBodyId ??= id;
             }
+          }
+          // The request asked for a different chat's archive. Publish the recall
+          // immediately, then look up only the displayed notice in local history.
+          if (row && conversationKey !== selectedKey && !messages[index].hasRecallArchive) {
+            missingArchive = messages[index];
           }
         }
         if (this.restoring && preview && !areStructurallyEqual(preview.message, existing.get(getContactConversationKey(preview))?.message)) {
@@ -755,6 +764,9 @@ export class ImController {
         this.publish({ accountId: result.accountId, readVerification, contacts, conversations, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
+      if (missingArchive && selectedKey && this.snapshot.selectedKey === selectedKey) {
+        archiveRead = this.restoreContactArchive(result.accountId, selectedKey, missingArchive);
+      }
       for (const contact of contacts) {
         const key = getContactConversationKey(contact);
         for (const [mid, groupNotice] of Object.entries(contact.groupNotices ?? {})) {
@@ -801,7 +813,36 @@ export class ImController {
         this.scheduleContactsRefresh();
       }
     }
+    await archiveRead;
   };
+
+  private async restoreContactArchive(account: string, key: string, notice: WeiboMessage) {
+    const id = getMessageId(notice);
+    const { request, current } = this.begin("recall");
+    const read = this.archiveRead = { id, invalidated: false };
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        read.invalidated = false;
+        const { messages: [saved] } = await transport.fetchTimelineWindow(account, key, [id], request.signal);
+        if (!current() || account !== this.snapshot.accountId || key !== this.snapshot.selectedKey) return;
+        const rows = this.snapshot.conversations[key].messages;
+        const index = rows.indexOf(notice);
+        if (index < 0) return; // A poll or search already replaced the notice.
+        if (read.invalidated) continue;
+        if (!saved?.hasRecallArchive || !isMessageRecalled(saved) || getMessageId(saved) !== id) return;
+        const messages = rows.slice();
+        messages[index] = saved;
+        this.patchView(key, { messages });
+        return;
+      }
+    } catch (error) {
+      // Missing or unavailable history leaves the notice and read gate intact.
+      if (current() && isIdentityFailure(error)) this.handleFailure(error);
+    } finally {
+      if (this.archiveRead === read) this.archiveRead = undefined;
+      if (current()) this.requests.delete("recall");
+    }
+  }
 
   private scheduleContactsRefresh() {
     if (this.contactsTimer) clearTimeout(this.contactsTimer);
@@ -952,6 +993,7 @@ export class ImController {
   // delivers a newer projection. Only invalidate the active batch it touches.
   private observeRow(id: string) {
     if (this.restoring?.ids.has(id)) this.restoring.invalidated = true;
+    if (this.archiveRead?.id === id) this.archiveRead.invalidated = true;
   }
 
   private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal, mounted?: WeiboMessage[]) {

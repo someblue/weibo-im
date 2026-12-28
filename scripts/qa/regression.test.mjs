@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
+import { git, read, parse, inventory, nativeHandlers, select, root, platforms, releaseScope } from "./catalog.mjs";
 
 // Never loosen production checks to allow an ordinary full-pass control on the scoped release.
 function isolated(version) {
@@ -35,6 +35,24 @@ const text = read("docs/testing/regression.md");
 const sources = inventory();
 const catalog = parse(text, sources);
 const run = (...args) => spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd: ordinary.cwd, encoding: "utf8" });
+
+test("native inventory includes gated commands and keeps following handlers", () => {
+  const sample = 'generate_handler![before, #[cfg(any(windows, target_os = "macos"))] sound::play, after,]';
+  assert.deepEqual(nativeHandlers(sample), ["before", "play", "after"]);
+  assert.throws(() => nativeHandlers("generate_handler![#[unexpected] play, after]"), /无法识别/);
+  assert.throws(() => nativeHandlers("generate_handler![incomplete"), /未找到/);
+  assert.equal(catalog.owners.get("native:record_notification_diagnostic"), "notify.system");
+  for (const key of ["host:message_sound", "native:message_sound_page", "native:message_sound"]) {
+    assert.equal(catalog.owners.get(key), "notify.sound");
+    for (const platform of platforms) {
+      if (platform.startsWith("mac")) {
+        assert.ok(select(catalog, "dev", key, platform).some(row => row.id === "notify.sound"));
+      } else {
+        assert.throws(() => select(catalog, "dev", key, platform), /平台不适用/);
+      }
+    }
+  }
+});
 
 test("discover unmapped, stale and redundant coverage and invalid edges", () => {
   assert.throws(() => parse(text, new Map(sources).set("api:new", "")), /未覆盖 api:new/);
@@ -390,7 +408,7 @@ function complete(t, id) {
   const batch = releaseAt(t, id, "--full");
   const { dir, meta, rows, status, pass } = batch;
   const folder = join(dir, "results");
-  assert.equal(rows.length, 167);
+  assert.equal(rows.length, 169);
   recordServices(dir, meta, rows);
   for (const row of rows.filter(r => r.kind === "service")) {
     const file = join(folder, row.key + ".json");
@@ -476,7 +494,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
     "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
     "list4 read7 race4 body4 menu4 history5 load4 gap8 logs3 search8 trace4",
     "edit5 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
-    "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special8 banner3",
+    "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 sound6 mute4 local5 cloud6 special8 banner3",
     "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",
     "find4 shell3 mac2 npm2 custom3 options4 ask5 cite4 permission5 history4 handoff3",
   ];
@@ -817,6 +835,11 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   for (const key of ["cloud.win-x64.restore", "mac-x64.artifact", "win-arm64.inbox.read#7", "mac-x64.backup.upgrade#4"])
     assert.ok(plan.independent.includes(key));
   const open = [...base, "--scope-044"];
+  assert.deepEqual(plan.actions.filter(([key]) => key.endsWith(".notify.sound"))
+    .map(([key, action]) => [key, action]), [
+    ["mac-arm64.notify.sound", "required"], ["mac-x64.notify.sound", "skip-intel"],
+  ]);
+  assert.ok(plan.independent.includes("mac-x64.notify.sound#4"));
   assert.equal(plan.decision, "");
   assert.equal(plan.risk, "");
   cli(64, ...open);

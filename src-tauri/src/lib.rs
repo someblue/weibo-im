@@ -5,6 +5,8 @@ mod login;
 mod login_env;
 mod login_flow;
 mod login_validation;
+#[cfg(target_os = "macos")]
+mod message_sound;
 mod notification_diagnostics;
 mod runtime;
 mod update;
@@ -12,6 +14,51 @@ mod update;
 mod windows_desktop;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+// Retire sound before asynchronous cookie-store cleanup. The shared login
+// implementation (also compiled by the isolation example) has no media access.
+#[tauri::command]
+async fn weibo_logout(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let sounds = app.try_state::<message_sound::Sounds>();
+    let result = login::weibo_logout(app.clone(), || {
+        #[cfg(target_os = "macos")]
+        if let Some(sounds) = &sounds {
+            sounds.logout(true);
+        }
+    }).await;
+    #[cfg(target_os = "macos")]
+    if result.is_ok() {
+        if let Some(sounds) = sounds {
+            sounds.logout(false);
+        }
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn message_sound_page(window: tauri::Webview) -> Option<u32> {
+    if window.label() != "main" || window.window_ref().label() != "main" { return None; }
+    Some(window.try_state::<message_sound::Sounds>()?.page())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn message_sound(
+    window: tauri::Webview,
+    page: u32,
+    slot: usize,
+    serial: u32,
+    play: bool,
+    expires: u64,
+) {
+    if window.label() != "main" || window.window_ref().label() != "main" { return; }
+    let Some(sounds) = window.try_state::<message_sound::Sounds>() else { return };
+    let (done, mut completion) = tauri::async_runtime::channel::<()>(1);
+    sounds.change(page, slot, serial, play, expires, done);
+    let _ = completion.recv().await;
+}
 
 #[tauri::command]
 fn reveal_desktop_log(app: tauri::AppHandle) -> Result<(), &'static str> {
@@ -75,10 +122,14 @@ pub fn run() {
             update::install_desktop_update,
             login::start_weibo_login,
             login::renew_weibo_session,
-            login::weibo_logout,
+            weibo_logout,
             agent_settings::get_agent_settings,
             agent_settings::save_custom_agent,
             agent_settings::remove_desktop_agent,
+            #[cfg(target_os = "macos")]
+            message_sound_page,
+            #[cfg(target_os = "macos")]
+            message_sound,
             notification_diagnostics::record_notification_diagnostic
         ])
         .setup(|app| {
@@ -123,10 +174,24 @@ pub fn run() {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::WindowEvent {
+            label, event: tauri::WindowEvent::Destroyed, ..
+        } if label == "main" => {
+            if let Some(sounds) = app.try_state::<message_sound::Sounds>() {
+                sounds.reset();
+            }
+        }
         tauri::RunEvent::Exit => {
+            #[cfg(target_os = "macos")]
+            let sounds = app.try_state::<message_sound::Sounds>();
+            #[cfg(target_os = "macos")]
+            if let Some(sounds) = &sounds { sounds.close(); }
             if let Some(service) = app.try_state::<runtime::DesktopRuntime>() {
                 service.stop();
             }
+            #[cfg(target_os = "macos")]
+            if let Some(sounds) = sounds { sounds.drain(); }
         }
         _ => {}
     });
@@ -154,7 +219,25 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
         app.manage(service);
     }
     let allowed_origin = url.origin();
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url));
+    #[cfg(target_os = "macos")]
+    let builder = if !cfg!(debug_assertions) && app.config().identifier == "com.someblue.weibo-im" {
+        if let Ok(resources) = app.path().resource_dir() {
+            app.manage(message_sound::Sounds::new(resources));
+        }
+        builder
+            .initialization_script("Object.defineProperty(window,'__IM_MAC_TONE__',{value:true})")
+            .on_page_load(|window, load| {
+                if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                    if let Some(sounds) = window.try_state::<message_sound::Sounds>() {
+                        sounds.reset();
+                    }
+                }
+            })
+    } else {
+        builder
+    };
+    let window = builder
         .title("微博私信")
         .visible(false)
         .disable_drag_drop_handler()

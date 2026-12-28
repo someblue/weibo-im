@@ -144,6 +144,7 @@
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
 | notify.system | ab | ui:SettingsModal native:record_notification_diagnostic host:notification_diagnostics test:desktop-notifications +test:controller +test:history-upgrade +api:weibo/poll | A 设置中拒绝再允许系统通知，发送测试通知，切换提示音，失焦和关闭主窗时 B 各发 T，再恢复 | 拒绝状态有说明；允许时验证系统通知中心实际记录与声音；后台收到；恢复无重复 | 权限、声音和中心条数 |
+| notify.sound | mac/ab | host:message_sound native:message_sound_page native:message_sound | Mac 标准端冷启不试播，B 发首条。另在隔离件模拟启动迟滞、撤回、切号、关声、重载和退出，恢复后再发 | 正常首响一次；声音慢或失败时正文、提醒及后续轮询不等声音；遮挡时不读；对照 声音命令仅授权正式 Mac 主窗的固定回环地址；失效待播取消；旧声回收不影响有余量的新声 | 两架构首响与正文时序、负例、回收及恢复记录 |
 | notify.mute | ab | ui:NotificationToast test:e2e/notification-toast | A 切换私聊及全局免打扰，B 发普通消息与群关键词对照；恢复后在约定条数内核提醒，缩窄、滚动并关闭。另核数值提及 | 静音时普通消息仍可读；本人不自提醒；最新提醒与关闭按钮可见；对照 数值提及标识保留 | 分状态记录应用内、系统、声音和未读 |
 | notify.local | ab | ui:DesktopReminderEditor ui:MemberPicker api:weibo/group-members test:group-notifications | 群设置选全部再静音，清例外，按昵称选 B 等多人再移除。分轮只保留成员、大小写关键词、提及开关，B 发命中及对照并重开。提及单独用固定输入 | 清空后普通消息静音；仅指定成员和关键词命中提醒；其他群和 B 不变；重开规则与开关保留；对照 提及按独立开关判定 | 每轮规则、命中数和对照 |
 | notify.cloud | ab | ui:GroupNotificationSettings api:weibo/group-notifications test:group-notification-route test:e2e/group-notifications | 打开微博账号通知设置，依次保存全部、免打扰、自定义特别提醒和具备资格的类型，清空子项。重开及同账号手机核对，查看扫码管理入口，断网重读 | 实际可选项随群资格；空自定义转免打扰；服务回读类型集合一致；手机差异独记；本机名单不被覆盖；B 设置不变 | 桌面与手机回读、失败提示 |

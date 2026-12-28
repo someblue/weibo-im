@@ -8,6 +8,18 @@ export const git = (...args) => execFileSync("git", args, { encoding: "utf8", cw
 export const platforms = ["mac-arm64", "mac-x64", "win-arm64", "win-x64"];
 const kinds = new Set(["native", "package", "ab", "transfer", "provider", "service"]);
 
+// Inventory the union across targets. A cfg attribute closes before the handler list does.
+export function nativeHandlers(source) {
+  const list = source.match(/generate_handler!\s*\[([\s\S]*?)\]\s*(?:\)|$)/)?.[1];
+  if (!list?.trim()) throw Error("未找到原生命令");
+  const paths = list.replace(/#\[cfg\([^\]]+\)\]\s*/g, "").trim().replace(/,$/, "");
+  return paths.split(",").map(entry => {
+    const path = entry.trim();
+    if (!/^(?:\w+::)*\w+$/.test(path)) throw Error("无法识别原生命令 " + path);
+    return path.split("::").pop();
+  });
+}
+
 export function inventory() {
   const found = new Map();
   function add(key, path) {
@@ -37,10 +49,7 @@ export function inventory() {
     if (commands.sort().join() !== names.sort().join()) throw Error("CLI 帮助、分发和命令不一致 " + names);
   }
   const lib = "src-tauri/src/lib.rs";
-  const handlers = read(lib).match(/generate_handler!\[([^\]]+)\]/)[1];
-  for (const name of handlers.split(",").map(x => x.trim()).filter(Boolean)) {
-    add("native:" + name.split("::").pop(), lib);
-  }
+  for (const name of nativeHandlers(read(lib))) add("native:" + name, lib);
   const agents = "src/server/acp/local-agents.ts";
   for (const [, slug] of read(agents).matchAll(/slug: "([^"]+)"/g)) add("adapter:" + slug, agents);
   return found;

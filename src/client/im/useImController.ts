@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useState, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { getContactConversationKey } from "@/domain/im/conversation";
 import { ImController, EMPTY_VIEW, ControllerOptions, type ImSnapshot, waitingForReadBody } from "@/client/im/controller";
 
@@ -17,7 +17,7 @@ export function useImController(options: ControllerOptions) {
   const [controller] = useState(() => new ImController(options));
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
-  useEffect(() => { controller.configure(options); }, [controller, options]);
+  useLayoutEffect(() => { controller.configure(options); }, [controller, options]);
 
   useEffect(() => {
     controller.start();
@@ -51,6 +51,7 @@ export function useImController(options: ControllerOptions) {
     retryActiveConversationMessages: controller.loadConversation,
     retryContacts: controller.refreshContacts,
     sessionChanged: controller.sessionChanged,
+    previewSound: controller.previewSound,
     saveDesktopReminder: controller.saveDesktopReminder,
     bannerFilterSaved: controller.bannerFilterSaved,
     toggleMute: controller.toggleMute,

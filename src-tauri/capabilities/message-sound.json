@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "message-sound",
+  "description": "Fixed new-message sound for the packaged Mac main window only.",
+  "platforms": ["macOS"],
+  "local": false,
+  "webviews": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:43183"] },
+  "permissions": ["allow-message-sound"]
+}

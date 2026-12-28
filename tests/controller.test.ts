@@ -57,6 +57,179 @@ beforeEach(async () => {
 
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+describe("pending message sounds", () => {
+  const settings = { soundEnabled: true, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: false };
+  const poll = (newMessages: WeiboMessage[]) => ({
+    ok: true as const, accountId: "test-account", conversationKey: "group:101" as const, upstream: upstreamOk, newMessages,
+  });
+  const first = message("1014", 11);
+  const mention = { ...message("1015", 12), group_chat_xinfo: { at: 1 } };
+  const recalled = { ...first, kind: "recalled" as const };
+
+  async function hold(...messages: WeiboMessage[]) {
+    const requests: Audio[] = [];
+    class Audio {
+      constructor(public src: string) { requests.push(this); }
+      play = () => new Promise<void>(() => {});
+      pause = vi.fn();
+      removeAttribute(name: string) { if (name === "src") this.src = ""; }
+      load = vi.fn();
+    }
+    vi.stubGlobal("window", { Audio });
+    controller.configure({ settings, onToast: toasts });
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll(messages));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests.map(request => request.src)).toEqual(messages.map(() => "/message.wav"));
+    return requests;
+  }
+
+  it.each(["reload", "reopen", "history", "extend", "backfill", "retry"])(
+    "stops only the matching pending sound when %s publishes a recall", async path => {
+      const [sound, other] = await hold(first, mention);
+      const fetch = vi.mocked(transport.fetchMessages);
+      const view = () => controller.getSnapshot().conversations["group:101"];
+      if (path === "reopen") {
+        fetch.mockResolvedValueOnce(page("202", [recalled]));
+        await controller.selectConversation("group:202");
+        expect(sound.pause).not.toHaveBeenCalled(); // The same ID in another group.
+        // Any local window check on re-entry sees the same verified row as the latest page.
+        vi.stubGlobal("fetch", async () => Response.json({ ...page("101", [recalled]), revision: "1" }));
+      }
+      if (path === "history" || path === "extend") {
+        fetch.mockResolvedValueOnce({ ...page("101", [message("2000", 20)]), nextCursor: "2000" });
+        await controller.loadConversation();
+        expect(view().messages.map(row => row.id)).toEqual(["2000"]);
+        expect(sound.pause).not.toHaveBeenCalled(); // Outside the current page.
+      }
+      if (path === "backfill" || path === "retry") {
+        const gap = { before: "1040", head: "1059", stalled: true };
+        vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...poll([]), backfill: path === "retry"
+          ? { messages: [], resumeAfter: "1013", gap } : { messages: [recalled], resumeAfter: "1015" } });
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+      if (path !== "backfill") fetch.mockResolvedValueOnce(page("101", [recalled]));
+      if (path === "reload") await controller.loadConversation();
+      if (path === "reopen") await controller.selectConversation("group:101");
+      if (path === "history") await controller.loadHistory();
+      if (path === "extend") await controller.extendHistory(1);
+      if (path === "retry") await controller.retryPollGap();
+      expect(view().messages.find(row => row.id === first.id)?.kind).toBe("recalled");
+      expect(sound.pause).toHaveBeenCalledOnce();
+      expect(sound.src).toBe("");
+      expect(sound.load).toHaveBeenCalledOnce();
+      expect(other.src).toBe("/message.wav");
+    }
+  );
+
+  it("ignores a superseded recall response and a missing row in the winning window", async () => {
+    const [sound] = await hold(first);
+    const late = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(late.promise).mockResolvedValueOnce(page("101", []));
+    const stale = controller.loadConversation();
+    await controller.loadConversation();
+    late.resolve(page("101", [recalled]));
+    await stale;
+    expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([]);
+    expect(sound.pause).not.toHaveBeenCalled();
+    expect(sound.src).toBe("/message.wav");
+  });
+
+  it("ignores a stray flag on a notice until the contact confirms a recall", async () => {
+    const [sound] = await hold(first);
+    const refresh = async (row: WeiboMessage) => {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [{ ...contacts[0], message: row }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    await refresh({ ...first, kind: "system-notice", isRecalled: true });
+    expect(sound.pause).not.toHaveBeenCalled();
+    await refresh(recalled);
+    expect(sound.pause).toHaveBeenCalledOnce();
+  });
+
+  it("retires a pending group marker even before a sound has started loading", async () => {
+    const requests = await hold();
+    controller.toggleMute("group:101", true, "6");
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([first, mention]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests).toHaveLength(0);
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [recalled, mention]));
+    await controller.loadConversation();
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], groupNotificationSetting: "6", groupNotices: { "1014": "特别提醒", "1015": "特别提醒" } }, contacts[1]] });
+    await controller.refreshContacts();
+    expect(requests).toHaveLength(1);
+    expect(toasts.mock.calls.at(-1)?.[0].body).toContain("message-1015");
+  });
+
+  it.each(["401", "cached expiry", "logout", "switch", "stop", "sound off"])(
+    "aborts the outstanding media load on %s", async action => {
+      const [sound] = await hold(first);
+      if (action === "401") {
+        vi.mocked(transport.fetchPoll).mockRejectedValueOnce(new transport.ImTransportError("expired", 401, "SESSION_MISSING"));
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(controller.getSnapshot().toastSession).toBeNull();
+      } else if (action === "cached expiry") {
+        vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", contacts,
+          upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } } });
+        await controller.refreshContacts();
+      } else if (action === "stop") controller.stop();
+      else if (action === "sound off") controller.configure({ settings: { ...settings, soundEnabled: false }, onToast: toasts });
+      else controller.sessionChanged(action === "logout");
+      expect(sound.pause).toHaveBeenCalledOnce();
+      expect(sound.src).toBe("");
+      expect(sound.load).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each(["DND", "mentions only", "mute", "recall"])("rechecks only the affected sounds on %s", async action => {
+    const requests = await hold(first, mention);
+    if (action === "recall") {
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([{ ...first, kind: "recalled" }, mention]));
+      await vi.advanceTimersByTimeAsync(4000);
+    } else if (action === "mute") controller.toggleMute("group:101", true);
+    else controller.configure({ settings: { ...settings, doNotDisturb: action === "DND", notifyOnMentionOnly: action === "mentions only" }, onToast: toasts });
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+    controller.configure({ settings, onToast: toasts });
+    controller.toggleMute("group:101", false);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([first, mention, message("1016", 13)]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests).toHaveLength(3);
+    expect(requests[2].src).toBe("/message.wav");
+  });
+
+  it("keeps explicit previews independent of group rules but cancels them when sound is disabled", async () => {
+    const requests = await hold(mention);
+    controller.previewSound();
+    controller.toggleMute("group:101", true, "5"); // Custom red packets only, no mentions.
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+    controller.configure({ settings: { ...settings, soundEnabled: false }, onToast: toasts });
+    expect(requests[1].src).toBe("");
+    controller.configure({ settings, onToast: toasts });
+    controller.previewSound();
+    expect(requests[2].src).toBe("/message.wav");
+    controller.sessionChanged(true);
+    expect(requests[2].src).toBe("");
+  });
+
+  it("rejects a late poll from an expired session and plays the next live arrival after recovery", async () => {
+    const requests = await hold(first);
+    const late = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(late.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", contacts,
+      upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } } });
+    await controller.refreshContacts();
+    await controller.refreshContacts();
+    late.resolve(poll([mention]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.map(sound => sound.src)).toEqual([""]);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([mention, message("1016", 13)]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(requests.map(sound => sound.src)).toEqual(["", "/message.wav"]);
+  });
+});
+
 describe("Astro state-machine acceptance", () => {
   it("keeps retry results inside the gap and preserves a concurrently loaded older page", async () => {
     const gap = { before: "1040", head: "1059", stalled: true };

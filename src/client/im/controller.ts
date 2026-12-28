@@ -212,6 +212,12 @@ function readTargets(view: ConversationViewState, filter?: BannerFilter) {
   return ids;
 }
 
+function replaceQuoteRow(changes: Map<WeiboMessage, WeiboMessage>, row: WeiboMessage, next: WeiboMessage) {
+  if (next.summaryOnly || (isMessageRecalled(row) && !isMessageRecalled(next))) return;
+  if (row.hasRecallArchive && !next.hasRecallArchive) return;
+  if (!areStructurallyEqual(row, next)) changes.set(row, next);
+}
+
 /** Per-page size for search extension; the messages route caps `count` at 100. */
 const EXTEND_PAGE_SIZE = 100;
 /**
@@ -329,7 +335,7 @@ export class ImController {
   private latestPageVerified = false;
   // Local projections since this page was requested. A row that was only a
   // neighbour when the page arrived can become the read target afterwards.
-  private readonly unverifiedProjections = new Map<string, "read" | "history">();
+  private readonly unverifiedProjections = new Map<string, { read: boolean; quote?: WeiboMessage }>();
   private recheckReadAfterPoll = false;
   private contactsRequest: AbortController | null = null;
   private refreshingFilterKey: string | null = null;
@@ -861,24 +867,36 @@ export class ImController {
     };
     return navigateQuote(reply, {
       messages, current, canReveal,
-      recoverExact: (target, exactPage) => {
+      recoverExact: async (target, exactPage) => {
         if (target.summaryOnly) return;
         // The exact lookup projects a partial page from the store. Omission
         // is not deletion, and only the clicked target can fill a hole.
         const projected = new Map(exactPage.map(row => [getMessageId(row), row]));
         const changes = new Map<WeiboMessage, WeiboMessage>();
+        const conflicts = new Map<string, WeiboMessage>();
+        const live = this.snapshot.conversations[key].messages;
+        const byId = projected.size && live !== loaded ? new Map(live.map(row => [getMessageId(row), row])) : null;
         for (const row of projected.size ? loaded : []) {
-          const next = projected.get(getMessageId(row));
+          const id = getMessageId(row);
+          const next = projected.get(id);
           if (!next || next.summaryOnly) continue;
-          if (isMessageRecalled(row) && !isMessageRecalled(next)) continue;
-          if (row.hasRecallArchive && !next.hasRecallArchive) continue;
-          if (!areStructurallyEqual(row, next)) changes.set(row, next);
+          const now = byId ? byId.get(id) : row;
+          if (now === row) replaceQuoteRow(changes, row, next);
+          else if (now && !areStructurallyEqual(now, next)) conflicts.set(id, now);
+        }
+        if (conflicts.size) {
+          const filter = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key)?.bannerFilter;
+          const targets = readTargets(this.snapshot.conversations[key], filter);
+          // A previously accepted poll cannot prove a disputed visible body.
+          if ([...conflicts.keys()].some(id => targets.has(id))) this.latestPageVerified = false;
+          await this.checkQuoteConflicts(key, conflicts, changes, signal, current);
+          if (!current()) return;
         }
         const view = this.snapshot.conversations[key];
         const id = getMessageId(target);
         const missing = view.nextCursor && view.pollAfter && newerThan(id, view.nextCursor) &&
           newerThan(view.pollAfter, id) && !view.messages.some(message => getMessageId(message) === id);
-        this.applyProjection(key, changes, missing ? target : undefined);
+        this.applyProjection(key, changes, { recovered: missing ? target : undefined });
       },
       probe: async (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
@@ -889,16 +907,33 @@ export class ImController {
     });
   };
 
+  // Either response may have been generated first. Only the local snapshot
+  // can settle a disagreement, and a missing neighbour is not a deletion.
+  private async checkQuoteConflicts(key: string, conflicts: Map<string, WeiboMessage>,
+    changes: Map<WeiboMessage, WeiboMessage>, signal: AbortSignal, current: () => boolean) {
+    try {
+      const { messages } = await transport.fetchTimelineWindow(this.snapshot.accountId, key, [...conflicts.keys()], signal);
+      if (!current()) return;
+      for (const next of messages) {
+        const row = conflicts.get(getMessageId(next));
+        if (row) replaceQuoteRow(changes, row, next);
+      }
+    } catch (error) {
+      // An unverifiable row retains its current version and read protection.
+      if (current() && isIdentityFailure(error)) this.handleFailure(error);
+    }
+  }
+
   reconcileSearchWindow = (account: string, key: string, changes: Map<WeiboMessage, WeiboMessage | null>) => {
     if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key) return;
     this.applyProjection(key, changes);
   };
 
-  private applyProjection(key: string, changes: Map<WeiboMessage, WeiboMessage | null>, recovered?: WeiboMessage) {
+  private applyProjection(key: string, changes: Map<WeiboMessage, WeiboMessage | null>, quote?: { recovered?: WeiboMessage }) {
     const view = this.snapshot.conversations[key];
+    const recovered = quote?.recovered;
     if (!view || (!changes.size && !recovered)) return;
-    // Match by object identity so a later poll or local read wins. Protect
-    // the accepted versions from a poll already in flight, including backfill.
+    // A row removed or replaced during the local check no longer belongs to it.
     const accepted = view.messages.filter(row => changes.has(row));
     if (recovered) accepted.push(recovered);
     if (!accepted.length) return;
@@ -908,9 +943,8 @@ export class ImController {
     for (const row of accepted) {
       const id = getMessageId(row);
       if (targets.has(id)) this.latestPageVerified = false;
-      if (this.unverifiedProjections.get(id) !== "read") {
-        this.unverifiedProjections.set(id, targets.has(id) ? "read" : "history");
-      }
+      const read = targets.has(id) || !!this.unverifiedProjections.get(id)?.read;
+      this.unverifiedProjections.set(id, { read, quote: quote ? changes.get(row) ?? undefined : undefined });
     }
     const messages = changes.size
       ? view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) : view.messages;
@@ -1275,6 +1309,21 @@ export class ImController {
         after: initial.pollAfter, gap: initial.pollGap,
         signal: request.signal, expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
+      if (this.unverifiedProjections.size) {
+        const conflicts = new Map<string, WeiboMessage>();
+        const live = this.snapshot.conversations[key].messages;
+        for (const row of [...result.newMessages, ...(result.backfill?.messages ?? [])]) {
+          const id = getMessageId(row);
+          const quote = this.unverifiedProjections.get(id)?.quote;
+          if (quote && !areStructurallyEqual(quote, row) && live.includes(quote)) conflicts.set(id, quote);
+        }
+        if (conflicts.size) {
+          const changes = new Map<WeiboMessage, WeiboMessage>();
+          await this.checkQuoteConflicts(key, conflicts, changes, request.signal, current);
+          if (!current()) return;
+          this.applyProjection(key, changes);
+        }
+      }
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       // A healthy response already in transit when contacts confirmed a
@@ -1310,12 +1359,12 @@ export class ImController {
         // both ends of the race before transferring any cursor or read state.
         const delivered = new Set(latestPage.map(getMessageId));
         const visible = newestId(latestPage.filter(row => !stale.has(getMessageId(row)) && !hidesBanner(filter, row)));
-        for (const [id, role] of this.unverifiedProjections) {
+        for (const [id, projection] of this.unverifiedProjections) {
           if (delivered.has(id) && !stale.has(id)) {
             this.unverifiedProjections.delete(id);
             continue;
           }
-          if (role === "history" && !targets.has(id)) continue;
+          if (!projection.read && !targets.has(id)) continue;
           if (stale.has(id) || !visible || !newerThan(visible, id)) return;
         }
         latestPage = latestPage.filter(row => !stale.has(getMessageId(row)));

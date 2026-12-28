@@ -661,6 +661,7 @@ describe("Astro state-machine acceptance", () => {
       const archived = { ...second, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
       const stale = [{ ...first, content: "stale" }, { ...second, content: "superseded" }];
       const fresh = [corrected, archived];
+      vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValue({ revision: "2", messages: fresh });
       const poll = deferred<transport.PollResponse>();
       if (path !== "search") {
         vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
@@ -688,6 +689,86 @@ describe("Astro state-machine acceptance", () => {
       expect(toasts).not.toHaveBeenCalled();
     });
 
+  it.each(["latest", "backfill"].flatMap(path => [true, false].map(quoteFirst => ({ path, quoteFirst }))))(
+    "rechecks only conflicting quote neighbours when a name change wins delivery ($path, quote first: $quoteFirst)",
+    async ({ path, quoteFirst }) => {
+      const a = message("241", 1), b = message("243", 2), target = message("245", 3);
+      const reply = { ...message("249", 4), quote: { id: "245", text: "target", sender: "" } };
+      const head = message("255", 5);
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [a, b, reply, head]));
+      await controller.loadConversation();
+      const named = [a, b].map(row => ({ ...row, sender_screen_name: "updated name" }));
+      const saved = [{ ...a, content: "corrected" }, { ...named[1], kind: "recalled" as const,
+        isRecalled: true, hasRecallArchive: true }];
+      const read = vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValue({ messages: saved, revision: "2" });
+      const quote = deferred<{ messages: WeiboMessage[] }>(), poll = deferred<transport.PollResponse>();
+      vi.spyOn(transport, "fetchQuoteRecord").mockReturnValueOnce(quote.promise);
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+      await vi.advanceTimersByTimeAsync(4000);
+      const lookup = controller.locateQuote(reply, new AbortController().signal, vi.fn());
+      const deliverQuote = async () => {
+        quote.resolve({ messages: [...(quoteFirst ? named : saved), message("244"), target] });
+        expect(await lookup).toBe("245");
+      };
+      const deliverPoll = async () => {
+        const rows = quoteFirst ? saved : named;
+        poll.resolve({ ...page("101"), newMessages: path === "latest" ? [...rows, head] : [head],
+          ...(path === "backfill" && { backfill: { messages: rows, resumeAfter: "255" } }) });
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      await (quoteFirst ? deliverQuote() : deliverPoll());
+      expect(read).not.toHaveBeenCalled();
+      await (quoteFirst ? deliverPoll() : deliverQuote());
+      expect(read).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledWith("test-account", "group:101", ["241", "243"], expect.any(AbortSignal));
+      expect(controller.getSnapshot().conversations["group:101"]).toMatchObject({
+        messages: [...saved, target, reply, head], nextCursor: "99", pollAfter: "255",
+      });
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(toasts).not.toHaveBeenCalled();
+    });
+
+  it.each(["local", "omitted", "replaced", "cancel", "switch", "change account"])(
+    "uses a conflicting quote neighbour only while its local check still applies (%s)", async action => {
+      const key = "group:101";
+      const head = message("1013"), named = { ...head, sender_screen_name: "new name" };
+      const reply = { ...message("1015", 12), quote: { id: "1014", text: "target", sender: "" } };
+      const task = new AbortController();
+      const quote = deferred<{ messages: WeiboMessage[] }>();
+      vi.spyOn(transport, "fetchQuoteRecord").mockReturnValueOnce(quote.promise);
+      const local = deferred<Awaited<ReturnType<typeof transport.fetchTimelineWindow>>>();
+      const read = vi.spyOn(transport, "fetchTimelineWindow").mockReturnValueOnce(local.promise);
+      const locating = controller.locateQuote(reply, task.signal, vi.fn(), [reply]);
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...page("101"), newMessages: [named] });
+      await vi.advanceTimersByTimeAsync(4000);
+      quote.resolve({ messages: [{ ...head, content: "quote" }, message("1014", 11)] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledWith("test-account", key, ["1013"], task.signal);
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+
+      const saved = { ...head, content: "committed" }, later = { ...head, content: "later" };
+      if (action === "cancel") task.abort();
+      if (action === "switch") await controller.selectConversation("group:202");
+      if (action === "change account") controller.sessionChanged(true);
+      if (action === "replaced") {
+        const current = controller.getSnapshot().conversations[key].messages[0];
+        controller.reconcileSearchWindow("test-account", key, new Map([[current, later]]));
+      }
+      const before = controller.getSnapshot();
+      local.resolve({ messages: action === "omitted" ? [] : [saved], revision: "3" });
+      if (["cancel", "switch", "change account"].includes(action)) {
+        expect(await locating).toBeNull();
+        expect(controller.getSnapshot()).toBe(before);
+      } else {
+        expect(await locating).toBe("1014");
+        const expected = action === "local" ? saved : action === "omitted" ? named : later;
+        expect(controller.getSnapshot().conversations[key].messages).toEqual([expected]);
+      }
+      expect(read).toHaveBeenCalledOnce();
+      expect(transport.postRead).not.toHaveBeenCalled();
+    });
+
   it("ignores a missing exact target and cannot roll back a second lookup with a late page", async () => {
     const row = message("1010", 7), target = message("1012", 9);
     const reply = { ...message("1013"), quote: { id: "1012", text: "target", sender: "" } };
@@ -695,6 +776,7 @@ describe("Astro state-machine acceptance", () => {
     await controller.loadConversation();
     const stale = { ...row, content: "stale" }, fresh = { ...row, content: "current" };
     const late = deferred<{ messages: WeiboMessage[] }>();
+    vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValue({ revision: "2", messages: [fresh] });
     vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
       .mockResolvedValueOnce({ messages: [stale] }).mockReturnValueOnce(late.promise)
       .mockResolvedValueOnce({ messages: [fresh, target] });
@@ -725,6 +807,7 @@ describe("Astro state-machine acceptance", () => {
     const head = message("1013");
     const recalled = { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
     const reply = { ...message("1015", 12), quote: { id: "1014", text: "target", sender: "" } };
+    vi.spyOn(transport, "fetchTimelineWindow").mockResolvedValue({ revision: "2", messages: [recalled] });
     const poll = deferred<transport.PollResponse>();
     vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
     await vi.advanceTimersByTimeAsync(4000);

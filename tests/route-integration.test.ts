@@ -8,7 +8,9 @@ import { GET as getPoll } from "@/app/api/weibo/poll/route";
 import { POST as postRead } from "@/app/api/weibo/read/route";
 import { GET as getSearch } from "@/app/api/weibo/search/route";
 import { GET as getAvatar } from "@/app/api/avatar/route";
-import { resetStoreForTests } from "@/server/store";
+import { getConversationPreview } from "@/domain/im/conversation";
+import { toUpsert } from "@/server/im/history";
+import { resetStoreForTests, upsertMessages } from "@/server/store";
 import { settleBackfillsForTests } from "@/server/im/read-through";
 
 describe("Route Integration Contracts", () => {
@@ -221,6 +223,26 @@ describe("Route Integration Contracts", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it.each([9001, 9002])("projects only the matching local archive on a contact recall from %s", async sender => {
+      const original = { id: "300", time: 1700000300, sender_id: sender, sender_screen_name: "author", content: "original" };
+      const corrected = { ...original, content: "corrected" };
+      upsertMessages("uid:9001", "group:101", [toUpsert(original), toUpsert(corrected)], original.time);
+      upsertMessages("uid:9002", "group:202", [toUpsert(original)], original.time);
+      const notice = { ...original, sender_id: 9003, sender_screen_name: "notice",
+        type: 344, content: "成员撤回了一条消息" };
+      global.fetch = vi.fn(async () => Response.json({ contacts: ["101", "202"].map(id =>
+        ({ user: { id, type: 2 }, message: notice, unread_count: 1 })) }));
+      const response = await getContacts();
+      expect(response.status).toBe(200);
+      const [local, missing] = (await response.json()).contacts;
+      expect(local.message).toMatchObject({ ...corrected, kind: "recalled", isSelf: sender === 9001,
+        hasRecallArchive: true, recallNotice: notice.content });
+      expect(getConversationPreview(local.message)).toBe(notice.content);
+      expect(missing.message).toMatchObject({ kind: "recalled", content: notice.content });
+      expect(missing.message.hasRecallArchive).not.toBe(true);
+      expect(global.fetch).toHaveBeenCalledOnce();
     });
 
     it("labels a successful read as reachable and drops the provenance field", async () => {

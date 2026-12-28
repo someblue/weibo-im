@@ -647,9 +647,10 @@ export class ImController {
           // Replace only the matching bubble, never insert a summary as a new row.
           const index = messages.findLastIndex(row => getMessageId(row) === id);
           const row = messages[index];
-          if (row && !isMessageRecalled(row)) {
+          if (row && (!isMessageRecalled(row) || (preview.message.hasRecallArchive && !row.hasRecallArchive))) {
             messages = messages.slice();
-            messages[index] = { ...preview.message, time: row.time, created_at: row.created_at };
+            messages[index] = preview.message.hasRecallArchive ? preview.message :
+              { ...preview.message, time: row.time, created_at: row.created_at };
             // If the poll arrived first, its read evidence is now obsolete.
             if (readTargets(active, preview.bannerFilter).has(id)) {
               this.latestPageVerified = false;

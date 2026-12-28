@@ -742,6 +742,40 @@ describe("Astro state-machine acceptance", () => {
       expect(transport.postRead).toHaveBeenCalledOnce();
     });
 
+  it.each(["displaced", "archived", "no archive", "late archive", "corrected"])(
+    "keeps only the confirmed archive after a contact recall (%s)", async mode => {
+      const key = "group:101" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const notice = { id: "1014", type: 344, content: "成员撤回了一条消息", sender_screen_name: "notice" };
+      const archive = { ...message("1014", 11), content: "stored correction", sender_id: 7, sender_screen_name: "author",
+        isSelf: true, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true, recallNotice: notice.content };
+      const loaded = mode === "archived" ? archive : mode === "late archive" ? notice : message("1014", 11);
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [loaded]));
+      await controller.loadConversation();
+      const before = view().messages.at(-1)!;
+      const projected = mode === "archived" || mode === "no archive" ? notice : archive;
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [{ ...contacts[0], message: projected }, contacts[1]], upstream: upstreamOk });
+      await controller.refreshContacts();
+      const recalled = view().messages.at(-1)!;
+      if (mode === "archived") expect(recalled).toBe(before);
+      if (mode === "no archive") {
+        expect(recalled.hasRecallArchive).not.toBe(true);
+        expect(recalled.content).toBe(notice.content);
+      } else expect(recalled).toMatchObject(archive);
+
+      const corrected = { ...archive, content: "later projection" };
+      const newer = Array.from({ length: 20 }, (_, i) => message(String(1015 + i), 12 + i));
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: key,
+        newMessages: mode === "corrected" ? [corrected] : newer, upstream: upstreamOk });
+      await vi.advanceTimersByTimeAsync(4000);
+      if (mode === "corrected") expect(view().messages.at(-1)).toEqual(corrected);
+      else {
+        expect(view().messages.at(-1)).toEqual(newer.at(-1));
+        expect(view().messages.find(row => row.id === archive.id)).toBe(recalled);
+      }
+    });
+
   it("keeps a newer arrival readable when a late contact withdraws an earlier message", async () => {
     const pending = deferred<transport.ContactsResponse>();
     vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);

@@ -327,7 +327,7 @@ export class ImController {
   private pollRecalls?: Set<string>;
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
-  // Search changes since this page was requested. A row that was only a
+  // Local projections since this page was requested. A row that was only a
   // neighbour when the page arrived can become the read target afterwards.
   private readonly unverifiedProjections = new Map<string, "read" | "history">();
   private recheckReadAfterPoll = false;
@@ -854,24 +854,31 @@ export class ImController {
     const replyId = getMessageId(reply);
     if (!current() || !messages().some(message => getMessageId(message) === replyId)) return null;
 
+    const loaded = this.snapshot.conversations[key].messages;
     const canReveal = (message: WeiboMessage) => {
       const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       return canRevealMessage(contact?.user.type === 2 ? contact.bannerFilter : undefined, message);
     };
     return navigateQuote(reply, {
       messages, current, canReveal,
-      recoverExact: target => {
-        // An exact lookup may fill a hole in the already loaded history.
-        // Leave separate intervals, both cursors and unread state alone.
+      recoverExact: (target, exactPage) => {
+        if (target.summaryOnly) return;
+        // The exact lookup projects a partial page from the store. Omission
+        // is not deletion, and only the clicked target can fill a hole.
+        const projected = new Map(exactPage.map(row => [getMessageId(row), row]));
+        const changes = new Map<WeiboMessage, WeiboMessage>();
+        for (const row of projected.size ? loaded : []) {
+          const next = projected.get(getMessageId(row));
+          if (!next || next.summaryOnly) continue;
+          if (isMessageRecalled(row) && !isMessageRecalled(next)) continue;
+          if (row.hasRecallArchive && !next.hasRecallArchive) continue;
+          if (!areStructurallyEqual(row, next)) changes.set(row, next);
+        }
         const view = this.snapshot.conversations[key];
         const id = getMessageId(target);
-        if (target.summaryOnly || !view.nextCursor || !view.pollAfter ||
-            !newerThan(id, view.nextCursor) || !newerThan(view.pollAfter, id) ||
-            view.messages.some(message => getMessageId(message) === id)) return;
-        this.patchView(key, {
-          messages: mergeMessages(view.messages, [target]),
-          backfillRevision: (view.backfillRevision ?? 0) + 1,
-        });
+        const missing = view.nextCursor && view.pollAfter && newerThan(id, view.nextCursor) &&
+          newerThan(view.pollAfter, id) && !view.messages.some(message => getMessageId(message) === id);
+        this.applyProjection(key, changes, missing ? target : undefined);
       },
       probe: async (id, upstream, resolveReply) => {
         if (upstream) onUpstream();
@@ -883,10 +890,17 @@ export class ImController {
   };
 
   reconcileSearchWindow = (account: string, key: string, changes: Map<WeiboMessage, WeiboMessage | null>) => {
+    if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key) return;
+    this.applyProjection(key, changes);
+  };
+
+  private applyProjection(key: string, changes: Map<WeiboMessage, WeiboMessage | null>, recovered?: WeiboMessage) {
     const view = this.snapshot.conversations[key];
-    if (!this.running || this.snapshot.accountId !== account || this.snapshot.selectedKey !== key || !view) return;
-    // A concurrent poll can have replaced a row since the window read began.
+    if (!view || (!changes.size && !recovered)) return;
+    // Match by object identity so a later poll or local read wins. Protect
+    // the accepted versions from a poll already in flight, including backfill.
     const accepted = view.messages.filter(row => changes.has(row));
+    if (recovered) accepted.push(recovered);
     if (!accepted.length) return;
     for (const row of changes.keys()) this.observeRow(getMessageId(row));
     const filter = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key)?.bannerFilter;
@@ -898,8 +912,12 @@ export class ImController {
         this.unverifiedProjections.set(id, targets.has(id) ? "read" : "history");
       }
     }
-    this.patchView(key, { messages: view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) });
-  };
+    const messages = changes.size
+      ? view.messages.flatMap(row => changes.has(row) ? changes.get(row) ?? [] : row) : view.messages;
+    this.patchView(key, recovered ? {
+      messages: mergeMessages(messages, [recovered]), backfillRevision: (view.backfillRevision ?? 0) + 1,
+    } : { messages });
+  }
 
   setLike = async (messageId: string, selected: boolean) => {
     const { selectedKey: key, accountId } = this.snapshot;

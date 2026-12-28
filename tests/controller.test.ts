@@ -121,6 +121,19 @@ describe("pending message sounds", () => {
     }
   );
 
+  it("stops only the pending sound for a recalled quote neighbour", async () => {
+    const reply = { ...message("1017", 14), quote: { id: "1016", text: "target", sender: "" } };
+    const [sound, other] = await hold(first, mention, reply);
+    const count = toasts.mock.calls.length;
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({
+      messages: [{ ...recalled, hasRecallArchive: true }, message("1016", 13)],
+    });
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("1016");
+    expect(sound.pause).toHaveBeenCalledOnce();
+    expect(other.pause).not.toHaveBeenCalled();
+    expect(toasts).toHaveBeenCalledTimes(count);
+  });
+
   it("ignores a superseded recall response and a missing row in the winning window", async () => {
     const [sound] = await hold(first);
     const late = deferred<transport.MessagesResponse>();
@@ -605,6 +618,131 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).not.toHaveBeenCalled();
   });
 
+  it("refreshes loaded quote neighbours without importing a second hole or an unvisited quote", async () => {
+    const rows = Array.from({ length: 301 }, (_, i) => message(String(i + 1), i + 1));
+    const reply = rows[298], target = rows[244];
+    reply.quote = { id: "245", text: "target", sender: "" };
+    target.quote = { id: "240", text: "nested", sender: "" };
+    const loaded = rows.filter(row => !["240", "244", "245"].includes(String(row.id)));
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101", loaded), nextCursor: "1" });
+    await controller.loadConversation();
+    const view = () => controller.getSnapshot().conversations["group:101"];
+    const before = controller.getSnapshot().contacts;
+    const corrected = { ...rows[240], content: "corrected" };
+    const recalled = { ...rows[242], sender_screen_name: "original sender", content: "saved before recall",
+      kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+    const records = rows.slice(225, 245).filter(row => row.id !== "242").map(row =>
+      row.id === "241" ? corrected : row.id === "243" ? recalled : { ...row });
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] }).mockResolvedValueOnce({ messages: records });
+    vi.mocked(transport.fetchPoll).mockResolvedValue({ ...page("101"), newMessages: rows.slice(-20) });
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("245");
+    const expected = rows.filter(row => row.id !== "240" && row.id !== "244").map(row =>
+      row.id === "241" ? corrected : row.id === "243" ? recalled : row);
+    for (const delay of [0, 4000, 4000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(view().messages).toEqual(expected);
+      expect(view().messages.find(row => row.id === "242")).toBe(rows[241]);
+      expect(view()).toMatchObject({ nextCursor: "1", pollAfter: "301", backfillRevision: 1 });
+    }
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().contacts).toBe(before);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(toasts).not.toHaveBeenCalled();
+  });
+
+  it.each(["latest", "backfill", "search"].flatMap(path => [true, false].map(quoteFirst => ({ path, quoteFirst }))))(
+    "protects newer rows across overlapping quote and $path reads (quote first: $quoteFirst)", async ({ path, quoteFirst }) => {
+      const first = message("1010", 7), second = message("1011", 8), target = message("1012", 9);
+      const reply = { ...message("1013"), quote: { id: "1012", text: "target", sender: "" } };
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [first, second, reply]));
+      await controller.loadConversation();
+      const key = "group:101";
+      const corrected = { ...first, content: "current" };
+      const archived = { ...second, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+      const stale = [{ ...first, content: "stale" }, { ...second, content: "superseded" }];
+      const fresh = [corrected, archived];
+      const poll = deferred<transport.PollResponse>();
+      if (path !== "search") {
+        vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+        await vi.advanceTimersByTimeAsync(4000);
+      }
+      const quote = deferred<{ messages: WeiboMessage[] }>();
+      vi.spyOn(transport, "fetchQuoteRecord").mockReturnValueOnce(quote.promise);
+      const locating = controller.locateQuote(reply, new AbortController().signal, vi.fn());
+      const deliver = async () => {
+        const rows = quoteFirst ? stale : fresh;
+        if (path === "search") {
+          controller.reconcileSearchWindow("test-account", key, new Map([[first, rows[0]], [second, rows[1]]]));
+        } else {
+          poll.resolve({ ...page("101"), newMessages: path === "latest" ? [...rows, reply] : [reply],
+            ...(path === "backfill" && { backfill: { messages: rows, resumeAfter: "1013" } }) });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      if (!quoteFirst) await deliver();
+      quote.resolve({ messages: [...(quoteFirst ? fresh : stale), target] });
+      expect(await locating).toBe("1012");
+      if (quoteFirst) await deliver();
+      expect(controller.getSnapshot().conversations[key].messages).toEqual([...fresh, target, reply]);
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(toasts).not.toHaveBeenCalled();
+    });
+
+  it("ignores a missing exact target and cannot roll back a second lookup with a late page", async () => {
+    const row = message("1010", 7), target = message("1012", 9);
+    const reply = { ...message("1013"), quote: { id: "1012", text: "target", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [row, reply]));
+    await controller.loadConversation();
+    const stale = { ...row, content: "stale" }, fresh = { ...row, content: "current" };
+    const late = deferred<{ messages: WeiboMessage[] }>();
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValueOnce({ messages: [stale] }).mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce({ messages: [fresh, target] });
+    const locate = () => controller.locateQuote(reply, new AbortController().signal, vi.fn());
+    expect(await locate()).toBeNull();
+    expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([row, reply]);
+    const pending = locate();
+    expect(await locate()).toBe("1012");
+    late.resolve({ messages: [stale, target] });
+    await pending;
+    expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([fresh, target, reply]);
+  });
+
+  it("keeps a saved recall and an omitted row when an exact quote page has only a notice", async () => {
+    const archived = { ...message("1010", 7), kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+    const omitted = message("1011", 8), target = message("1012", 9);
+    const reply = { ...message("1013"), quote: { id: "1012", text: "target", sender: "" } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [archived, omitted, reply]));
+    await controller.loadConversation();
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({
+      messages: [{ ...archived, content: "", hasRecallArchive: false }, target],
+    });
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn())).toBe("1012");
+    expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([archived, omitted, target, reply]);
+  });
+
+  it("waits for a matching latest page when a quote in a separate window updates the live head", async () => {
+    const head = message("1013");
+    const recalled = { ...head, kind: "recalled" as const, isRecalled: true, hasRecallArchive: true };
+    const reply = { ...message("1015", 12), quote: { id: "1014", text: "target", sender: "" } };
+    const poll = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(poll.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [recalled, message("1014", 11)] });
+    expect(await controller.locateQuote(reply, new AbortController().signal, vi.fn(), [reply])).toBe("1014");
+    poll.resolve({ ...page("101"), newMessages: [head] });
+    await vi.advanceTimersByTimeAsync(0);
+    await controller.acknowledge();
+    expect(controller.getSnapshot().conversations["group:101"].messages).toEqual([recalled]);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...page("101"), newMessages: [recalled] });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
   it("leaves an exact quote below the loaded history cursor on its separate timeline", async () => {
     const reply = { ...message("1013"), quote: { id: "98", text: "older", sender: "" } };
     vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValue({ messages: [message("98", 1)] });
@@ -630,7 +768,7 @@ describe("Astro state-machine acceptance", () => {
       expect(controller.getSnapshot().accountId).toBe("other");
     }
     const current = controller.getSnapshot();
-    pending.resolve({ messages: [message("1011", 8)] });
+    pending.resolve({ messages: [message("1011", 8), { ...message("1013"), content: "late" }] });
     expect(await locating).toBeNull();
     expect(controller.getSnapshot()).toBe(current);
   });

@@ -1,17 +1,40 @@
-import { digest, hash, frozenPackages, load, pin, record, report, review } from "./evidence.mjs";
+import { digest, hash, frozenPackages, load, pin, record, report } from "./evidence.mjs";
 import { assess, usedProof } from "../delivery/review.mjs";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, chmodSync, symlinkSync, copyFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { git, read, parse, inventory, select, root, platforms, releaseScope } from "./catalog.mjs";
 
+// Never loosen production checks to allow an ordinary full-pass control on the scoped release.
+function isolated(version) {
+  const cwd = mkdtempSync(join(tmpdir(), "qa-scope-"));
+  after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", TMPDIR: cwd };
+  const local = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  local("init", "-q");
+  for (const file of [...git("ls-files", "-z", "--", "src", "src-tauri/src", "tests").split("\0").filter(Boolean),
+    "docs/testing/regression.md", "scripts/qa/catalog.mjs", "scripts/qa/evidence.mjs", "scripts/qa/run.mjs"]) {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    copyFileSync(join(root, file), join(cwd, file));
+  }
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ version }));
+  local("add", ".");
+  const sha = local("-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+    "commit-tree", local("write-tree"), "-m", "test");
+  writeFileSync(join(cwd, ".git/HEAD"), sha + "\n");
+  return { cwd, env, sha, version };
+}
+const current = JSON.parse(read("package.json")).version;
+const ordinary = current === "0.4.4" ? isolated("0.4.3") : { cwd: root, sha: git("rev-parse", "HEAD"), version: current };
+const { review, verifiedSources } = await import(pathToFileURL(join(ordinary.cwd, "scripts/qa/evidence.mjs")));
 const text = read("docs/testing/regression.md");
 const sources = inventory();
 const catalog = parse(text, sources);
-const run = (...args) => spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd: root, encoding: "utf8" });
+const run = (...args) => spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd: ordinary.cwd, encoding: "utf8" });
 
 test("discover unmapped, stale and redundant coverage and invalid edges", () => {
   assert.throws(() => parse(text, new Map(sources).set("api:new", "")), /未覆盖 api:new/);
@@ -120,7 +143,10 @@ test("cross-run imports, extra files, placeholder or mismatched manual proof can
     { 提交: "d378eeba" }, { 取证: "replay" }, { 实见1: "-" }, { 实见1: "按下按钮" }, { 实见2: "未验|-|未知" },
     { 在途: "1" }, { 恢复: "未复位" }, { 对端或系统: "未取得回执" }, { 角色: "同头" }, { 取证时间: "2020-01-01T00:00:00Z" }]) assert.equal(write(change).status, 64);
   assert.equal(run("status", dir).status, 4);
-  assert.equal(write({}).status, 0);
+  const source = digest([meta.id, key, "实测"]);
+  for (const change of [{ 实见1: "实测|" + source + "| 未验 " }, { 对端或系统: "已核: 未确认" }, { 恢复: "已复核：未恢复" }])
+    assert.equal(write(change).status, 64);
+  assert.equal(write({ 实见1: "实测|" + source + "|无未读", 对端或系统: "已核：未收到重复消息", 恢复: "已复核：已恢复" }).status, 0);
   assert.equal(run("status", dir).status, 0);
   const file = join(dir, "results", key + ".json");
   copyFileSync(join(dir, key + ".txt"), join(other, key + ".txt"));
@@ -155,7 +181,7 @@ function release(t, ...args) {
 }
 // Fixture data, not a release producer. Never consult a real ticket in tests.
 const fixtures = new WeakMap();
-function packages(t) {
+function packages(t, sourceHead, releaseTag) {
   if (fixtures.has(t)) return fixtures.get(t);
   const dir = mkdtempSync(join(tmpdir(), "qa-packages-"));
   const ticketFile = join(dir, "ticket.json"), original = join(dir, "manifest.json");
@@ -168,7 +194,7 @@ function packages(t) {
     }
     rmSync(dir, { recursive: true });
   });
-  const sha = git("rev-parse", "HEAD"), tag = "v" + JSON.parse(read("package.json")).version;
+  const sha = sourceHead ?? ordinary.sha, tag = releaseTag ?? "v" + ordinary.version;
   const source = { sha, tag, run: 12, attempt: 3, main: sha, approval: "a".repeat(40) };
   const batch = { schema: 2, workflow: ".github/workflows/release.yml", workflow_id: 437099190,
     repository: "someblue/weibo-im", repository_id: 1356000418, source, packages: {}, assets: {}, signer: 45 };
@@ -349,25 +375,34 @@ test("four green manifests alone cannot stand in for the release matrix", t => {
   assert.equal(JSON.parse(failed.stdout).regression.result, "fail");
 });
 
-function complete(t, id) {
-  const batch = releaseAt(t, id, "--full");
-  const { dir, meta, rows, status, pass } = batch;
-  const folder = join(dir, "results");
-  assert.equal(rows.length, 167);
+function recordServices(dir, meta, rows) {
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
       platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 17, ports: [52001, 52002],
       whoami: "exit 4 SESSION_MISSING", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
       isolatedStoreProbe: true, survivorRechecked: true, cleanedPair: true };
+    assert.throws(() => record(dir, row, meta, { state: "pass", evidence: { ...evidence, extra: "sentinel" } }), /服务/);
     record(dir, row, meta, { state: "pass", evidence });
+  }
+}
+
+function complete(t, id) {
+  const batch = releaseAt(t, id, "--full");
+  const { dir, meta, rows, status, pass } = batch;
+  const folder = join(dir, "results");
+  assert.equal(rows.length, 167);
+  recordServices(dir, meta, rows);
+  for (const row of rows.filter(r => r.kind === "service")) {
     const file = join(folder, row.key + ".json");
-    const good = load(file);
+    const good = load(file), { evidence } = good;
     for (const bad of [ ...Object.keys(evidence).map(k => ({ [k]: undefined })), { ports: [55000, 55000] },
       { ports: [43183, 51000] }, { schema: 0 }, { schema: 18 }, { crossTargetRefused: false }, { cleanedPair: 1 },
       { whoami: "exit 0" }, { run: "other" }, { buildId: "stale-build" }]) {
       put(file, { ...good, evidence: { ...evidence, ...bad } });
       assert.throws(status, /服务/);
     }
+    put(file, { ...good, evidence: { ...evidence, extra: "sentinel" } });
+    assert.throws(status, /服务/);
     put(file, good);
   }
   assert.throws(() => review(meta, status(), id, actor, "--verified"), /缺口/);
@@ -389,6 +424,10 @@ test("only a complete explicit matrix can pass, invalidation returns failure for
   assert.deepEqual(summary.regression, { candidate: meta.revision, actor, kind: "real", result: "pass",
     proof: summary.regression.proof, unverified: 0 });
   assert.deepEqual(JSON.parse(submit().stdout), summary);
+  const path = join(dir, "results", key + ".json"), original = load(path);
+  put(path, { ...original, details: { ...original.details, 恢复: "已复核： 未恢复 " } });
+  assert.equal(submit().status, 64);
+  put(path, original);
   assert.equal(run("invalidate", dir, rows[0].key, "test-only").status, 0);
   assert.equal(run("status", dir).status, 1);
   assert.equal(review(meta, result, round, actor, "--verified").regression.result, "fail");
@@ -494,7 +533,7 @@ test("a conflicting sibling, recycled source or unselected defect blocks the rea
 
 test("real review output is re-read by delivery, not an arbitrary digest or a stale green", t => {
   const state = {};
-  const main = git("rev-parse", "HEAD");
+  const main = ordinary.sha;
   const reportFor = main => ({ main, commits: [main], releases: [], missing: [], unlinked: [],
     groups: [{ kind: "product", pr: 9, head: main, merge: main, commits: [main] }],
     issues: [{ number: 1, type: "Bug", links: [{ number: 9, main: true, direct: true, head: main, merge: main }] }],
@@ -514,7 +553,7 @@ test("real review output is re-read by delivery, not an arbitrary digest or a st
     audit: { candidate: main, kind: "integration", actor: digest("audit"), proof: digest("a"), unverified: 0, result: "pass" } };
   const check = (input, other = state) => {
     const report = reportFor(main);
-    assess(other, report, input);
+    assess(other, report, input, verifiedSources);
     return report;
   };
   delete process.env.IM_QA_REVIEW_DIR;
@@ -539,7 +578,7 @@ test("real review output is re-read by delivery, not an arbitrary digest or a st
   assert.match(live.release, /Patch/);
   assert.equal(usedProof(state, reused), true);
   assert.equal(run("defect", b.dir, "confirmed failure EX-4").status, 0);
-  assess(state, live);
+  assess(state, live, null, verifiedSources);
   assert.equal(live.check, undefined);
   assert.ok(!live.review?.bump && state.review.suspended);
   assert.match(check().release, /待验/);
@@ -587,7 +626,7 @@ test("private run roots, redacted JSON errors and unstarted service checks", t =
     const service = releaseAt(t, digest(code), "--full");
     writeFileSync(join(dir, "bash"), "#!/bin/sh\necho PRIVATE_SENTINEL >&2\necho PRIVATE_SENTINEL\nexit " + code, { mode: 0o700 });
     const auto = spawnSync(process.execPath, ["scripts/qa/run.mjs", "auto", service.dir], {
-      cwd: root, env: { ...process.env, PATH: dir + ":" + process.env.PATH }, encoding: "utf8",
+      cwd: ordinary.cwd, env: { ...process.env, PATH: dir + ":" + process.env.PATH }, encoding: "utf8",
     });
     assert.equal(auto.status, 2);
     assert.doesNotMatch(auto.stdout + auto.stderr, /PRIVATE_SENTINEL/);
@@ -756,4 +795,200 @@ test("duplicate observations block success but cannot suppress a valid same-roun
   assert.equal(missing.status, 1);
   assert.equal(JSON.parse(missing.stdout).regression.unverified, 1);
   assert.match(missing.stderr, /冻结批次/);
+});
+
+test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a full pass", t => {
+  const { cwd, env, sha } = isolated("0.4.4");
+  const actor = digest("fixture-actor");
+  const { ticketFile, original, inputs } = packages(t, sha, "v0.4.4");
+  Object.assign(env, { IM_QA_TICKET: ticketFile, IM_QA_MANIFEST: original });
+  function cli(code, ...args) {
+    const res = spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd, env, encoding: "utf8" });
+    assert.equal(res.status, code, args[0] + " " + res.stderr);
+    return res.stdout.trim();
+  }
+  const base = ["release", "--full", "--round", round, "--actor", actor];
+  cli(64, ...base); // no scope variables: still no ordinary promotion on this exact tag
+  cli(64, ...base, "--mac", "mac-x64", "--plan-044");
+  const plan = JSON.parse(cli(0, ...base, "--plan-044"));
+  assert.deepEqual(plan.cancelled, ["mac.in-app-auto-upgrade"]);
+  assert.deepEqual(plan.deferred, ["mac-to-windows", "windows-to-mac"]);
+  for (const key of ["cloud.win-x64.restore", "mac-x64.artifact", "win-arm64.inbox.read#7", "mac-x64.backup.upgrade#4"])
+    assert.ok(plan.independent.includes(key));
+  const open = [...base, "--scope-044"];
+  assert.equal(plan.decision, "");
+  assert.equal(plan.risk, "");
+  cli(64, ...open);
+  const file = join(dirname(ticketFile), "scope.json");
+  function supply(body) {
+    const text = JSON.stringify(body, null, 2) + "\n";
+    writeFileSync(file, text, { mode: 0o600 });
+    Object.assign(env, { IM_QA_SCOPE_044: file, IM_QA_SCOPE_044_SHA256: hash(text) });
+  }
+  function originalFile(name, body) {
+    const bytes = JSON.stringify(body, null, 2) + "\n";
+    env[name] = join(cwd, name);
+    writeFileSync(env[name], bytes, { mode: 0o600 });
+    return hash(bytes);
+  }
+  const decision = originalFile("IM_QA_DECISION_044", ["decision", round]);
+  const risk = originalFile("IM_QA_RISK_044", ["risk", round]);
+  Object.assign(plan, { decision, risk, until: "2999-01-01T00:00:00.000Z" });
+  for (const patch of [{ policy: "v0.4.4-win-local-v1" }, { tag: "v0.4.5" }, { round: risk }, { actor: digest("other") }, { decision: risk },
+    { until: "2000-01-01T00:00:00.000Z" }, { actions: plan.actions.slice(1) }, { extra: true }]) {
+    supply({ ...plan, ...patch });
+    cli(64, ...open);
+  }
+  supply(plan);
+  env.IM_QA_SCOPE_044_SHA256 = digest("wrong");
+  cli(64, ...open);
+  supply(plan);
+  cli(64, ...base);
+  cli(64, ...base, "--risk", "win-x64:inbox.read", "--scope-044");
+  const dir = cli(0, ...open), meta = load(join(dir, "run.json"));
+  cli(64, ...open);
+  assert.doesNotMatch(readFileSync(join(dir, "cards.md"), "utf8"), /^### (?:win-|mac-x64)/m);
+  const rows = select(catalog, "release", undefined, undefined, meta.scope);
+  const windows = rows.filter(r => r.platform.startsWith("win-"));
+  const intel = rows.filter(r => r.platform === "mac-x64");
+  const arm = rows.filter(r => r.platform === "mac-arm64");
+  const transfer = arm.filter(r => r.journey === "backup");
+  const inspect = code => cli(code, "review", dir, round, actor, "--verified");
+  const results = join(dir, "results");
+  for (const args of inputs.slice(0, 3)) cli(0, "bind", dir, ...args);
+  recordServices(dir, meta, arm);
+  for (const row of arm.filter(r => r.kind !== "service")) {
+    record(dir, row, meta, { state: "pass", details: details(meta, row) },
+      load(join(results, row.platform + ".build.json")));
+  }
+  inspect(64);
+  cli(0, "bind", dir, ...inputs[3]);
+  inspect(64);
+  assert.match(cli(4, "status", dir), /independentPending [1-9]/);
+  const folder = join(cwd, "IM_QA_CHECKS_044.d");
+  mkdirSync(folder, { mode: 0o700 });
+  function source(body) {
+    const bytes = JSON.stringify(body), h = hash(bytes);
+    writeFileSync(join(folder, h), bytes, { mode: 0o600 });
+    return h;
+  }
+  assert.equal(source("fixture-actor"), actor);
+  const controls = source([meta.scope044, plan.independent.filter(k => k.includes("#"))]);
+  const checks = plan.independent.map(k => [k, k.includes("#") ? controls : source([meta.scope044, k])]);
+  const cloud = new Map(checks).get("cloud.win-x64.restore");
+  const key = "mac-arm64.core.private", eventPath = join(results, key + ".json");
+  const d = load(eventPath).details;
+  const live = source([meta.id, key, "实测"]);
+  function submit(h, code) {
+    const fields = { ...d, 实见1: d.实见1.replace(live, h) };
+    writeFileSync(join(dir, key + ".txt"), "轮次=" + meta.id + "\n检查点=" + key + "\n" +
+      Object.entries(fields).map(([k, v]) => k + "=" + v).join("\n") + "\n");
+    cli(code, "record", dir, key, "pass");
+    if (code) assert.throws(() => load(eventPath), { code: "ENOENT" });
+  }
+  rmSync(eventPath);
+  submit(actor, 64);
+  submit(decision, 64);
+  const bound = [join(dir, "run.json"), join(results, "mac-arm64.build.json")].flatMap(path => {
+    const bytes = readFileSync(path), h = hash(bytes);
+    writeFileSync(join(folder, h), bytes, { mode: 0o600 });
+    return [h, source(JSON.parse(bytes))];
+  });
+  for (const h of bound) submit(h, 64);
+  const late = join(results, "win-x64.build.json"), binding = readFileSync(late);
+  rmSync(late);
+  submit(hash(binding), 0);
+  cli(4, "status", dir);
+  writeFileSync(late, binding, { mode: 0o600 });
+  cli(64, "status", dir);
+  rmSync(eventPath);
+  submit(cloud, 0); // Index not received yet. The conflict must surface on re-read.
+  const index = { plan: meta.scope044, checks };
+  const supplyChecks = value => env.IM_QA_CHECKS_044_SHA256 = originalFile("IM_QA_CHECKS_044", value);
+  supplyChecks(index);
+  cli(64, "status", dir);
+  inspect(64);
+  rmSync(eventPath);
+  submit(cloud, 64);
+  submit(live, 0); // One real observation can support multiple assertions.
+  const replace = (target, h) => ({ ...index, checks: checks.map(([k, v]) => [k, k === target ? h : v]) });
+  for (const invalid of [replace("cloud.win-x64.restore", actor), replace("win-arm64.build", live),
+    ...bound.map(h => replace("cloud.win-x64.restore", h)),
+    replace("mac-x64.artifact", new Map(checks).get("mac-arm64.artifact")), replace("win-x64.build", cloud),
+    { ...index, checks: checks.slice(1) }, { ...index, plan: risk },
+    { ...index, checks: checks.map(([k]) => [k, decision]) }]) {
+    supplyChecks(invalid);
+    inspect(64);
+  }
+  supplyChecks(index);
+  const status = cli(5, "status", dir);
+  assert.ok(status.includes("intelSkipped " + intel.length) && status.includes("independentVerified " + checks.length));
+  assert.ok(status.includes("deferred " + windows.length) && status.includes("macOnly " + transfer.length));
+  const receipt = JSON.parse(inspect(5)), { regression } = receipt;
+  assert.deepEqual(regression.scope, { policy: "v0.4.4-mac-arm64-v2", applicableUnverified: 0,
+    decision, risk, plan: env.IM_QA_SCOPE_044_SHA256 });
+  assert.equal(regression.result, "scoped");
+  assert.equal(regression.unverified, windows.length + intel.length + transfer.length);
+  function verify(expected) {
+    const args = [sha, round, actor, regression.proof, "scoped", regression.unverified, plan.manifest, expected];
+    const src = 'import { verifiedSources } from "./scripts/qa/evidence.mjs";' +
+      'console.log(Array.isArray(verifiedSources(...JSON.parse(process.argv[1]))))';
+    return execFileSync(process.execPath, ["--input-type=module", "-e", src, JSON.stringify(args)],
+      { cwd, env: { ...env, IM_QA_REVIEW_DIR: dir }, encoding: "utf8" }).trim();
+  }
+  assert.equal(verify(receipt), "true");
+  assert.equal(verify(null), "false");
+  const { scope, ...bareReceipt } = regression;
+  for (const edited of [{ ...bareReceipt, result: "pass", unverified: 0 }, { ...regression, scope: { ...scope, risk: digest("other") } },
+    { ...regression, scope: { ...scope, applicableUnverified: false } }, { ...regression, extra: true }])
+    assert.equal(verify({ ...receipt, regression: edited }), "false");
+  const raw = join(folder, cloud), bytes = readFileSync(raw);
+  rmSync(raw);
+  inspect(64);
+  assert.equal(verify(receipt), "false");
+  writeFileSync(raw, "changed", { mode: 0o600 });
+  cli(64, "status", dir);
+  inspect(64);
+  writeFileSync(raw, bytes);
+  assert.equal(verify(receipt), "true");
+  const adjusted = checks.map(([key]) => [key, source(["other", key])]);
+  supplyChecks({ ...index, checks: adjusted });
+  assert.equal(verify(receipt), "false");
+  supplyChecks(index);
+  originalFile("IM_QA_RISK_044", ["other"]);
+  inspect(64);
+  originalFile("IM_QA_RISK_044", ["risk", round]);
+  const event = join(results, transfer[0].key + ".json"), good = load(event);
+  for (const role of ["旧版/0.4.3", "旧版/mac-arm64/0.4.4", ...["mac-x64", "win-x64"].map(p => "同头/" + p + "/" + sha + "/test-build")]) {
+    put(event, { ...good, details: { ...good.details, 角色: role } });
+    inspect(64);
+  }
+  for (const state of ["skip", "blocked"]) {
+    const { details: _, ...rest } = good;
+    put(event, { ...rest, state, reason: "fixture" });
+    inspect(64);
+  }
+  put(event, { ...good, details: { ...good.details, 实见1: "实测|" + decision + "|reused" } });
+  inspect(64);
+  rmSync(event);
+  inspect(64);
+  put(event, good);
+  for (const row of [windows[0], intel[0]]) cli(64, "record", dir, row.key, "pass");
+  const saved = join(dir, "run.json");
+  const { scope044: _, ...bare } = meta;
+  put(saved, bare);
+  inspect(64);
+  put(saved, meta);
+  assert.deepEqual(JSON.parse(inspect(5)).regression, regression);
+  supply({ ...plan, risk: digest("replacement") });
+  inspect(64);
+  rmSync(file);
+  inspect(64);
+  delete env.IM_QA_SCOPE_044;
+  delete env.IM_QA_SCOPE_044_SHA256;
+  cli(64, ...base);
+  cli(0, "invalidate", dir, transfer[0].key, "synthetic failure");
+  const withdrawal = JSON.parse(inspect(1)).regression;
+  assert.equal(withdrawal.result, "fail");
+  assert.equal(withdrawal.unverified, regression.unverified);
 });

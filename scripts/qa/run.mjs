@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { validateService, frozenPackages, privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { onsite044, plan044, scope044, validateService, frozenPackages, privateRun, planDigest, hash, hex, load, save, fieldsFor, pin, record, invalidate, defect, report, review } from "./evidence.mjs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -10,7 +10,7 @@ const usage = `node scripts/qa/run.mjs
   audit | inventory | assertions | observations
   dev <journey|checkpoint|anchor> [platform] [--offline]
   integration <journey|checkpoint|anchor> [platform] [--offline]
-  release [--mac mac-arm64|mac-x64] [--win win-arm64|win-x64] [--change platform:target] [--risk platform:target] [--full] [--round <digest> --actor <digest>]
+  release [--mac mac-arm64|mac-x64] [--win win-arm64|win-x64] [--change platform:target] [--risk platform:target] [--full] [--round <digest> --actor <digest>] [--plan-044|--scope-044]
   bind <dir> <manifest.json> [installer]
   invalidate <dir> <key> <reason>
   defect <dir> <reason>
@@ -57,7 +57,7 @@ function preview(dir, meta, rows, result, key) {
   const groups = new Map();
   for (const row of rows) {
     const build = result.builds.get(row.platform);
-    if (!build || row.kind === "service" || result.events.has(row.key) || (key !== "all" && key !== row.key)) continue;
+    if ((meta.scope044 && !onsite044(row)) || !build || row.kind === "service" || result.events.has(row.key) || (key !== "all" && key !== row.key)) continue;
     const file = join(dir, row.key + ".txt");
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.nlink !== 1) throw Error("模板须为独立普通文件");
@@ -79,9 +79,10 @@ function cards(dir, catalog, rows, meta) {
     "先读 docs/testing/README.md。每次核实例、身份、目标和授权。未授权不操作，回执未知不重发。",
     "先定等待上限，状态可见且稳定再取证。工具失效可直接核实目标及可见结果，否则未验。确认失败优先。",
     "逐项填 实测|来源摘要|实际结果，离线分支用 对照。核对在途和复原。范围外严重失败用 defect。"];
+  if (meta.scope044) lines.push("仅 0.4.4 适用范围。Windows 本机及双向恢复暂搁未验，Intel 实机跳过。四包均须绑定。Mac 应用内自动升级已取消，ARM 备份仍核可执行部分。");
   const journeys = [...catalog.journeys.values()];
   if (meta.scope) {
-    lines.push(meta.scope.full ? "全矩阵" : "默认范围，不能交整版通过摘要", JSON.stringify(meta.scope));
+    lines.push(meta.scope044 ? "受限，未覆盖完整矩阵" : meta.scope.full ? "全矩阵" : "默认范围，不能交整版通过摘要", JSON.stringify(meta.scope));
     journeys.unshift({ id: "core", title: "七段核心流程", 起点: "确认同头和测试授权，逐段记录实际回执。",
       恢复: "即使中断也要复原设置。", 风险: "任一步缺证不可通过，工具不能抵消原生失败。" });
   }
@@ -90,6 +91,11 @@ function cards(dir, catalog, rows, meta) {
     if (!selected.length) continue;
     lines.push("", "## " + j.title, j.起点, "恢复 · " + j.恢复, "风险 · " + j.风险);
     for (const row of selected) {
+      if (meta.scope044 && !onsite044(row)) {
+        lines.push("", (row.platform === "mac-x64" ? "实机跳过 " : "暂搁未验 ") + row.key,
+          ...row.assertions.flatMap((a, i) => a.startsWith("对照 ") ? ["另核 " + row.key + "#" + (i + 1) + " " + a] : []));
+        continue;
+      }
       lines.push("", "### " + row.key + " " + row.kind, row.action,
         ...row.assertions.map((a, i) => (i + 1) + ". " + a), "留证 · " + row.proof);
       if (row.kind !== "service") {
@@ -177,12 +183,15 @@ function main() {
     version: JSON.parse(read("package.json")).version, revision: git("rev-parse", "HEAD"),
     catalog: hash(text.replaceAll("\r\n", "\n")),
   };
+  const boundary = cmd === "release" && ["--plan-044", "--scope-044"].includes(args.at(-1)) ? args.pop() : null;
   const create = ["dev", "integration", "release"].includes(cmd);
   let dir, meta;
   if (create) {
     if (cmd !== "release" && args.length > 2) throw Error(usage);
     const selection = cmd === "release" ? releaseArgs(args) : { target: args[0], platform: args[1] ?? host };
     meta = { ...current, id: randomUUID(), mode: cmd, ...selection, started: new Date().toISOString() };
+    if (meta.round && meta.scope.full && JSON.parse(git("show", "HEAD:package.json")).version !== meta.version)
+      throw Error("候选版本不符");
     if (meta.round && (process.env.IM_QA_TICKET || process.env.IM_QA_MANIFEST)) meta.seal = frozenPackages(meta).seal;
   } else {
     const counts = { status: args[1] === "--card" ? [3] : [1], auto: [1], record: [3, 4], invalidate: [3], defect: [2], bind: [2, 3], review: [4] };
@@ -198,19 +207,31 @@ function main() {
   const rows = select(catalog, meta.mode, meta.target, meta.platform, meta.scope);
   if (meta.scope) {
     const plan = planDigest(meta.scope, rows);
+    if (boundary === "--plan-044") return console.log(JSON.stringify(plan044(meta, rows), null, 2));
+    if (boundary === "--scope-044") {
+      meta.scope044 = scope044(meta, rows).plan;
+      if (readdirSync(tmpdir()).some(n => n.startsWith("im-run-" + meta.round + "-"))) throw Error("范围轮已存在");
+    } else if (create && meta.round && meta.scope.full && meta.version === "0.4.4") {
+      throw Error("已有限定范围，不能按普通轮开表");
+    }
     if (create) meta.plan = plan;
     else if (plan !== meta.plan) throw Error("发布范围与开轮不符");
-    console.error(meta.scope.full ? "全矩阵" : "默认范围，不能交整版通过摘要");
+    console.error(meta.scope044 ? "0.4.4 受限范围，非全量通过" : meta.scope.full ? "全矩阵" : "默认范围，不能交整版通过摘要");
   }
   if (create) {
-    dir = mkdtempSync(join(tmpdir(), meta.round ? "im-run-" + meta.round + "-" : "im-run-"));
+    const prefix = join(tmpdir(), meta.round ? "im-run-" + meta.round + "-" : "im-run-");
+    if (meta.scope044) {
+      dir = prefix + "scoped";
+      mkdirSync(dir, { mode: 0o700 });
+    } else dir = mkdtempSync(prefix);
     mkdirSync(join(dir, "results"), { mode: 0o700 });
     save(join(dir, "run.json"), meta);
     cards(dir, catalog, rows, meta);
     console.log(dir);
     console.error(rows.length, "项，查看 cards.md，运行 status 判定");
   }
-  const result = report(dir, rows, meta, ["review", "defect", "invalidate"].includes(cmd));
+  const negative = meta.scope044 && cmd === "record" && args[2] === "fail";
+  const result = report(dir, rows, meta, negative || ["review", "defect", "invalidate"].includes(cmd));
   if (cmd === "status") {
     if (result.context.conflict) console.error("QA_SOURCE_CONFLICT 原证冲突");
     if (result.context.packageConflict) console.error("QA_PACKAGE_CONFLICT 批次待核");
@@ -233,14 +254,14 @@ function main() {
   } else if (cmd === "review") {
     const summary = review(meta, result, ...args.slice(1));
     console.log(JSON.stringify(summary));
-    process.exitCode = summary.regression.result === "fail" ? 1 : 0;
+    process.exitCode = summary.regression.result === "fail" ? 1 : summary.regression.result === "scoped" ? 5 : 0;
   } else if (cmd === "record" || cmd === "invalidate") {
     const row = rows.find(r => r.key === args[1]);
     if (!row) throw Error("目标不在本轮");
     if (cmd === "invalidate") invalidate(dir, row, meta, result.events.get(row.key), args[2]);
     else record(dir, row, meta, manual(dir, meta, row, args[2], args[3]), result.builds.get(row.platform), result.context);
   } else if (cmd !== "release") {
-    const row = rows.find(r => r.kind === "service" && r.platform === host && !result.events.has(r.key));
+    const row = rows.find(r => r.kind === "service" && (!meta.scope044 || onsite044(r)) && r.platform === host && !result.events.has(r.key));
     if (row) {
       const data = auto(row, meta, offline);
       record(dir, row, meta, data);

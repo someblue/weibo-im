@@ -1,7 +1,8 @@
 import type { ContactsResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
+import { sessionForAccount } from "@/server/weibo/mutation";
 import { getContactConversationKey } from "@/domain/im/conversation";
-import { getMessageId, getRecallNotice, isMessageRecalled } from "@/domain/im/message";
+import { getMessageId, isMessageRecalled } from "@/domain/im/message";
 import { readContacts, visibleMessage } from "@/server/im/read-through";
 import { storedMessage } from "@/server/store/messages";
 import { applyBannerFilters } from "@/server/im/banner-filter";
@@ -10,7 +11,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request?: Request) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
@@ -18,26 +19,27 @@ export async function GET() {
 
   try {
     const result = await readContacts(session);
-    const contacts = await applyBannerFilters(session, result.contacts);
-    // A withdrawn head may already be outside the next poll. Use the same
-    // account-scoped projection as history, never the client's cached text.
-    for (const contact of contacts) {
-      const notice = contact.message;
-      if (!isMessageRecalled(notice)) continue;
-      const id = getMessageId(notice);
-      const row = storedMessage(session.accountId, getContactConversationKey(contact), id);
-      const saved = row?.isRecalled && visibleMessage(row, session.ownUserId);
-      if (saved && saved.hasRecallArchive && isMessageRecalled(saved) && getMessageId(saved) === id) {
-        contact.message = { ...saved, groupNotice: notice.groupNotice,
-          recallNotice: getRecallNotice(notice) ?? saved.recallNotice ?? "一条消息已撤回" };
-      }
-    }
     const body: ContactsResponse = {
       ok: true,
       accountId: session.accountId,
-      contacts,
+      contacts: await applyBannerFilters(session, result.contacts),
       upstream: result.upstream,
     };
+    // The next page may no longer include this withdrawal. Only the open
+    // conversation requests its local copy. CLI and list previews stay intact.
+    const key = request?.headers.get("X-Recall-Conversation");
+    if (key && request?.headers.get("X-Recall-Account") === session.accountId && result.upstream.status === "ok") {
+      sessionForAccount(session.accountId);
+      const contact = body.contacts.find(item => getContactConversationKey(item) === key);
+      if (contact && isMessageRecalled(contact.message)) {
+        const id = getMessageId(contact.message);
+        const row = storedMessage(session.accountId, key, id);
+        const saved = row?.isRecalled && visibleMessage(row, session.ownUserId);
+        if (saved && saved.hasRecallArchive && isMessageRecalled(saved) && getMessageId(saved) === id) {
+          body.activeRecall = { conversationKey: getContactConversationKey(contact), message: saved };
+        }
+      }
+    }
     return jsonResponse(body);
   } catch (error: unknown) {
     return toErrorResponse(error);

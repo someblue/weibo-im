@@ -623,7 +623,9 @@ export class ImController {
     if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null, contactsErrorCode: null });
     else if (this.snapshot.readVerification === "failed") this.publish({ readVerification: "checking" });
     try {
-      const result = await transport.fetchContacts({ signal: request.signal });
+      const { accountId, selectedKey: conversationKey } = this.snapshot;
+      const result = await transport.fetchContacts({ signal: request.signal,
+        recallFor: accountId && conversationKey ? { accountId, conversationKey } : undefined });
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
       if (this.snapshot.accountId && result.accountId !== this.snapshot.accountId) {
         this.resetAccount("账号已切换，已清除旧会话状态");
@@ -647,10 +649,11 @@ export class ImController {
           // Replace only the matching bubble, never insert a summary as a new row.
           const index = messages.findLastIndex(row => getMessageId(row) === id);
           const row = messages[index];
-          if (row && (!isMessageRecalled(row) || (preview.message.hasRecallArchive && !row.hasRecallArchive))) {
+          const saved = result.activeRecall?.conversationKey === selectedKey ? result.activeRecall.message : undefined;
+          const archive = saved?.hasRecallArchive && isMessageRecalled(saved) && getMessageId(saved) === id ? saved : undefined;
+          if (row && (!isMessageRecalled(row) || (archive && !row.hasRecallArchive))) {
             messages = messages.slice();
-            messages[index] = preview.message.hasRecallArchive ? preview.message :
-              { ...preview.message, time: row.time, created_at: row.created_at };
+            messages[index] = archive ?? { ...preview.message, time: row.time, created_at: row.created_at };
             // If the poll arrived first, its read evidence is now obsolete.
             if (readTargets(active, preview.bannerFilter).has(id)) {
               this.latestPageVerified = false;

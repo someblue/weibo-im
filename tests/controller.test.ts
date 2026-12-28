@@ -753,10 +753,13 @@ describe("Astro state-machine acceptance", () => {
       vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", [loaded]));
       await controller.loadConversation();
       const before = view().messages.at(-1)!;
-      const projected = mode === "archived" || mode === "no archive" ? notice : archive;
-      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
-        contacts: [{ ...contacts[0], message: projected }, contacts[1]], upstream: upstreamOk });
+      const activeRecall = mode === "archived" || mode === "no archive" ? undefined : { conversationKey: key, message: archive };
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", activeRecall,
+        contacts: [{ ...contacts[0], message: notice }, contacts[1]], upstream: upstreamOk });
       await controller.refreshContacts();
+      expect(transport.fetchContacts).toHaveBeenLastCalledWith(expect.objectContaining({
+        recallFor: { accountId: "test-account", conversationKey: key },
+      }));
       const recalled = view().messages.at(-1)!;
       if (mode === "archived") expect(recalled).toBe(before);
       if (mode === "no archive") {
@@ -775,6 +778,26 @@ describe("Astro state-machine acceptance", () => {
         expect(view().messages.find(row => row.id === archive.id)).toBe(recalled);
       }
     });
+
+  it.each(["switch", "wrong id"])("ignores a misplaced contact archive (%s)", async scenario => {
+    const pending = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+    const refresh = controller.refreshContacts();
+    const switched = scenario === "switch";
+    if (switched) {
+      vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("202", [message("1013")]));
+      await controller.selectConversation("group:202");
+    }
+    const notice = { id: "1013", type: 344, content: "成员撤回了一条消息" };
+    pending.resolve({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: contacts.map(contact => ({ ...contact, message: notice })),
+      activeRecall: { conversationKey: "group:101", message: { ...message(switched ? "1013" : "9999"),
+        kind: "recalled", hasRecallArchive: true } } });
+    await refresh;
+    const row = controller.getSnapshot().conversations[switched ? "group:202" : "group:101"].messages.at(-1);
+    expect(row).toMatchObject(notice);
+    expect(row?.hasRecallArchive).not.toBe(true);
+  });
 
   it("keeps a newer arrival readable when a late contact withdraws an earlier message", async () => {
     const pending = deferred<transport.ContactsResponse>();

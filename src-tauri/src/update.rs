@@ -51,6 +51,17 @@ pub async fn install_desktop_update(
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|_| "下载、签名校验或安装失败，请重新检查更新")?;
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        if let Some(sounds) = app.try_state::<crate::message_sound::Sounds>() {
+            sounds.close();
+            let handle = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                handle.state::<crate::message_sound::Sounds>().drain();
+            }).await;
+        }
+    }
     app.request_restart();
     Ok(())
 }

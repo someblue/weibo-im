@@ -39,6 +39,63 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("packaged Mac message sound", () => {
+  it("limits both commands to the packaged Mac main webview at its exact origin", () => {
+    const capability = JSON.parse(readFileSync("src-tauri/capabilities/message-sound.json", "utf8"));
+    expect(capability).toMatchObject({
+      platforms: ["macOS"], local: false, webviews: ["main"],
+      remote: { urls: ["http://127.0.0.1:43183"] }, permissions: ["allow-message-sound"],
+    });
+    expect(capability.windows).toBeUndefined();
+    const permission = readFileSync("src-tauri/permissions/message_sound.toml", "utf8");
+    expect(permission).toContain('commands.allow = ["message_sound_page", "message_sound"]');
+  });
+
+  it("uses only opaque slots, keeps the source until completion and cancels in order", async () => {
+    const Audio = vi.fn();
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke }, __IM_MAC_TONE__: true, Audio });
+    const { MessageSounds } = await import("@/client/im/notifications");
+    const sounds = new MessageSounds<string>();
+    const done: (() => void)[] = [];
+    invoke.mockImplementation((name, args) => {
+      if (name === "message_sound_page") return Promise.resolve(7);
+      return args.play ? new Promise<void>(resolve => done.push(resolve)) : Promise.resolve();
+    });
+    sounds.play("cancelled before dispatch");
+    sounds.clear();
+    sounds.play("first");
+    sounds.play("second");
+    await vi.waitFor(() => expect(done).toHaveLength(2));
+    const [, first] = invoke.mock.calls[1];
+    expect(first).toEqual({ page: 7, slot: expect.any(Number), serial: expect.any(Number),
+      play: true, expires: expect.any(Number) });
+    sounds.cancelWhere(item => item === "first");
+    const [, cancel] = invoke.mock.calls[3];
+    expect(cancel).toMatchObject({ page: 7, slot: first.slot, play: false });
+    expect(cancel.serial).toBeGreaterThan(first.serial);
+    done[0]();
+    await Promise.resolve();
+    expect(sounds.hasActive).toBe(true);
+    done[1]();
+    await vi.waitFor(() => expect(sounds.hasActive).toBe(false));
+    expect(Audio).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back on rejection and can submit the next arrival", async () => {
+    const Audio = vi.fn();
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke }, __IM_MAC_TONE__: true, Audio });
+    const { MessageSounds } = await import("@/client/im/notifications");
+    const sounds = new MessageSounds();
+    invoke.mockRejectedValueOnce(new Error("bridge")).mockResolvedValueOnce(3);
+    sounds.play();
+    await vi.waitFor(() => expect(sounds.hasActive).toBe(false));
+    sounds.play();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("message_sound",
+      expect.objectContaining({ page: 3, play: true })));
+    expect(Audio).not.toHaveBeenCalled();
+  });
+});
+
 describe("message sound", () => {
   it("submits the first sound and later sounds independently, even if playback stalls or fails", async () => {
     const { MessageSounds } = await import("@/client/im/notifications");

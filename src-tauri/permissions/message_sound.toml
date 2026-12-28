@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-message-sound"
+description = "Start or cancel the single bundled new-message sound for this page."
+commands.allow = ["message_sound_page", "message_sound"]

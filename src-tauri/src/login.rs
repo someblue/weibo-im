@@ -611,13 +611,15 @@ pub async fn renew_weibo_session(app: AppHandle) -> Result<LoginSummary, String>
 
 /// Logout invalidates any in-flight attempt before removing the saved session, then deletes the
 /// session's cookie jar so nothing can renew it.
-#[tauri::command]
-pub async fn weibo_logout(app: AppHandle) -> Result<(), String> {
+pub async fn weibo_logout(app: AppHandle, on_removed: impl FnOnce()) -> Result<(), String> {
     let path = session_file(&app)?;
     let (active, result) = {
         let mut state = LOGIN_STATE.lock().map_err(|_| "state_failed".to_string())?;
         state.logout(&path)
     };
+    if result.is_ok() {
+        on_removed();
+    }
     if let Some(id) = active {
         for mode in [Mode::Interactive, Mode::Silent] {
             if let Some(window) = app.get_webview_window(&label(id, mode)) {

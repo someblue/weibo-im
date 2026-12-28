@@ -18,6 +18,13 @@ import { IMSettings } from "@/types/im";
 const MAX_ACTIVE_SOUNDS = 20;
 const SOUND_TIMEOUT_MS = 10_000;
 
+// Slots are shared by previews and arrivals. A delayed cancellation can never
+// silence a later occupant, even if the IPC runtime schedules requests out of order.
+const usedSlots = new Set<number>();
+let nextSlot = 0;
+let serial = 0;
+let macPage: Promise<number | null> | undefined;
+
 export class MessageSounds<T> {
   private active = new Map<() => void, T | undefined>();
 
@@ -33,6 +40,10 @@ export class MessageSounds<T> {
 
   play(source?: T) {
     if (typeof window === "undefined" || this.active.size >= MAX_ACTIVE_SOUNDS) return;
+    if ("__IM_MAC_TONE__" in window) {
+      this.playMac(source);
+      return;
+    }
     let sound: HTMLAudioElement;
     try {
       // A live AudioContext can synchronously wait for the output device's sample rate.
@@ -66,6 +77,41 @@ export class MessageSounds<T> {
     } catch {
       cancel();
     }
+  }
+
+  private playMac(source?: T) {
+    if (usedSlots.size >= MAX_ACTIVE_SOUNDS) return;
+    while (usedSlots.has(nextSlot)) nextSlot = (nextSlot + 1) % MAX_ACTIVE_SOUNDS;
+    const slot = nextSlot;
+    nextSlot = (nextSlot + 1) % MAX_ACTIVE_SOUNDS;
+    usedSlots.add(slot);
+    const expires = Date.now() + SOUND_TIMEOUT_MS;
+    let stop: (() => Promise<unknown>) | undefined;
+    const finish = () => {
+      if (!this.active.delete(cancel)) return;
+      clearTimeout(timer);
+      usedSlots.delete(slot);
+    };
+    const cancel = () => {
+      if (!this.active.has(cancel)) return;
+      finish();
+      if (!stop) macPage = undefined;
+      void stop?.().catch(() => {});
+    };
+    const timer = setTimeout(cancel, SOUND_TIMEOUT_MS);
+    this.active.set(cancel, source);
+    void (async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!this.active.has(cancel)) return;
+      const pending = macPage ??= invoke<number | null>("message_sound_page");
+      const page = await pending;
+      if (page == null && pending === macPage) macPage = undefined;
+      if (page == null || !this.active.has(cancel) || Date.now() >= expires) return;
+      const change = async (play: boolean) =>
+        invoke("message_sound", { page, slot, serial: ++serial, play, expires });
+      stop = () => change(false);
+      await change(true);
+    })().then(finish, cancel);
   }
 }
 

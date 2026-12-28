@@ -5,12 +5,30 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { writeFileSync, rmSync, mkdtempSync, mkdirSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
-import { read, parse, inventory, select, root, platforms } from "./catalog.mjs";
+import { read, parse, inventory, nativeHandlers, select, root, platforms } from "./catalog.mjs";
 
 const text = read("docs/testing/regression.md");
 const sources = inventory();
 const catalog = parse(text, sources);
 const run = (...args) => spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd: root, encoding: "utf8" });
+
+test("native inventory includes gated commands and keeps following handlers", () => {
+  const sample = 'generate_handler![before, #[cfg(any(windows, target_os = "macos"))] sound::play, after,]';
+  assert.deepEqual(nativeHandlers(sample), ["before", "play", "after"]);
+  assert.throws(() => nativeHandlers("generate_handler![#[unexpected] play, after]"), /无法识别/);
+  assert.throws(() => nativeHandlers("generate_handler![incomplete"), /未找到/);
+  assert.equal(catalog.owners.get("native:record_notification_diagnostic"), "notify.system");
+  for (const key of ["host:message_sound", "native:message_sound_page", "native:message_sound"]) {
+    assert.equal(catalog.owners.get(key), "notify.sound");
+    for (const platform of platforms) {
+      if (platform.startsWith("mac")) {
+        assert.ok(select(catalog, "dev", key, platform).some(row => row.id === "notify.sound"));
+      } else {
+        assert.throws(() => select(catalog, "dev", key, platform), /平台不适用/);
+      }
+    }
+  }
+});
 
 test("discover unmapped, stale and redundant coverage and invalid edges", () => {
   assert.throws(() => parse(text, new Map(sources).set("api:new", "")), /未覆盖 api:new/);

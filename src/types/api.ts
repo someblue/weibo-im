@@ -42,6 +42,8 @@ export interface ContactsResponse {
   ok: true;
   accountId: string;
   contacts: WeiboContact[];
+  /** Only requested by the open conversation. Never part of a contact preview. */
+  activeRecall?: { conversationKey: ConversationKey; message: WeiboMessage };
   upstream: UpstreamStatus;
 }
 

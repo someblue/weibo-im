@@ -165,7 +165,7 @@ export const EMPTY_VIEW: ConversationViewState = {
   searchExtending: false, searchExtendError: null,
 };
 
-type RequestKind = "load" | "history" | "poll" | "read" | "extend" | "gap";
+type RequestKind = "load" | "history" | "poll" | "read" | "extend" | "gap" | "recall";
 
 function newerThan(id: string, baseline: string) {
   return /^\d+$/.test(id) && /^\d+$/.test(baseline) && BigInt(id) > BigInt(baseline);
@@ -325,6 +325,7 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   private restoring?: { ids: Set<string>; invalidated: boolean };
   private pollRecalls?: Set<string>;
+  private archiveRead?: { id: string; notice: WeiboMessage; invalidated: boolean };
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
   // Search changes since this page was requested. A row that was only a
@@ -498,6 +499,7 @@ export class ImController {
     this.generation += 1;
     this.restoring = undefined;
     this.pollRecalls = undefined;
+    this.archiveRead = undefined;
     this.latestPageVerified = false;
     this.unverifiedProjections.clear();
     this.recheckReadAfterPoll = false;
@@ -619,11 +621,14 @@ export class ImController {
     const request = new AbortController();
     this.contactsRequest = request;
     const capturedVersions = new Map(this.contactVersions);
+    let archiveRead: Promise<void> | undefined;
     const wasEmpty = !this.snapshot.accountId;
     if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null, contactsErrorCode: null });
     else if (this.snapshot.readVerification === "failed") this.publish({ readVerification: "checking" });
     try {
-      const result = await transport.fetchContacts({ signal: request.signal });
+      const { accountId, selectedKey: conversationKey } = this.snapshot;
+      const result = await transport.fetchContacts({ signal: request.signal,
+        recallFor: accountId && conversationKey ? { accountId, conversationKey } : undefined });
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
       if (this.snapshot.accountId && result.accountId !== this.snapshot.accountId) {
         this.resetAccount("账号已切换，已清除旧会话状态");
@@ -635,19 +640,34 @@ export class ImController {
       const recheckFilter = this.refreshingFilterKey !== null && this.refreshingFilterKey === selectedKey;
       this.refreshingFilterKey = null;
       let conversations = this.snapshot.conversations;
+      let missingArchive: WeiboMessage | undefined;
       const active = selectedKey && conversations[selectedKey];
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
         let awaitingBodyId = active.awaitingBodyId;
-        if (active.savedHistory && preview && isMessageRecalled(preview.message)) {
+        let messages = active.messages;
+        if (preview && isMessageRecalled(preview.message)) {
           const id = getMessageId(preview.message);
           this.pollRecalls?.add(id);
-          // If the poll won the race, revoke its read evidence too. A local
-          // prepend cannot verify an unread head on behalf of a healthy poll.
-          const latest = active.messages.at(-1);
-          if (latest && getMessageId(latest) === id && !isMessageRecalled(latest)) {
-            this.latestPageVerified = false;
-            if (!awaitingBodyId && (preview.unread_count || preview.hasMention)) awaitingBodyId = id;
+          // A contact can confirm a recall before or after the last prepend.
+          // Replace only the matching bubble, never insert a summary as a new row.
+          const index = messages.findLastIndex(row => getMessageId(row) === id);
+          const row = messages[index];
+          const saved = result.activeRecall?.conversationKey === selectedKey ? result.activeRecall.message : undefined;
+          const archive = saved?.hasRecallArchive && isMessageRecalled(saved) && getMessageId(saved) === id ? saved : undefined;
+          if (row && (!isMessageRecalled(row) || (archive && !row.hasRecallArchive))) {
+            messages = messages.slice();
+            messages[index] = archive ?? { ...preview.message, time: row.time, created_at: row.created_at };
+            // If the poll arrived first, its read evidence is now obsolete.
+            if (readTargets(active, preview.bannerFilter).has(id)) {
+              this.latestPageVerified = false;
+              awaitingBodyId ??= id;
+            }
+          }
+          // The request asked for a different chat's archive. Publish the recall
+          // immediately, then look up only the displayed notice in local history.
+          if (row && conversationKey !== selectedKey && !messages[index].hasRecallArchive) {
+            missingArchive = messages[index];
           }
         }
         if (this.restoring && preview && !areStructurallyEqual(preview.message, existing.get(getContactConversationKey(preview))?.message)) {
@@ -655,7 +675,8 @@ export class ImController {
         }
         const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
         const observed = groupPreview(preview);
-        if (active.awaitingBodyId !== awaitingBodyId || active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
+        if (messages !== active.messages || active.awaitingBodyId !== awaitingBodyId ||
+            active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
             observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
           // An older contact can retire a displaced summary, never a delivered body.
           const head = preview && getMessageId(preview.message);
@@ -664,7 +685,7 @@ export class ImController {
             if (item.id === head) return !isMessageRecalled(preview.message);
             return !item.message.summaryOnly || !newerThan(item.id, head);
           });
-          conversations = { ...conversations, [selectedKey]: { ...active, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
+          conversations = { ...conversations, [selectedKey]: { ...active, messages, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
         }
       }
       const refreshedContacts = result.contacts.map(contact => {
@@ -711,10 +732,17 @@ export class ImController {
           }
         }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
+        // Keep ownership of the badge without freezing a withdrawn preview.
+        if (protectRead) {
+          let message = previous.message;
+          if (previousId === summaryId) {
+            if (selected && result.upstream.status === "ok" && isMessageRecalled(contact.message)) message = contact.message;
+            else if (contact.message.groupNotice) message = { ...message, groupNotice: contact.message.groupNotice };
+          }
+          contact = { ...contact, message, unread_count: previous.unread_count, hasMention: previous.hasMention };
+        }
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
-          ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
-          ...(protectRead ? { message: getMessageId(previous.message) === getMessageId(contact.message) && contact.message.groupNotice
-            ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
+          ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}) };
       });
       const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
       if (wasEmpty || !existing.size) {
@@ -736,6 +764,10 @@ export class ImController {
         this.publish({ accountId: result.accountId, readVerification, contacts, conversations, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
+      if (missingArchive && selectedKey && this.snapshot.selectedKey === selectedKey) {
+        this.archiveRead = { id: getMessageId(missingArchive), notice: missingArchive, invalidated: false };
+      }
+      if (this.archiveRead && result.upstream.status === "ok") archiveRead = this.restoreContactArchive();
       for (const contact of contacts) {
         const key = getContactConversationKey(contact);
         for (const [mid, groupNotice] of Object.entries(contact.groupNotices ?? {})) {
@@ -782,7 +814,44 @@ export class ImController {
         this.scheduleContactsRefresh();
       }
     }
+    await archiveRead;
   };
+
+  // New arrivals can invalidate even a one-row window. Keep an interrupted
+  // lookup for the next ordinary refresh, with only one lookup in flight.
+  private async restoreContactArchive() {
+    const read = this.archiveRead;
+    if (!read || this.requests.has("recall")) return;
+    const { accountId: account, selectedKey: key } = this.snapshot;
+    const { id, notice } = read;
+    if (!key || !this.snapshot.conversations[key]?.messages.includes(notice)) {
+      this.archiveRead = undefined;
+      return;
+    }
+    const { request, current } = this.begin("recall");
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        read.invalidated = false;
+        const { messages: [saved] } = await transport.fetchTimelineWindow(account, key, [id], request.signal);
+        if (!current() || read !== this.archiveRead || account !== this.snapshot.accountId || key !== this.snapshot.selectedKey) return;
+        const rows = this.snapshot.conversations[key].messages;
+        const index = rows.indexOf(notice);
+        if (index >= 0 && read.invalidated) continue;
+        // A verified absence is final too. Never revive a replaced or removed row.
+        this.archiveRead = undefined;
+        if (index < 0 || !saved?.hasRecallArchive || !isMessageRecalled(saved) || getMessageId(saved) !== id) return;
+        const messages = rows.slice();
+        messages[index] = saved;
+        this.patchView(key, { messages });
+        return;
+      }
+    } catch (error) {
+      // Missing or unavailable history leaves the notice and read gate intact.
+      if (current() && isIdentityFailure(error)) this.handleFailure(error);
+    } finally {
+      if (current()) this.requests.delete("recall");
+    }
+  }
 
   private scheduleContactsRefresh() {
     if (this.contactsTimer) clearTimeout(this.contactsTimer);
@@ -933,6 +1002,7 @@ export class ImController {
   // delivers a newer projection. Only invalidate the active batch it touches.
   private observeRow(id: string) {
     if (this.restoring?.ids.has(id)) this.restoring.invalidated = true;
+    if (this.archiveRead?.id === id) this.archiveRead.invalidated = true;
   }
 
   private async restoreHistory(key: string, saved: SavedHistory, signal: AbortSignal, mounted?: WeiboMessage[]) {
@@ -1246,7 +1316,10 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const initial = this.snapshot.conversations[key];
     const { request, current } = this.begin("poll");
-    const recalls = initial.savedHistory ? new Set<string>() : undefined;
+    // A rejected page can be followed by another copy of the old head.
+    const recalls = new Set<string>();
+    const head = initial.messages.at(-1);
+    if (head && isMessageRecalled(head)) recalls.add(getMessageId(head));
     this.pollRecalls = recalls;
     this.latestPageVerified = false;
     this.unverifiedProjections.clear();
@@ -1260,10 +1333,11 @@ export class ImController {
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       // A healthy response already in transit when contacts confirmed a
-      // recall cannot certify the older body, even before the prepend lands.
-      if (recalls?.size) {
+      // recall cannot certify the older body or advance either cursor.
+      if (recalls.size) {
         const stale = (row: WeiboMessage) => recalls.has(getMessageId(row)) && !isMessageRecalled(row);
-        if (result.newMessages.some(stale) || result.backfill?.messages.some(stale)) return;
+        if (result.newMessages.some(stale) || result.backfill?.messages.some(stale) ||
+            (result.leadingPreview && stale(result.leadingPreview))) return;
       }
       // A poll dispatched before a verified prepend can still contain old
       // versions of the same rows. Leave its cursors and receipts together
@@ -1404,6 +1478,7 @@ export class ImController {
           if (message.groupNotice && pending) this.notify(currentContact, message, pending.toastSession);
         }
       }
+      if (this.archiveRead && verifiesLatestPage(result.upstream)) void this.restoreContactArchive();
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);

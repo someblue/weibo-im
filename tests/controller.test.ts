@@ -147,6 +147,34 @@ describe("pending message sounds", () => {
     expect(sound.pause).toHaveBeenCalledOnce();
   });
 
+  it("retires only the matching contact sound and rejects a conflicting backfill before notifying", async () => {
+    const [sound, other] = await hold(first, mention);
+    const pending = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      contacts: [{ ...contacts[0], message: recalled }, { ...contacts[1], message: { ...mention, kind: "recalled" } }],
+      upstream: upstreamOk });
+    await controller.refreshContacts();
+    expect(sound.pause).toHaveBeenCalledOnce();
+    expect(other.pause).not.toHaveBeenCalled();
+    const next = message("1016", 13);
+    pending.resolve({ ...poll([{ ...mention, kind: "recalled" }, next]),
+      backfill: { messages: [first], resumeAfter: "1016" } });
+    await vi.advanceTimersByTimeAsync(0);
+    const view = controller.getSnapshot().conversations["group:101"];
+    expect(view.pollAfter).toBe("1015");
+    expect(view.messages.at(-2)?.kind).toBe("recalled");
+    expect(view.messages.at(-1)).toEqual(mention);
+    expect(other.pause).not.toHaveBeenCalled();
+    expect(toasts).toHaveBeenCalledTimes(2);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce(poll([recalled, mention, next]));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(toasts).toHaveBeenCalledTimes(3);
+    expect(sound.pause).toHaveBeenCalledOnce();
+    expect(other.pause).not.toHaveBeenCalled();
+  });
+
   it("retires a pending group marker even before a sound has started loading", async () => {
     const requests = await hold();
     controller.toggleMute("group:101", true, "6");
@@ -668,6 +696,69 @@ describe("Astro state-machine acceptance", () => {
     pending.resolve({ ...page("101", [message("1011", 1)]), hasMore: false, nextCursor: null });
     await history;
     expect(controller.getSnapshot().conversations["group:101"].messages.map(entry => entry.id)).toEqual(["1011", "1013", "1014"]);
+  });
+
+  it.each(["unchanged", "renamed", "poll first", "known at dispatch", "other group"])(
+    "checks a contact recall without saved history before accepting a poll (%s)", async order => {
+      const key = "group:101" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const head = view().messages.at(-1)!;
+      expect(view().savedHistory).toBeUndefined();
+      const pending = deferred<transport.PollResponse>();
+      vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+      if (order !== "known at dispatch") await vi.advanceTimersByTimeAsync(4000);
+      const response = { ok: true as const, accountId: "test-account", conversationKey: key, upstream: upstreamOk };
+      const deliver = async () => {
+        pending.resolve({ ...response, newMessages: [order === "unchanged" ? head : { ...head, sender_screen_name: "updated" }] });
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      if (order === "poll first") await deliver();
+      const recall = { ...head, kind: "recalled" as const, isRecalled: true, recallNotice: "成员撤回了一条消息" };
+      const unrelated = order === "other group";
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ...response, contacts: contacts.map((contact, index) =>
+        index === (unrelated ? 1 : 0) ? { ...contact, message: recall } : contact) });
+      const seen: WeiboMessage[] = [];
+      const unsubscribe = controller.subscribe(() => seen.push(view().messages.at(-1)!));
+      await controller.refreshContacts();
+      if (order === "known at dispatch") await vi.advanceTimersByTimeAsync(4000);
+      if (order !== "poll first") await deliver();
+      unsubscribe();
+      await controller.acknowledge();
+      if (unrelated) {
+        expect(view().messages.at(-1)).toMatchObject({ ...head, sender_screen_name: "updated" });
+        expect(transport.postRead).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(transport.postRead).not.toHaveBeenCalled();
+      expect(seen.length).toBeGreaterThan(0);
+      for (const row of seen) expect(row).toMatchObject(recall);
+      expect(controller.getSnapshot().contacts[0]).toMatchObject({ message: recall, unread_count: 3 });
+      expect(view().awaitingBodyId).toBe("1013");
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...response, newMessages: [recall] });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(view().awaitingBodyId).toBeNull();
+      expect(transport.postRead).not.toHaveBeenCalled();
+      await controller.acknowledge();
+      expect(transport.postRead).toHaveBeenCalledOnce();
+    });
+
+  it("keeps a newer arrival readable when a late contact withdraws an earlier message", async () => {
+    const pending = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+    const refresh = controller.refreshContacts();
+    const next = message("1014", 11);
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", newMessages: [next], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    pending.resolve({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: [{ ...contacts[0], message: { ...message("1013"), kind: "recalled" } }, contacts[1]] });
+    await refresh;
+    expect(controller.getSnapshot().conversations["group:101"].messages).toMatchObject([
+      { id: "1013", kind: "recalled" }, next,
+    ]);
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ message: next, unread_count: 4 });
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
   });
 
   it("merges same-id recall updates and never notifies duplicate polling messages", async () => {
@@ -1400,7 +1491,7 @@ it.each(["scroll", "extend", "retry", "churn", "contact", "quote", "late poll"])
   });
 
 it.each(["contacts first", "poll first", "poll last", "same poll", "with arrival",
-  "new recall", "new correction", "verified recall"])(
+  "new recall", "new correction", "verified recall", "after prepend"])(
   "binds a re-entry retry to the current mounted rows (%s)", async order => {
     const rows = Array.from({ length: 300 }, (_, i) => message(String(i + 1), i + 1));
     const latest = { ...page("101", rows.slice(-20)), nextCursor: "281" };
@@ -1455,26 +1546,36 @@ it.each(["contacts first", "poll first", "poll last", "same poll", "with arrival
     const older = controller.loadHistory(mounted);
     await vi.advanceTimersByTimeAsync(0);
     expect(windows.map(ids => ids.length)).toEqual(newPoll ? [240, 60, 240] : [240, 60]);
+    if (order === "after prepend") {
+      held.resolve();
+      await older;
+      expect(view().savedHistory).toBeUndefined();
+      expect(view()).toMatchObject({ loadingHistory: false, awaitingBodyId: "300", pollAfter: "281" });
+    }
     if (order === "poll first") await deliver(renamed);
     stored = order === "new correction" ? corrected : recalled;
     version++;
-    if (newPoll) await deliver(stored);
-    else {
-      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
-        contacts: [{ ...unread, message: recalled }, contacts[1]], upstream: upstreamOk });
-      await controller.refreshContacts();
-      if (order === "contacts first" || order === "with arrival") await deliver(renamed);
-      if (order === "same poll") await deliver(head);
-      if (order === "verified recall") await deliver(recalled);
-    }
-    const mustWait = !newPoll && order !== "verified recall";
-    if (order === "poll first" || !mustWait) expect(view().messages.at(-1)).not.toBe(mounted.at(-1));
-    else expect(view().messages.at(-1)).toBe(mounted.at(-1));
-    if (mustWait) await controller.acknowledge();
     const published: WeiboMessage[] = [];
     const unsubscribe = controller.subscribe(() => {
       if (view().messages[0]?.id === "1") published.push(view().messages.at(-1)!);
     });
+    if (newPoll) await deliver(stored);
+    else {
+      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+        contacts: [{ ...unread, message: recalled }, contacts[1]], upstream: upstreamOk });
+      if (order === "poll first" || order === "after prepend") expect(view().messages.at(-1)).not.toBe(mounted.at(-1));
+      else expect(view().messages.at(-1)).toBe(mounted.at(-1));
+      await controller.refreshContacts();
+      const confirmed = view().messages.at(-1);
+      expect(confirmed).toMatchObject(recalled);
+      if (order === "contacts first" || order === "with arrival" || order === "after prepend") await deliver(renamed);
+      if (order === "same poll") await deliver(head);
+      if (order === "verified recall") await deliver(recalled);
+      else expect(view().messages.at(-1)).toBe(confirmed);
+    }
+    const mustWait = !newPoll && order !== "verified recall";
+    expect(view().messages.at(-1)).not.toBe(mounted.at(-1));
+    if (mustWait) await controller.acknowledge();
     held.resolve();
     await older;
     if (order === "poll last") await deliver(renamed);
@@ -1491,7 +1592,8 @@ it.each(["contacts first", "poll first", "poll last", "same poll", "with arrival
     expect(view().messages).toHaveLength(300);
     expect(view().messages[60]).toBe(mounted[0]);
     expect(view()).toMatchObject({ nextCursor: null, hasMoreHistory: false });
-    expect(windows.map(ids => ids.length)).toEqual(newPoll ? [240, 60, 240, 60, 240] : [240, 60, 60, 240]);
+    expect(windows.map(ids => ids.length)).toEqual(order === "after prepend" ? [240, 60, 240] :
+      newPoll ? [240, 60, 240, 60, 240] : [240, 60, 60, 240]);
     expect(transport.postRead).not.toHaveBeenCalled();
     vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account", conversationKey: "group:101",
       newMessages: [stored, ...arrival], upstream: upstreamOk });

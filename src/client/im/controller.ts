@@ -639,15 +639,22 @@ export class ImController {
       if (selectedKey && active && result.upstream.status === "ok") {
         const preview = result.contacts.find(contact => getContactConversationKey(contact) === selectedKey);
         let awaitingBodyId = active.awaitingBodyId;
-        if (active.savedHistory && preview && isMessageRecalled(preview.message)) {
+        let messages = active.messages;
+        if (preview && isMessageRecalled(preview.message)) {
           const id = getMessageId(preview.message);
           this.pollRecalls?.add(id);
-          // If the poll won the race, revoke its read evidence too. A local
-          // prepend cannot verify an unread head on behalf of a healthy poll.
-          const latest = active.messages.at(-1);
-          if (latest && getMessageId(latest) === id && !isMessageRecalled(latest)) {
-            this.latestPageVerified = false;
-            if (!awaitingBodyId && (preview.unread_count || preview.hasMention)) awaitingBodyId = id;
+          // A contact can confirm a recall before or after the last prepend.
+          // Replace only the matching bubble, never insert a summary as a new row.
+          const index = messages.findLastIndex(row => getMessageId(row) === id);
+          const row = messages[index];
+          if (row && !isMessageRecalled(row)) {
+            messages = messages.slice();
+            messages[index] = { ...preview.message, time: row.time, created_at: row.created_at };
+            // If the poll arrived first, its read evidence is now obsolete.
+            if (readTargets(active, preview.bannerFilter).has(id)) {
+              this.latestPageVerified = false;
+              awaitingBodyId ??= id;
+            }
           }
         }
         if (this.restoring && preview && !areStructurallyEqual(preview.message, existing.get(getContactConversationKey(preview))?.message)) {
@@ -655,7 +662,8 @@ export class ImController {
         }
         const unreadPreviewId = pendingContactBody(active, preview, result.upstream, this.snapshot.messagesUpstream);
         const observed = groupPreview(preview);
-        if (active.awaitingBodyId !== awaitingBodyId || active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
+        if (messages !== active.messages || active.awaitingBodyId !== awaitingBodyId ||
+            active.unreadPreviewId !== unreadPreviewId || observed?.id !== active.groupPreview?.id ||
             observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
           // An older contact can retire a displaced summary, never a delivered body.
           const head = preview && getMessageId(preview.message);
@@ -664,7 +672,7 @@ export class ImController {
             if (item.id === head) return !isMessageRecalled(preview.message);
             return !item.message.summaryOnly || !newerThan(item.id, head);
           });
-          conversations = { ...conversations, [selectedKey]: { ...active, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
+          conversations = { ...conversations, [selectedKey]: { ...active, messages, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
         }
       }
       const refreshedContacts = result.contacts.map(contact => {
@@ -711,10 +719,17 @@ export class ImController {
           }
         }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
+        // Keep ownership of the badge without freezing a withdrawn preview.
+        if (protectRead) {
+          let message = previous.message;
+          if (previousId === summaryId) {
+            if (selected && result.upstream.status === "ok" && isMessageRecalled(contact.message)) message = contact.message;
+            else if (contact.message.groupNotice) message = { ...message, groupNotice: contact.message.groupNotice };
+          }
+          contact = { ...contact, message, unread_count: previous.unread_count, hasMention: previous.hasMention };
+        }
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
-          ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
-          ...(protectRead ? { message: getMessageId(previous.message) === getMessageId(contact.message) && contact.message.groupNotice
-            ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
+          ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}) };
       });
       const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
       if (wasEmpty || !existing.size) {
@@ -1246,7 +1261,10 @@ export class ImController {
     if (!key || !this.snapshot.conversations[key] || this.snapshot.conversations[key].loading) return;
     const initial = this.snapshot.conversations[key];
     const { request, current } = this.begin("poll");
-    const recalls = initial.savedHistory ? new Set<string>() : undefined;
+    // A rejected page can be followed by another copy of the old head.
+    const recalls = new Set<string>();
+    const head = initial.messages.at(-1);
+    if (head && isMessageRecalled(head)) recalls.add(getMessageId(head));
     this.pollRecalls = recalls;
     this.latestPageVerified = false;
     this.unverifiedProjections.clear();
@@ -1260,10 +1278,11 @@ export class ImController {
       const before = this.snapshot.conversations[key].messages;
       const previousRows = new Map(before.map(message => [getMessageId(message), message]));
       // A healthy response already in transit when contacts confirmed a
-      // recall cannot certify the older body, even before the prepend lands.
-      if (recalls?.size) {
+      // recall cannot certify the older body or advance either cursor.
+      if (recalls.size) {
         const stale = (row: WeiboMessage) => recalls.has(getMessageId(row)) && !isMessageRecalled(row);
-        if (result.newMessages.some(stale) || result.backfill?.messages.some(stale)) return;
+        if (result.newMessages.some(stale) || result.backfill?.messages.some(stale) ||
+            (result.leadingPreview && stale(result.leadingPreview))) return;
       }
       // A poll dispatched before a verified prepend can still contain old
       // versions of the same rows. Leave its cursors and receipts together

@@ -884,6 +884,64 @@ describe("Astro state-machine acceptance", () => {
       }
     });
 
+  it.each(["poll", "contacts", "absent", "removed", "replaced", "switched", "late"])(
+    "resumes an interrupted archive read only for the original notice (%s)", async mode => {
+      const key = "group:202" as const;
+      const view = () => controller.getSnapshot().conversations[key];
+      const notice = { id: "2023", type: 344, content: "成员撤回了一条消息" };
+      const saved = { ...message("2023"), kind: "recalled" as const, hasRecallArchive: true };
+      const release = deferred<Awaited<ReturnType<typeof transport.fetchTimelineWindow>>>();
+      const lookup = vi.spyOn(transport, "fetchTimelineWindow");
+      if (mode === "absent") lookup.mockResolvedValueOnce({ revision: "1", messages: [] });
+      else lookup.mockRejectedValueOnce(new Error("local revision changed"));
+      lookup.mockReturnValueOnce(release.promise);
+      const pending = deferred<transport.ContactsResponse>();
+      vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+      const refresh = controller.refreshContacts();
+      await controller.selectConversation(key);
+      pending.resolve({ ok: true, accountId: "test-account", upstream: upstreamOk,
+        contacts: [contacts[0], { ...contacts[1], message: notice }] });
+      await refresh;
+      expect(lookup).toHaveBeenCalledOnce();
+      const original = view().messages.at(-1)!;
+      expect(original).toMatchObject(notice);
+      await controller.acknowledge();
+      expect(transport.postRead).not.toHaveBeenCalled();
+
+      const newer = { ...saved, content: "later archive" };
+      if (mode === "switched") {
+        vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", []));
+        await controller.selectConversation("group:101");
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(view().messages.at(-1)).toBe(original);
+        return;
+      }
+      if (mode === "removed" || mode === "replaced") {
+        controller.reconcileSearchWindow("test-account", key, new Map([[original, mode === "removed" ? null : newer]]));
+      }
+      if (mode === "contacts") {
+        void controller.refreshContacts();
+        await vi.advanceTimersByTimeAsync(0);
+      } else await vi.advanceTimersByTimeAsync(4000);
+      const retry = ["poll", "contacts", "late"].includes(mode);
+      expect(lookup).toHaveBeenCalledTimes(retry ? 2 : 1);
+      if (mode === "late") controller.reconcileSearchWindow("test-account", key, new Map([[original, newer]]));
+      // A slow read must neither hold up delivery nor spawn a concurrent lookup.
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        conversationKey: key, newMessages: [message("2024", 11)], upstream: upstreamOk });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(view().messages.at(-1)?.id).toBe("2024");
+      release.resolve({ revision: "2", messages: [saved] });
+      await vi.advanceTimersByTimeAsync(0);
+      await controller.refreshContacts();
+      expect(lookup).toHaveBeenCalledTimes(retry ? 2 : 1);
+      const expected = mode === "removed" ? undefined : mode === "replaced" || mode === "late" ? newer :
+        mode === "absent" ? original : saved;
+      expect(view().messages.find(row => row.id === notice.id)).toBe(expected);
+      expect(transport.postRead).not.toHaveBeenCalled();
+    });
+
   it("keeps a newer arrival readable when a late contact withdraws an earlier message", async () => {
     const pending = deferred<transport.ContactsResponse>();
     vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);

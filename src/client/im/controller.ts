@@ -325,7 +325,7 @@ export class ImController {
   private requests = new Map<RequestKind, AbortController>();
   private restoring?: { ids: Set<string>; invalidated: boolean };
   private pollRecalls?: Set<string>;
-  private archiveRead?: { id: string; invalidated: boolean };
+  private archiveRead?: { id: string; notice: WeiboMessage; invalidated: boolean };
   // Only the active load/poll verifies the head. History reads also update messagesUpstream.
   private latestPageVerified = false;
   // Search changes since this page was requested. A row that was only a
@@ -765,8 +765,9 @@ export class ImController {
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
       if (missingArchive && selectedKey && this.snapshot.selectedKey === selectedKey) {
-        archiveRead = this.restoreContactArchive(result.accountId, selectedKey, missingArchive);
+        this.archiveRead = { id: getMessageId(missingArchive), notice: missingArchive, invalidated: false };
       }
+      if (this.archiveRead && result.upstream.status === "ok") archiveRead = this.restoreContactArchive();
       for (const contact of contacts) {
         const key = getContactConversationKey(contact);
         for (const [mid, groupNotice] of Object.entries(contact.groupNotices ?? {})) {
@@ -816,20 +817,29 @@ export class ImController {
     await archiveRead;
   };
 
-  private async restoreContactArchive(account: string, key: string, notice: WeiboMessage) {
-    const id = getMessageId(notice);
+  // New arrivals can invalidate even a one-row window. Keep an interrupted
+  // lookup for the next ordinary refresh, with only one lookup in flight.
+  private async restoreContactArchive() {
+    const read = this.archiveRead;
+    if (!read || this.requests.has("recall")) return;
+    const { accountId: account, selectedKey: key } = this.snapshot;
+    const { id, notice } = read;
+    if (!key || !this.snapshot.conversations[key]?.messages.includes(notice)) {
+      this.archiveRead = undefined;
+      return;
+    }
     const { request, current } = this.begin("recall");
-    const read = this.archiveRead = { id, invalidated: false };
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         read.invalidated = false;
         const { messages: [saved] } = await transport.fetchTimelineWindow(account, key, [id], request.signal);
-        if (!current() || account !== this.snapshot.accountId || key !== this.snapshot.selectedKey) return;
+        if (!current() || read !== this.archiveRead || account !== this.snapshot.accountId || key !== this.snapshot.selectedKey) return;
         const rows = this.snapshot.conversations[key].messages;
         const index = rows.indexOf(notice);
-        if (index < 0) return; // A poll or search already replaced the notice.
-        if (read.invalidated) continue;
-        if (!saved?.hasRecallArchive || !isMessageRecalled(saved) || getMessageId(saved) !== id) return;
+        if (index >= 0 && read.invalidated) continue;
+        // A verified absence is final too. Never revive a replaced or removed row.
+        this.archiveRead = undefined;
+        if (index < 0 || !saved?.hasRecallArchive || !isMessageRecalled(saved) || getMessageId(saved) !== id) return;
         const messages = rows.slice();
         messages[index] = saved;
         this.patchView(key, { messages });
@@ -839,7 +849,6 @@ export class ImController {
       // Missing or unavailable history leaves the notice and read gate intact.
       if (current() && isIdentityFailure(error)) this.handleFailure(error);
     } finally {
-      if (this.archiveRead === read) this.archiveRead = undefined;
       if (current()) this.requests.delete("recall");
     }
   }
@@ -1469,6 +1478,7 @@ export class ImController {
           if (message.groupNotice && pending) this.notify(currentContact, message, pending.toastSession);
         }
       }
+      if (this.archiveRead && verifiesLatestPage(result.upstream)) void this.restoreContactArchive();
     } catch (error) {
       if (!current()) return;
       const message = this.handleFailure(error);

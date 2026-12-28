@@ -1,5 +1,7 @@
 # Windows 11 ARM64 原生桌面验收
 
+> **历史记录。** 下列旧版部署、控制命令和输入实验只说明当时现场，不再作为操作步骤。当前验收从[产品回归入口](README.md#验收范围)开始，遵守[桌面输入边界](../development-workflow.md#桌面验收的输入边界)。
+
 适用于本机 Parallels 独占测试虚拟机和 [v0.4.2 官方发布](https://github.com/someblue/weibo-im/releases/tag/v0.4.2)。从仓库根目录运行 [Mac 入口](../../scripts/qa/windows-arm64.sh)，保留同目录的 [Windows 路径检查](../../scripts/qa/windows-arm64-paths.ps1) 和 [合成测试](../../scripts/qa/windows-arm64-selftest.ps1)。工具不会恢复虚拟机、安装软件、启动客户端、点按钮、发按键或读写剪贴板。
 
 **已有现场时先探测，不重复部署。** 先确认没有其他任务或用户在使用该虚拟机。初始状态用 `prlctl status 'Windows 11'` 查看，仅在挂起时使用下列第一条命令。

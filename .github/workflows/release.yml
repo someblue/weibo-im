@@ -1,25 +1,67 @@
-name: Desktop release
+name: Desktop candidate
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      source:
+        description: Full approved source commit (main or release/vVERSION)
+        required: true
+        type: string
+      tag:
+        description: Exact intended version tag
+        required: true
+        type: string
+      expires:
+        description: UTC approval deadline within 24 hours (ISO 8601 ending in Z)
+        required: true
+        type: string
 permissions:
+  actions: read
   contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+env:
+  OPERATION: build
+  SOURCE_SHA: ${{ inputs.source }}
+  RELEASE_TAG: ${{ inputs.tag }}
+  EXPIRES: ${{ inputs.expires }}
 jobs:
-  version:
-    runs-on: ubuntu-latest
+  plan:
+    if: >-
+      github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
+      github.ref == 'refs/heads/main' && github.actor == 'someblue' && github.triggering_actor == 'someblue'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
+      ready: ${{ steps.check.outputs.ready }}
+      approval: ${{ steps.check.outputs.approval }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - id: version
-        run: |
-          tag="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then tag="v$(node -p 'require("./package.json").version')"; fi
-          node scripts/release-notes.mjs "$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y minisign
+      - name: Rehearse desktop promotion offline
+        run: python3 -IB tests/desktop_promotion.py -v
+      - id: check
+        run: python3 -B scripts/release/run.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' || secrets.APPLE_CERTIFICATE_PASSWORD != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+  version:
+    needs: plan
+    if: needs.plan.outputs.ready == 'yes'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source }}
+      - run: node scripts/release-notes.mjs "$RELEASE_TAG"
   package:
-    needs: version
+    name: Mac ${{ matrix.arch }}
+    needs: [plan, version]
     strategy:
       fail-fast: false
       matrix:
@@ -32,11 +74,18 @@ jobs:
             node_arch: x64
     runs-on: ${{ matrix.runner }}
     env:
-      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+      PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source }}
+      - run: python3 -B scripts/release/run.py producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: macos-release-${{ matrix.arch }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.20.0
@@ -48,117 +97,125 @@ jobs:
           test "$(node -p process.arch)" = "${{ matrix.node_arch }}"
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium webkit
-      - name: Import signing identity and register notarization credentials
-        env:
-          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$CERTIFICATE" ]]; then
-            echo "MACOS_PACKAGE_MODE=release-adhoc" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          : "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          keypass=$(openssl rand -hex 32)
-          security create-keychain -p "$keypass" "$keychain"
-          security set-keychain-settings -lut 7200 "$keychain"
-          security unlock-keychain -p "$keypass" "$keychain"
-          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-          printf '%s' "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/signing.p12"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/signing.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keypass" "$keychain" >/dev/null
-          identity=$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application:/{print $2;exit}')
-          test -n "$identity"
-          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
-          xcrun notarytool store-credentials weibo-release --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD"
       - run: pnpm tauri:build
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
-      - run: command -v minisign >/dev/null || brew install minisign
-      - name: Verify DMG and sign updater archive
+      - run: bash scripts/package-macos.sh release-adhoc dist/release
+      - name: Record producer identity
+        run: node scripts/release/identity.mjs
+      - name: Recheck native upload
+        run: python3 -B scripts/release/run.py before-upload
         env:
-          NOTARY_PROFILE: weibo-release
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          mode=${MACOS_PACKAGE_MODE:-release}
-          bash scripts/package-macos.sh "$mode" dist/release
-          echo "$mode" > dist/release/signing-mode.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          GH_TOKEN: ${{ github.token }}
+          TARGET: macos-release-${{ matrix.arch }}
+      - name: Upload sealed artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-release-${{ matrix.arch }}
           path: dist/release/
-          retention-days: 3
+          if-no-files-found: error
+          retention-days: 30
           compression-level: 0
+      - name: Sealed ${{ steps.upload.outputs.artifact-id }} ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "Recorded native upload"
   package-windows:
-    needs: version
+    needs: [plan, version]
     uses: ./.github/workflows/windows.yml
     with:
       release: true
-      tag: ${{ needs.version.outputs.tag }}
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-  publish:
-    needs: [version, package, package-windows]
-    permissions:
-      actions: read
-      contents: write
-    runs-on: ubuntu-latest
+      approval: ${{ needs.plan.outputs.approval }}
+      source: ${{ inputs.source }}
+      tag: ${{ inputs.tag }}
+      expires: ${{ inputs.expires }}
+  inspect:
+    name: Inspect payloads
+    needs: [plan, package, package-windows]
+    if: needs.plan.outputs.ready == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      inputs: ${{ steps.check.outputs.inputs }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          pattern: "*-release-*"
-          path: dist/packages
-      - name: Verify and publish all desktop packages
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Check embedded identities
+        id: check
+        run: python3 -B scripts/release/run.py inspect-inputs
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.version.outputs.tag }}
-          ADHOC_RELEASE_TAG: ${{ vars.MACOS_ADHOC_RELEASE_TAG }}
-        run: |
-          mkdir -p dist/release
-          sudo apt-get update -qq && sudo apt-get install -y minisign
-          jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$RUNNER_TEMP/updater.pub"
-          for arch in arm64 x86_64; do
-            dir="dist/packages/macos-release-$arch"
-            if [[ "$GITHUB_EVENT_NAME" == push && "$RELEASE_TAG" != *-* && "$RELEASE_TAG" != "$ADHOC_RELEASE_TAG" ]]; then
-              [[ "$(cat "$dir/signing-mode.txt")" == release ]] || { echo "::error::Stable publication requires Apple notarization or an explicit exception for this tag."; exit 1; }
-            fi
-            (cd "$dir" && sha256sum --check SHA256SUMS)
-            base="$dir/Weibo-IM-macOS-$arch"
-            cp "$base.dmg" "$base.app.tar.gz" "$base.app.tar.gz.sig" dist/release/
-          done
-          for arch in x64 arm64; do
-            dir="dist/packages/windows-release-$arch"
-            (cd "$dir" && sha256sum --check SHA256SUMS)
-            cp "$dir/Weibo-IM-Windows-$arch.exe" "$dir/Weibo-IM-Windows-$arch.exe.sig" dist/release/
-          done
-          for sig in dist/release/*.sig; do
-            base64 -d "$sig" > "$RUNNER_TEMP/signature"
-            minisign -Vm "${sig%.sig}" -p "$RUNNER_TEMP/updater.pub" -x "$RUNNER_TEMP/signature"
-          done
-          jq -es --arg version "${RELEASE_TAG#v}" '
-            if (all(.[]; .version == $version))
-            then .[0] + { platforms: (map(.platforms) | add) }
-            else error("Inconsistent desktop release versions") end
-            | if (.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "windows-aarch64", "windows-x86_64"]
-              then . else error("Missing desktop platform") end
-          ' dist/packages/{macos-release-arm64,macos-release-x86_64,windows-release-arm64,windows-release-x64}/latest.json > dist/release/latest.json
-          # Updaters read signatures from the feed. Publish only after checking the embedded copies.
-          for sig in dist/release/*.sig; do
-            name=$(basename "${sig%.sig}")
-            jq -e --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$name" \
-              --arg signature "$(cat "$sig")" 'any(.platforms[]; .url == $url and .signature == $signature)' dist/release/latest.json >/dev/null
-            rm "$sig"
-          done
-          (cd dist/release && sha256sum ./* > SHA256SUMS)
-          node scripts/release-notes.mjs "$RELEASE_TAG" --downloads > "$RUNNER_TEMP/release-notes.md"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
-          args=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease --latest=false); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag "${args[@]}" --title "Weibo IM ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-notes.md" dist/release/*
+          PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+      - name: Inspected ${{ steps.check.outputs.inputs }}
+        run: echo "Recorded payload inspection"
+  sign:
+    name: Sign updates
+    needs: [plan, inspect]
+    if: >-
+      needs.plan.outputs.ready == 'yes' && github.ref == 'refs/heads/main' &&
+      github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
+      github.actor == 'someblue' && github.triggering_actor == 'someblue'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+      INSPECTED_INPUTS: ${{ needs.inspect.outputs.inputs }}
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - run: bash scripts/release/install-signer.sh
+      - id: prepare
+        run: python3 -B scripts/release/run.py before-signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' || secrets.APPLE_CERTIFICATE_PASSWORD != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+      - name: Sign validated payloads
+        id: sign
+        run: python3 -B scripts/release/run.py sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_CONFIGURED: ${{ secrets.APPLE_CERTIFICATE_P12 != '' || secrets.APPLE_CERTIFICATE_PASSWORD != '' || secrets.APPLE_ID != '' || secrets.APPLE_APP_PASSWORD != '' || secrets.APPLE_TEAM_ID != '' }}
+          PREPARED_INPUTS: ${{ steps.prepare.outputs.inputs }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+  freeze:
+    name: Freeze
+    needs: [plan, sign]
+    env:
+      PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+      SIGNED: ${{ needs.sign.outputs.signed }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y minisign
+      - name: Verify signed batch
+        run: python3 -B scripts/release/run.py freeze
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload sealed artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-candidate
+          path: dist/candidate/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - run: python3 -B scripts/release/run.py receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_ID: ${{ steps.upload.outputs.artifact-id }}
+          BUNDLE_DIGEST: ${{ steps.upload.outputs.artifact-digest }}

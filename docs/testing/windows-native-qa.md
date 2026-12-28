@@ -38,6 +38,8 @@ work=$(node scripts/qa/windows-native/generate.mjs "$source_sha") || exit 1
 
 ## 另行授权后的启动条件
 
+以下为隐藏自检的技术条件，不授予控制来宾的权限，也不能替代[完整桌面验收](../development-workflow.md#桌面验收的输入边界)。既有通道不能在该边界内完成独立观测时记阻塞，禁止借旧命令启动。
+
 在已获准的 Windows 测试范围内可按需多次运行。每次独立核验启动条件，分别留存真实观测、回执或失败记录。现有工具按槽位去重，复查旧回执不计作新执行，不得重置记录。项目自有程序按[签名与验签规范](../releasing.md#桌面程序签名与验签)核对，无需因预期缺少发布者证书逐轮申请例外。
 
 [主机核对工具](../../scripts/qa/windows-native/receipt.mjs) 只比较本地文件和观测事实，不连接来宾或启动应用。它不能认证输入文件的来源。以下信息必须由可信构建记录和已批准的独立通道取得，不能从应用回执反填、凭推测填写或拿测试夹具作证。通道须支持不使用共享目录的私有传输、直接执行、只读观察与等待同一进程句柄，保留来源和保护标记。尚未验证具体虚拟化通道具备这些条件。
@@ -47,7 +49,7 @@ work=$(node scripts/qa/windows-native/generate.mjs "$source_sha") || exit 1
 3. 从获准的普通用户通道直接启动完整路径的 GUI 程序，以槽位目录为工作目录。程序无参数，禁止提权和附加窗口选项。控制端在同一会话中保留返回的进程对象，趁进程存活读取句柄、PID 和带时区的七位小数启动时间，独立取得 `active`，在主机执行第二条命令，确认 `QA_BOUND`。从启动开始仅采样所属子树和该端口。应用就绪后保留约五秒，期间独立核对唯一回环监听、宿主 PID、同会话 WebView2 浏览器 PID 和本轮数据目录。不得按进程名扫描整机。
 4. 等待同一进程自然退出，核对句柄、PID、创建时间、退出码及端口释放。检查 `state\proof.json` 是本轮新建的私有普通文件，父目录安全、无链接、至多 2048 字节。先由独立通道在来宾取原文件 SHA-256，再只读取回原始字节，执行第三条命令。只有首次通过返回 `QA_OK hidden-session-prompt replay-only owner-and-exit-verified`。
 
-若有上级 Job、输入、锁屏、意外窗口、策略提示、时钟不一致、超过 75 秒未自然退出、采样缺失或归属不明，停止验收。不强杀、不改系统、不重启或复用失败现场。只在确认整个进程树退出且归属明确后按授权清理本轮自有文件。
+若有上级 Job、输入、锁屏、意外窗口、策略提示、时钟不一致、超过 75 秒未自然退出、采样缺失或归属不明，停止验收。不改系统、不重启或复用失败现场。仅按[隔离进程回收条件](../development-workflow.md#构建产物清理)处理无法退出的自有测试进程。只在确认整个进程树退出且归属明确后按授权清理本轮自有文件。
 
 ```sh
 node scripts/qa/windows-native/receipt.mjs "$work/slot.json" "$expected" "$before" "$inner"
@@ -67,7 +69,7 @@ node scripts/qa/windows-native/receipt.mjs "$work/slot.json" "$expected" "$befor
 
 主机在原始 `slot.json` 所在的可信目录依次排他创建 `.qa-prepared`、`.qa-bound`、`.qa-accepted`，固定原目录与前四项输入的字节摘要、活进程身份和时间、最终观测与回执原件摘要。创建时间须介于预检和绑定之间，绑定须在本次进程存活期间。**只有原目录内三条记录完整保留，本地复查才能防止重复计数。** 复查只重跑第三条，原件一致返回 `QA_REVIEW`。若丢失验收记录，工具可能再次返回 `QA_OK`，不得据此计为新执行。记录缺失、冲突或目录被替换时停止，不重建或重置记录。跨机器由 Manager 按槽位标识和进程身份（会话、PID、精确创建时间）独立去重。比较函数无法认证来源或防止本机记录被篡改。
 
-使用 Parallels 时，通过 `prlctl exec` 的 `--current-user` 通道，在同一非交互 Windows PowerShell 5.1 控制台逐次执行获准的单条系统命令，保留默认 `Restricted`。仅用系统控制台进程验证过 `Start-Process` 的 `FilePath`、`WorkingDirectory`、`PassThru`、`OutVariable`，再用 `Wait-Process` 等待同一对象。试验中的 `NoNewWindow` 未验证适用于 GUI，不沿用该选项。不要使用 `Start-Process -Wait`、脚本或窗口参数。须另核 GUI 准入、Job 和桌面状态。未见锁屏进程不足以证明已解锁，[quser](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/quser) 无法确认本会话空闲时间时停止。`prlcopy` 会排除 Mac 扩展属性和文件标志。分列 Mac 来源属性与 Windows 实际落地的 `Zone.Identifier`、签名和保护策略，跨平台不要求属性同构。不得移除、补写标记或跳过系统保护。
+旧版非交互控制台试验仅验证过系统控制台进程，不证明 GUI 准入或桌面可用，不再沿用。无法核实解锁、空闲或归属时停止。分列 Mac 来源属性与 Windows 实际落地的 `Zone.Identifier`、签名和保护策略，跨平台不要求属性同构。不得移除、补写标记或跳过系统保护。
 
 ## 应用自身的边界
 

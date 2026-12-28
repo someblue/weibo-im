@@ -172,9 +172,12 @@ async function extractErrorDetails(response: Response): Promise<{ message: strin
 export async function fetchContacts(options?: {
   signal?: AbortSignal;
   expectedAccountId?: string;
+  recallFor?: { accountId: string; conversationKey: string };
 }): Promise<ContactsResponse> {
+  const target = options?.recallFor;
   const response = await fetch("/api/weibo/contacts", {
     method: "GET",
+    headers: target ? { "X-Recall-Account": target.accountId, "X-Recall-Conversation": target.conversationKey } : undefined,
     signal: options?.signal,
   });
 
@@ -202,6 +205,8 @@ export async function fetchContacts(options?: {
     ok: true,
     accountId,
     contacts: contactsList,
+    activeRecall: target && target.accountId === accountId && target.conversationKey === payload.activeRecall?.conversationKey
+      ? payload.activeRecall : undefined,
     upstream,
   };
 }

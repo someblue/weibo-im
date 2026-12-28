@@ -8,7 +8,10 @@ import { GET as getPoll } from "@/app/api/weibo/poll/route";
 import { POST as postRead } from "@/app/api/weibo/read/route";
 import { GET as getSearch } from "@/app/api/weibo/search/route";
 import { GET as getAvatar } from "@/app/api/avatar/route";
-import { resetStoreForTests } from "@/server/store";
+import { getConversationPreview } from "@/domain/im/conversation";
+import { projectContact } from "@/cli/project";
+import { toUpsert } from "@/server/im/history";
+import { resetStoreForTests, upsertMessages } from "@/server/store";
 import { settleBackfillsForTests } from "@/server/im/read-through";
 
 describe("Route Integration Contracts", () => {
@@ -221,6 +224,58 @@ describe("Route Integration Contracts", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it.each([9001, 9002])("projects only the matching local archive on a contact recall from %s", async sender => {
+      const original = { id: "300", time: 1700000300, sender_id: sender, sender_screen_name: "author", content: "original" };
+      const corrected = { ...original, content: "corrected" };
+      upsertMessages("uid:9001", "group:101", [toUpsert(original), toUpsert(corrected)], original.time);
+      upsertMessages("uid:9002", "group:202", [toUpsert(original)], original.time);
+      const notice = { ...original, sender_id: 9003, sender_screen_name: "notice",
+        type: 344, content: "成员撤回了一条消息" };
+      const upstream = vi.fn(async () => Response.json({ contacts: ["101", "202"].map(id =>
+        ({ user: { id, type: 2 }, message: notice, unread_count: 1 })) }));
+      global.fetch = vi.fn(async (url, init) => String(url) === "/api/weibo/contacts"
+        ? getContacts(new Request("http://localhost/api/weibo/contacts", init)) : upstream());
+      const response = await getContacts();
+      expect(response.status).toBe(200);
+      const plain = await response.json();
+      expect(plain).not.toHaveProperty("activeRecall");
+      expect(projectContact(plain.contacts[0]).lastMessage).toMatchObject({
+        recalled: true, text: notice.content, sender: notice.sender_screen_name,
+      });
+      expect(JSON.stringify(plain)).not.toContain(corrected.content);
+      const recallFor = { accountId: "uid:9001", conversationKey: "group:101" };
+      const active = await fetchContacts({ recallFor });
+      expect(active.contacts).toEqual(plain.contacts);
+      expect(getConversationPreview(active.contacts[0].message)).toBe(notice.content);
+      expect(active.activeRecall).toMatchObject({ conversationKey: "group:101",
+        message: { ...corrected, kind: "recalled", isSelf: sender === 9001,
+          hasRecallArchive: true, recallNotice: notice.content } });
+      const other = await fetchContacts({ recallFor: { ...recallFor, conversationKey: "group:202" } });
+      expect(other.activeRecall).toBeUndefined();
+      expect(other.contacts[1].message).toMatchObject({ kind: "recalled", content: notice.content });
+      expect(other.contacts[1].message.hasRecallArchive).not.toBe(true);
+      const switched = await getContacts(new Request("http://localhost/api/weibo/contacts", {
+        headers: { "X-Recall-Account": "uid:9002", "X-Recall-Conversation": "group:101" },
+      }));
+      expect(await switched.json()).toEqual(plain);
+      expect(upstream).toHaveBeenCalledOnce();
+    });
+
+    it("rechecks the active account before returning an archive", async () => {
+      vi.stubEnv("WEIBO_ACCOUNT_ID", "9001");
+      try {
+        global.fetch = vi.fn(async () => {
+          vi.stubEnv("WEIBO_ACCOUNT_ID", "9002");
+          return Response.json({ contacts: [{ user: { id: "101", type: 2 }, message: { id: "300", type: 344 } }] });
+        });
+        const result = await getContacts(new Request("http://localhost/api/weibo/contacts", {
+          headers: { "X-Recall-Account": "uid:9001", "X-Recall-Conversation": "group:101" },
+        }));
+        expect(result.status).toBe(409);
+        expect(await result.json()).toMatchObject({ ok: false, error: { code: "ACCOUNT_MISMATCH" } });
+      } finally { vi.unstubAllEnvs(); }
     });
 
     it("labels a successful read as reachable and drops the provenance field", async () => {

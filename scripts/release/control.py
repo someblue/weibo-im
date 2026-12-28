@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from github import REPO, REPO_ID, encode, parse, require
 PROMOTE = ".github/workflows/promote.yml"
 APPROVAL = "/git/ref/heads/desktop-authorizations"
 SHA = r"[a-f0-9]{40}"
+SCOPED_TAG = "v0.4.4"
+SCOPED_POLICY = "v0.4.4-mac-arm64-v2"
 
 
 def checkout_policy(api, sha):
@@ -94,6 +97,7 @@ def approval(context, payload):
     record = {**context, "tag": ticket["tag"], "sha": ticket["sha"], "request": digest(encode(payload))}
     record["signing"] = {"macOS": "release-adhoc", "Windows": "unsigned-publisher"}
     if context["action"] == "publish":
+        evidence(payload)
         record["signing"]["exception"] = ticket["tag"] if "-" not in ticket["tag"] else None
         record.update(manifest=ticket["manifest"], acceptance=digest(encode(payload["acceptance"])))
     return record
@@ -167,12 +171,27 @@ def evidence(payload):
     require(set(review) == {"round", "candidate", "manifest", "audit", "regression", "decision"} and
             review["candidate"] == ticket["sha"] and review["manifest"] == ticket["manifest"] and
             re.fullmatch(HEX, review["round"]) and re.fullmatch(HEX, review["decision"]), "wrong acceptance")
+    fields = {"candidate", "kind", "result", "actor", "proof", "unverified"}
     for name, kind in (("audit", "integration"), ("regression", "real")):
         item = review[name]
-        require(set(item) == {"candidate", "kind", "result", "actor", "proof", "unverified"} and
+        scoped = ticket["tag"] == SCOPED_TAG and name == "regression"
+        require(set(item) == (fields | {"scope"} if scoped else fields) and
                 item["candidate"] == ticket["sha"] and item["kind"] == kind and
-                item["result"] == "pass" and type(item["unverified"]) is int and item["unverified"] == 0 and
                 re.fullmatch(HEX, item["actor"]) and re.fullmatch(HEX, item["proof"]), "incomplete review")
+        if scoped:
+            scope = item["scope"]
+            require(item["result"] == "scoped" and number(item["unverified"]) and isinstance(scope, dict) and
+                    set(scope) == {"policy", "applicableUnverified", "decision", "risk", "plan"} and
+                    scope["policy"] == SCOPED_POLICY and type(scope["applicableUnverified"]) is int and
+                    scope["applicableUnverified"] == 0, "wrong regression scope")
+            pins = [scope[k] for k in ("decision", "risk", "plan")]
+            used = {review["round"], ticket["manifest"], ticket["zip"], review["decision"], window["proof"],
+                    review["audit"]["proof"], item["proof"], review["audit"]["actor"], item["actor"]}
+            require(all(isinstance(p, str) and re.fullmatch(HEX, p) for p in pins) and len(set(pins)) == 3 and
+                    not used.intersection(pins) and "0"*64 not in used.union(pins), "invalid scope digests")
+        else:
+            require(item["result"] == "pass" and type(item["unverified"]) is int and item["unverified"] == 0,
+                    "incomplete review")
     require(review["audit"]["actor"] != review["regression"]["actor"] and
             len({review["audit"]["proof"], review["regression"]["proof"], review["decision"], window["proof"]}) == 4,
             "non-independent review")
@@ -200,3 +219,82 @@ def current():
         payload = parse(env["REQUEST"])
         evidence(payload)
     return context, payload, int(env["GITHUB_RUN_ATTEMPT"])
+
+
+def scoped_handoff(payload, env):
+    """Local read-only check in an independently reviewed checkout, never called by Actions."""
+    evidence(payload)
+    ticket, review = payload["ticket"], payload["acceptance"]
+    directory = Path(env["IM_QA_REVIEW_DIR"])
+    require(ticket["tag"] == SCOPED_TAG and directory.is_absolute() and directory.is_dir(), "missing scoped QA round")
+    deadline({"expires": env["EXPIRES"]})
+    qa = review["regression"]
+    scope = qa["scope"]
+
+    def original(key, pin=None):
+        path = Path(env[key])
+        require(path.is_absolute() and not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1 and
+                0 < path.stat().st_size <= 512 * 1024, "missing original")
+        raw = path.read_bytes()
+        require(pin is None or digest(raw) == pin, "original digest mismatch")
+        return raw
+
+    expected = original("EXPECTED_REVIEW", env["EXPECTED_REVIEW_SHA256"])
+    fragment = {k: review[k] for k in ("candidate", "round", "manifest", "regression")}
+    require(encode(parse(expected)) == encode(fragment) and review["candidate"] == env["CANDIDATE"] and
+            review["round"] == env["ROUND"] and qa["actor"] == env["ACTOR"] and
+            review["manifest"] == env["MANIFEST_SHA256"], "wrong independent review")
+    require(encode(parse(original("IM_QA_TICKET"))) == encode(ticket), "wrong original ticket")
+    manifest = parse(original("IM_QA_MANIFEST", ticket["manifest"]))
+    require(encode(manifest["source"]) == encode({k: ticket[k] for k in
+            ("sha", "tag", "run", "attempt", "main", "approval")}), "wrong frozen source")
+    plan = parse(original("IM_QA_SCOPE_044", env["IM_QA_SCOPE_044_SHA256"]))
+    checks = parse(original("IM_QA_CHECKS_044", env["IM_QA_CHECKS_044_SHA256"]))
+    require(scope["plan"] == env["IM_QA_SCOPE_044_SHA256"] == checks["plan"] and
+            all(plan[k] == scope[k] for k in ("policy", "decision", "risk")) and
+            all(plan[k] == review[k] for k in ("candidate", "round", "manifest")) and
+            plan["tag"] == SCOPED_TAG and plan["actor"] == qa["actor"] and
+            plan["scope"]["full"] is True and timestamp(env["EXPIRES"]) <= timestamp(plan["until"]),
+            "wrong or expiring scope plan")
+    for key in ("decision", "risk"):
+        original("IM_QA_" + key.upper() + "_044", scope[key])
+    # The QA verifier regenerates the complete action list, dispositions and independent checks.
+    affected = {card for card, disposition, _ in plan["actions"] if disposition != "required"}
+    require(len(affected) == qa["unverified"], "wrong affected card count")
+
+    # Pass only the read-only inputs. Require both a fresh scoped review and its original sources.
+    inputs = {key: env[key] for key in ("PATH", "IM_QA_REVIEW_DIR", "IM_QA_TICKET", "IM_QA_MANIFEST",
+              "IM_QA_SCOPE_044", "IM_QA_SCOPE_044_SHA256", "IM_QA_DECISION_044", "IM_QA_RISK_044",
+              "IM_QA_CHECKS_044", "IM_QA_CHECKS_044_SHA256")}
+    inputs.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0",
+                  GIT_OPTIONAL_LOCKS="0")
+    options = dict(cwd=Path(__file__).resolve().parents[2], env=inputs, timeout=120,
+                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    result = subprocess.run(["node", "scripts/qa/run.mjs", "review", env["IM_QA_REVIEW_DIR"],
+                             env["ROUND"], env["ACTOR"], "--verified"], **options)
+    require(result.returncode == 5 and encode(parse(result.stdout)) == encode(fragment),
+            "missing, failed or changed scoped review")
+    verify = """
+        import { readFileSync } from 'node:fs';
+        import { verifiedSources } from './scripts/qa/evidence.mjs';
+        const raw = readFileSync(0), expected = JSON.parse(raw);
+        if (![undefined, 2].some(n => raw.equals(Buffer.from(JSON.stringify(expected, null, n) + '\\n'))))
+          process.exit(1);
+        const {candidate, round, manifest, regression: r} = expected;
+        const sources = verifiedSources(candidate, round, r.actor, r.proof, r.result, r.unverified, manifest, expected);
+        if (!Array.isArray(sources) || !sources.length) process.exit(1);
+        process.stdout.write("verified");
+    """
+    result = subprocess.run(["node", "--input-type=module", "-e", verify], input=expected, **options)
+    require(result.returncode == 0 and result.stdout == b"verified", "missing original QA sources")
+    deadline({"expires": env["EXPIRES"]})
+    return {"request": digest(encode(payload)), "acceptance": digest(encode(review))}
+
+
+if __name__ == "__main__":
+    try:
+        require(sys.argv[1:] == ["check-scope"] and "GITHUB_ACTIONS" not in os.environ, "local scope check only")
+        comparison = scoped_handoff(parse(sys.stdin.buffer.read()), os.environ)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        raise SystemExit("scoped review unavailable or inconsistent") from None
+    print(encode(comparison).decode().strip())

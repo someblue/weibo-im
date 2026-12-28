@@ -56,6 +56,7 @@ BOT = {"login": "github-actions[bot]", "id": 41898282}
 PLANNED = "c" * 40
 SOURCE = dict(tag=TAG, sha=SHA, main=MAIN, run=100, attempt=3, approval="d"*40)
 OWNER = {"id": c.OWNER_ID}
+SCOPE = dict(policy="v0.4.4-mac-arm64-v2", applicableUnverified=0, decision="8"*64, risk="9"*64, plan="a"*64)
 
 
 def utc(hours=0):
@@ -99,7 +100,7 @@ def fixture_payloads(assets, records):
 
 
 class Memory:
-    def __init__(self):
+    def __init__(self, scope=None):
         self.approved = PLANNED
         self.context = dict(action="publish", run=200, main=MAIN, expires=utc(1))
         self.run = dict(id=100, run_attempt=3, repository=dict(id=gh.REPO_ID, full_name=gh.REPO, owner=OWNER),
@@ -119,7 +120,7 @@ class Memory:
         self.tag = dict(ref="refs/tags/" + TAG, object=dict(type="commit", sha=SHA))
         self.items, self.zips, self.jobs, self.writes, self.public_reads = [], {}, [], [], []
         self.release, self.assets, self.data = None, [], {}
-        self.latest = dict(id=7, draft=False, prerelease=False, tag_name="v9.8.6")
+        self.latest = dict(id=7, draft=False, prerelease=False, tag_name="v0.4.3" if scope else "v9.8.6")
         self.config = gh.encode({"plugins":{"updater":dict(pubkey=base64.b64encode(KEY).decode(),
                                                          endpoints=[gh.DOWNLOAD + "/latest/download/latest.json"])}})
         for n, (name, target) in enumerate(c.TARGETS.items()):
@@ -134,6 +135,8 @@ class Memory:
                       manifest=c.digest(self.final["manifest.json"]))
         audit = dict(kind="integration", result="pass", unverified=0, actor="1"*64, proof="2"*64, candidate=SHA)
         qa = dict(audit, kind="real", actor="3"*64, proof="4"*64)
+        if scope is not None:
+            qa.update(result="scoped", unverified=3, scope=deepcopy(scope))
         review = dict(round="5"*64, audit=audit, regression=qa, decision="6"*64,
                       candidate=SHA, manifest=ticket["manifest"])
         self.payload = dict(ticket=ticket, acceptance=review, resume=None,
@@ -412,6 +415,113 @@ class Rehearsal(unittest.TestCase):
                          {k:v for k,v in api.final.items() if k not in {"notes.md","manifest.json"}})
         self.assertEqual([r["producer"]["attempt"] for r in gh.parse(api.final["manifest.json"])["packages"].values()],
                          [3, 2, 2, 2])
+
+    def test_exact_scoped_tag_cannot_fall_back(self):
+        req = self.api.payload
+        plain = req["acceptance"]["regression"]
+        scoped = dict(plain, result="scoped", unverified=3, scope=deepcopy(SCOPE))
+        for tag in ("v0.4.4", "v0.4.4-rc.1", "v0.4.5"):
+            req["ticket"]["tag"] = tag
+            for regression in (plain, scoped):
+                req["acceptance"]["regression"] = regression
+                if (tag == "v0.4.4") == (regression is scoped):
+                    control.evidence(req)
+                else:
+                    with self.assertRaises(ValueError):
+                        control.approval(self.api.context, req)
+        req["ticket"]["tag"] = "v0.4.4"
+        for diff in (dict(result="pass"), dict(kind="integration"), dict(unverified=0),
+                     dict(unverified=True), dict(unverified=1.5), dict(extra=True), dict(scope=None),
+                     dict(actor=req["acceptance"]["audit"]["actor"]),
+                     *(dict(scope=dict(SCOPE, **changes)) for changes in (
+                         dict(policy="v0.4.4-win-local-v1"), dict(applicableUnverified=False),
+                         dict(applicableUnverified=1), dict(extra=0), dict(risk=SCOPE["plan"]),
+                         dict(decision="0"*64), dict(plan=plain["proof"]), dict(risk="F"*64), dict(plan=None))),
+                     dict(scope={k:v for k,v in SCOPE.items() if k != "risk"})):
+            req["acceptance"]["regression"] = dict(scoped, **diff)
+            with self.subTest(diff=diff), self.assertRaises(ValueError):
+                control.evidence(req)
+
+    def test_scoped_authorization_binds_batch_review_and_recovery(self):
+        with patch.multiple(sys.modules[__name__], TAG="v0.4.4", SOURCE=dict(SOURCE, tag="v0.4.4")):
+            api = Memory(scope=SCOPE)
+            with redirect_stdout(io.StringIO()):
+                self.assertFalse(run.plan(api, api.context, api.payload, 1, TAG))
+                self.assertTrue(run.plan(api, api.context, api.payload, 2, TAG))
+            for change in (
+                lambda a: a.payload["ticket"].update(bundle=99),
+                lambda a: a.payload["acceptance"].update(round="e"*64),
+                lambda a: a.payload["acceptance"]["regression"].update(unverified=4),
+                lambda a: a.payload["acceptance"]["regression"]["scope"].update(decision="f"*64),
+                lambda a: a.payload["acceptance"]["regression"].update(proof="f"*64),
+                lambda a: a.record.clear(),
+                lambda a: setattr(a, "approved", "f"*40),
+            ):
+                stale = deepcopy(api)
+                change(stale)
+                with self.assertRaises(ValueError):
+                    stale.promote(adhoc=TAG)
+                self.assertFalse(stale.writes)
+            api.promote(adhoc=TAG)
+            self.assertEqual(len(api.assets), 8)
+            api.recover()
+            api.promote(adhoc=TAG)
+            self.assertEqual(len(api.writes), 10)
+
+    def test_scoped_handoff_needs_both_fresh_private_checks(self):
+        req = self.api.payload
+        ticket, review = req["ticket"], req["acceptance"]
+        ticket["tag"] = "v0.4.4"
+        qa = review["regression"]
+        env = dict(PATH=os.environ["PATH"], CANDIDATE=SHA, ROUND=review["round"], ACTOR=qa["actor"],
+                   EXPIRES=utc(1), NODE_OPTIONS="never-forward")
+        with tempfile.TemporaryDirectory() as directory:
+            env["IM_QA_REVIEW_DIR"] = directory
+
+            def save(key, data):
+                path = Path(directory, key)
+                env[key] = str(path)
+                path.write_bytes(gh.encode(data))
+                return c.digest(path.read_bytes())
+
+            source = dict(SOURCE, tag=ticket["tag"])
+            env["MANIFEST_SHA256"] = ticket["manifest"] = review["manifest"] = save("IM_QA_MANIFEST", dict(source=source))
+            save("IM_QA_TICKET", ticket)
+            scope = dict(SCOPE, decision=save("IM_QA_DECISION_044", "decision"), risk=save("IM_QA_RISK_044", "risk"))
+            plan = dict(policy=scope["policy"], decision=scope["decision"], risk=scope["risk"],
+                        candidate=SHA, tag=ticket["tag"], actor=qa["actor"], round=review["round"],
+                        manifest=ticket["manifest"], until=utc(2), scope=dict(full=True),
+                        actions=[["win-x64.a","defer-windows","a"], ["mac-x64.b","skip-intel","b"],
+                                 ["mac-arm64.c","arm-only","c"], ["mac-arm64.d","required","d"]])
+            scope["plan"] = env["IM_QA_SCOPE_044_SHA256"] = save("IM_QA_SCOPE_044", plan)
+            env["IM_QA_CHECKS_044_SHA256"] = save("IM_QA_CHECKS_044", dict(plan=scope["plan"]))
+            qa.update(result="scoped", scope=scope, unverified=3)
+            fragment = {k:review[k] for k in ("candidate","round","manifest","regression")}
+            env["EXPECTED_REVIEW_SHA256"] = save("EXPECTED_REVIEW", fragment)
+            expected = gh.encode(fragment)
+            result = control.subprocess.CompletedProcess
+            fresh, sources = result([], 5, expected), result([], 0, b"verified")
+            with patch.object(control.subprocess, "run", side_effect=[fresh, sources]) as commands:
+                match = control.scoped_handoff(req, env)
+                self.assertEqual(match["acceptance"], c.digest(gh.encode(review)))
+                self.assertEqual(commands.call_args.kwargs["input"], expected)
+                self.assertNotIn("NODE_OPTIONS", commands.call_args.kwargs["env"])
+            for responses in ([result([], 0, expected)], [result([], 1, expected)],
+                              [result([], 5, gh.encode(dict(fragment, round="e"*64)))],
+                              [fresh, result([], 0, b"")], [fresh, result([], 1, b"verified")]):
+                with patch.object(control.subprocess, "run", side_effect=responses), self.assertRaises(ValueError):
+                    control.scoped_handoff(req, env)
+            with patch.object(control.subprocess, "run", side_effect=AssertionError("unexpected verifier")):
+                for bad in (dict(EXPIRES=utc(-1)), dict(EXPIRES=utc(3)), dict(IM_QA_REVIEW_DIR="."),
+                            dict(IM_QA_REVIEW_DIR=directory+"/missing"),
+                            dict(IM_QA_CHECKS_044_SHA256="f"*64), dict(ACTOR="f"*64),
+                            dict(EXPECTED_REVIEW_SHA256="f"*64), dict(IM_QA_TICKET=env["IM_QA_MANIFEST"])):
+                    with self.assertRaises(ValueError):
+                        control.scoped_handoff(req, dict(env, **bad))
+                qa["unverified"] += 1
+                env["EXPECTED_REVIEW_SHA256"] = save("EXPECTED_REVIEW", fragment)
+                with self.assertRaisesRegex(ValueError, "card count"):
+                    control.scoped_handoff(req, env)
 
     def test_plan_read_only_and_exact_run(self):
         api = self.api

@@ -5,7 +5,7 @@
 交付前重新核对 main 的保护、规则集和 required contexts。若出现按旧名要求的检查，先报告并协调，不能直接删除门槛。
 
 - PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围与 CI 证据测试、回归目录测试、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
-- 备份保留 `scope`、`windows`、`windows-self`。轻量时后两项在 Ubuntu 明示豁免。全量时三个云端作业成功只说明云端部分通过，交付还须核对本机回执。
+- 备份保留 `scope`、`windows`、`windows-self`。轻量时后两项在 Ubuntu 明示豁免。全量时三个云端作业成功只说明云端部分通过，另按[验收范围](testing/README.md#验收范围)核本机结果。
 - 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。[生产候选与晋升](releasing.md#标签发布)仅手动触发，Windows 打包仅手动或被调用，均不参与本策略。
 
 ## 范围与产物
@@ -25,6 +25,8 @@
 云端 Windows 只从同一运行的生产作业输出下载，名字含 run ID、实际测试 SHA、Windows 和生产轮次，保留两天。上传后若收尾失败，有明确输出仍做自恢复，原失败保留。日常工作流不连接个人机器。只有正式发行和获准的必要预演保留托管 Mac。ARM64 两端互通未覆盖 Intel Mac 或 Windows x64 跨端互通，云端 Windows x64 自恢复也不能替代本机互通。
 
 ### 运行一次可信的本机互通
+
+按[验收范围](testing/README.md#验收范围)，本机适用的 ARM64 环境做第 1–3 步，无需准备另一端。第 3 步的 `export` 已含本机迁移、明文和加密导出及各自的自恢复。核实际结果后单列本机证据。第 4–5 步留给另获准的双向专项，未做就不出互通回执。下文的完整互通核证用于原自动判定，不能以单机结果填补。
 
 只运行经审查、确认来源的完整提交。两端操作人分开保管私有工作目录，只用合成件。禁止自动检出外部 PR 到个人机运行，禁止从评论、PR 附件或云工件导入回执。以下命令由操作人显式执行，入口使用已审固定版本的 [local-exchange.mjs](../scripts/ci/local-exchange.mjs)，与解包目录分开。
 

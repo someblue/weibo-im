@@ -1,9 +1,9 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { collect, github, history, run, remoteName } from "./delivery/github.mjs";
+import { collect, github, history, HistoryUnavailable, run, remoteName } from "./delivery/github.mjs";
 import { refresh, brief, daily, schema } from "./delivery/manager.mjs";
 import { freezeSheet, prepare, hash, checklist, reconcileReplies } from "./delivery/decisions.mjs";
-import { acceptance } from "./delivery/review.mjs";
+import { acceptance, snapshot } from "./delivery/review.mjs";
 import { observe } from "./delivery/handoff.mjs";
 import { transact } from "./delivery/store.mjs";
 
@@ -36,9 +36,10 @@ try {
   else if (command === "init") {
     transact("init", token, () => {});
     console.log("本机状态已初始化。运行 doctor 检查 GitHub，只读采集用 once。");
-  } else if (["once", "show", "decide", "confirm", "verify-pr", "review", "accept", "handoff", "receipt", "observe", "prepare", "sheet"].includes(command)) {
+  } else if (["once", "show", "decide", "confirm", "verify-pr", "preflight", "review", "accept", "handoff", "receipt", "observe", "prepare", "sheet"].includes(command)) {
     const input = ["once", "show"].includes(command) ? null : JSON.parse(readFileSync(0, "utf8"));
     const report = transact(command, token, state => {
+      if (state.report) state.report = snapshot(state.report);
       if (["show", "observe", "prepare"].includes(command) && state.report?.issues && state.report.schema !== schema) {
         assert(command !== "observe"); // refresh before using legacy PR associations
         state.report.repository ??= remoteName();
@@ -76,19 +77,21 @@ try {
         return { sheet, decisions, ...combined, ...checklist(sheet, report), cached: true, upgradeRequired: !!report.upgradeRequired };
       }
       const source = collect();
-      const current = refresh(source, history(source.releases[0], source.main), state, command, input);
+      const current = refresh(source, history(source.releases[0], source.main, source.prs), state, command, input);
       return option === "--daily" ? { brief: daily(current, source.prs, state.sheets) } : current;
     });
+    if (report.check?.ok === false) process.exitCode = 2;
     if (option !== "--json" && report.brief) console.log(report.brief);
-    else if (option === "--json" || !report.issues) console.log(JSON.stringify(report));
+    else if (option === "--json" || !report.issues || report.check?.ok === false) console.log(JSON.stringify(report));
     else console.log((report.cached ? "离线快照，仅供核查\n" : "") + brief(report));
   } else {
-    console.error("用法 node scripts/delivery.mjs once --daily 或 init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|review [--json]");
+    console.error("用法 node scripts/delivery.mjs once --daily 或 init|doctor|once|show|prepare|sheet|decide|confirm|verify-pr|handoff|receipt|observe|accept|preflight|review [--json]");
     process.exitCode = 2;
   }
 } catch (error) {
   // Neither GitHub payloads nor subprocess errors belong in logs.
   console.error(error.errcode === 5 ? "另一轮正在执行，请稍后重试。" :
+    error instanceof HistoryUnavailable ? "Git 历史或合并重建未完成，保留原状态。核对完整历史和对象库临时目录后重试。" :
     command === "prepare" ? "未生成新表。检查原提案、研究提交和最新快照，按原 ID 用 sheet --json 查历史回执。" :
     "未完成，保留原状态待核实。检查 doctor、完整分页、采集期间变更、批复权限或证据格式。");
   process.exitCode = 1;

@@ -1,5 +1,6 @@
+import { lightDiff } from "../ci/backup-scope.mjs";
 import { evidence } from "../ci/evidence.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { strict as assert } from "node:assert";
 
@@ -7,12 +8,16 @@ export const project = 1356000418;
 export const digest = data => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 export const sha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
-export function run(program, args, input) {
-  return execFileSync(program, args, {
+function options(input) {
+  return {
     input, encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
-  });
+  };
+}
+
+export function run(program, args, input) {
+  return execFileSync(program, args, options(input));
 }
 
 export function remoteName() {
@@ -133,18 +138,178 @@ export function collect(api = github()) {
   return { repository: api.repository, main, records, comments, prs, releases, ci, commentCount: discussions.length };
 }
 
+// Candidate categories only. Both diffs must describe the same file transitions.
+// A reviewer confirms the actual content, including every executable and workflow.
+const releaseFiles = new Set([
+  ".github/workflows/release.yml", ".github/workflows/windows.yml", ".github/workflows/promote.yml",
+  "scripts/build-desktop.mjs", "scripts/package-macos.sh",
+  "scripts/release/candidate.py", "scripts/release/control.py",
+  "scripts/release/github.py", "scripts/release/identity.mjs", "scripts/release/install-signer.sh",
+  "scripts/release/publish.py", "scripts/release/run.py", "scripts/release/sign.py",
+  "tests/desktop_promotion.py", "docs/apple-signing.md", "docs/ci.md", "docs/releasing.md",
+]);
+const versions = ["package.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock"];
+
+function versionOnly(files) {
+  if (!versions.every(path => files.some(f => f.path === path && f.mode === "100644" && f.previous === f.mode)) ||
+    !files.every(f => versions.includes(f.path) || f.path === "CHANGELOG.md")) return false;
+  const texts = versions.map(path => {
+    const file = files.find(f => f.path === path);
+    return [file.before, file.after].map(id => run("git", ["cat-file", "blob", id]));
+  });
+  const [before, after] = texts[0].map(text => JSON.parse(text));
+  const stable = s => typeof s === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(s);
+  if (before.name !== "weibo-im" || !stable(before.version) || !stable(after.version) ||
+      texts.flat().some(text => text.includes("\ufffd"))) return false;
+  const old = before.version.split("."), next = after.version.split(".");
+  const i = old.findIndex((part, j) => part !== next[j]);
+  if (i < 0 || BigInt(next[i]) <= BigInt(old[i])) return false;
+  const canonical = data => JSON.stringify(data, null, 2) + "\n";
+  if (canonical(before) !== texts[0][0] || canonical({ ...before, version: after.version }) !== texts[0][1]) return false;
+  return ["[package]", "[[package]]"].every((header, j) => {
+    const [left, right] = texts[j + 1];
+    const section = header + '\nname = "weibo-im"\nversion = "';
+    return left.split(section).length === 2 &&
+      left.replace(section + before.version + '"\n', section + after.version + '"\n') === right;
+  });
+}
+
+function releaseScope(fields) {
+  const files = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [previous, mode, before, after, change] = fields[i].slice(1).split(" ");
+    files.push({ path: fields[i + 1], previous, mode, before, after, change });
+  }
+  const tooling = files.some(f => f.path.startsWith("scripts/release/") ||
+    (f.path.startsWith(".github/workflows/") && releaseFiles.has(f.path)));
+  if (!tooling && !versions.every(p => files.some(f => f.path === p))) return;
+  const ordinary = files.every(f => (f.mode === "100644" || (f.mode === "100755" && f.path.startsWith("scripts/"))) &&
+    (f.change === "A" || (f.change === "M" && f.previous === f.mode)));
+  if (ordinary && (tooling ? files.every(f => releaseFiles.has(f.path)) : versionOnly(files))) {
+    return { kind: tooling ? "release-process" : "version-only", files };
+  }
+  return { kind: "unresolved" };
+}
+
+// A path only identifies a possible management change. Even a reproducible
+// merge of such a PR requires a separate reviewed attribution in verify-pr.
+function delta(from, to) {
+  const raw = run("git", ["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff",
+    "--no-textconv", "--ignore-submodules=none", from, to, "--"]);
+  const fields = raw.split("\0");
+  assert(fields.pop() === "" && fields.length % 2 === 0);
+  const scope = releaseScope(fields);
+  if (scope) return { count: fields.length / 2, digest: digest(raw), management: false, ...scope };
+  let management = true;
+  for (let i = 0; i < fields.length; i += 2) {
+    const file = fields[i + 1];
+    if (!/^:(000000|100644|100755) (000000|100644|100755) [a-f0-9]+ [a-f0-9]+ [ADM]$/.test(fields[i]) ||
+      /[\x00-\x1f\x7f\ufffd\\]/u.test(file)) management = false;
+    else if (file === "package.json") management &&= lightDiff(from, to, (...args) =>
+      Buffer.from(run("git", args[0] === "diff" ? [...args, "package.json"] : args)));
+    else if (!/^(?:[^/]+\.md$|docs\/|tests\/)/.test(file) &&
+      !/^scripts\/(?:qa|ci|macos-rc|delivery)\//.test(file) &&
+      !/^scripts\/(?:delivery\.mjs|package-macos\.sh|prepare-macos-rc(?:\.test)?\.mjs)$/.test(file) &&
+      !/^\.github\/(?:actions\/download-mac\/|workflows\/(?:backup-exchange|ci)\.yml$)/.test(file)) management = false;
+  }
+  return { count: fields.length / 2, digest: digest(raw), management };
+}
+
+// Git can skip failed remerges and still exit zero. Check both diagnostics
+// and exact coverage. NUL framing keeps even SHA-shaped paths out of the IDs.
+function remerged(range, merges) {
+  if (!merges.length) return true;
+  const opts = options();
+  opts.env.LC_ALL = "C";
+  const result = spawnSync("git", ["log", "--merges", "--max-parents=2", "--remerge-diff", "--name-only", "-z",
+    "--no-ext-diff", "--no-textconv", "--no-notes", "--no-show-signature", "--no-color",
+    "--format=%x00%H", range], opts);
+  assert(!result.error && result.status === 0);
+  // An unreadable optional attributes file alone does not mean a merge failed.
+  const optional = /^warning: unable to access '[^']*\/(?:gitattributes|attributes)': (?:Operation not permitted|Permission denied)$/;
+  assert(result.stderr.split("\n").every(line => !line || optional.test(line)));
+  const raw = result.stdout;
+  assert(raw.startsWith("\0") && raw.endsWith("\0"));
+  const rows = raw.slice(1, -1).split("\0\0").map(row => row.split("\0", 2));
+  assert.deepEqual(rows.map(([id]) => id).sort(), merges.sort());
+  return rows.every(row => row.length === 1);
+}
+
+// Walk first parents oldest first. A side commit belongs to the first merge
+// that actually introduced it, not every descendant that can reach it.
+function ownership(latest, main, prs, git, commits) {
+  const range = latest.sha + ".." + main;
+  const nodes = new Map(git("rev-list", "--parents", range).split("\n").filter(Boolean).map(line => {
+    const [id, ...parents] = line.split(" ");
+    return [id, parents];
+  }));
+  assert(nodes.size === commits.length && commits.every(id => sha(id) && nodes.has(id)));
+  const chain = [], seen = new Set(), groups = [];
+  for (let m = main; nodes.has(m); m = nodes.get(m)[0]) chain.push(m);
+  // Recreate merges from both actual parents. No manual resolution, extra
+  // content, octopus or missing object gets an inferred ownership.
+  const merges = [...nodes].filter(([, parents]) => parents.length === 2).map(([id]) => id);
+  if (!remerged(range, merges)) return null;
+  if ([...nodes.values()].some(parents => parents.length > 2)) return [];
+  for (const merge of chain.reverse()) {
+    const commits = [], stack = [merge];
+    while (stack.length) {
+      const id = stack.pop();
+      if (seen.has(id) || !nodes.has(id)) continue;
+      seen.add(id);
+      commits.push(id);
+      stack.push(...nodes.get(id));
+    }
+    const [first, head] = nodes.get(merge);
+    const matches = prs.filter(p => p.merged_at && p.merge_commit_sha === merge);
+    if (matches.length !== 1 || !head) continue;
+    const p = matches[0];
+    if (p.base.ref !== "main" || p.base.repo?.id !== project || p.head.repo?.id !== project ||
+      p.head.sha !== head || commits.some(id => ![1, 2].includes(nodes.get(id).length))) continue;
+    const base = git("merge-base", "--all", first, head);
+    if (!sha(base)) continue;
+    const branch = delta(base, head), net = delta(first, merge);
+    if (!net.count || !branch.count) continue;
+    let kind = "product", remaining;
+    if (head === latest.sha) {
+      if (!/^v\d+\.\d+\.\d+$/.test(latest.tag) || !Number.isFinite(Date.parse(latest.published)) ||
+        commits.length !== 1) continue;
+      remaining = delta(head, merge);
+      if (!remaining.management) continue;
+      kind = "released-sync";
+    } else if (!commits.includes(head)) continue;
+    else if (branch.kind || net.kind) {
+      if (branch.kind === "unresolved" || !branch.kind || branch.kind !== net.kind || branch.digest !== net.digest) continue;
+      kind = branch.kind;
+    } else if (branch.management && net.management) kind = "management";
+    const group = { pr: p.number, first, head, merge, base, commits, kind, branch, net, ...(remaining && { remaining }) };
+    groups.push({ ...group, id: digest([latest.tag, latest.sha, group]) });
+  }
+  return groups;
+}
+
+export class HistoryUnavailable extends Error {}
+
 // Missing local history never proves that a release contains a merge.
-export function history(latest, main) {
-  const result = { commits: null, included: new Set() };
-  if (!latest || !sha(latest.sha) || !sha(main)) return result;
+export function history(latest, main, prs = []) {
+  const result = { commits: null, included: new Set(), groups: [] };
+  if (!latest) return result;
   try {
     const git = (...args) => run("git", args).trim();
-    if (git("rev-parse", "--is-shallow-repository") !== "false") return result;
+    assert(sha(latest.sha) && sha(main));
+    assert.equal(git("rev-parse", "--is-shallow-repository"), "false");
     git("merge-base", "--is-ancestor", latest.sha, main);
     result.included = new Set(git("rev-list", latest.sha).split("\n"));
     result.commits = git("rev-list", latest.sha + ".." + main).split("\n").filter(Boolean);
+    assert(result.included.has(latest.sha) && (main === latest.sha || result.commits.includes(main)));
+    if (result.commits.length) {
+      const groups = ownership(latest, main, prs, git, result.commits);
+      if (groups === null) result.remerge = "different";
+      else result.groups = groups;
+    }
   } catch {
-    // The manager can sync the checkout separately and repeat the read.
+    // Abort before refresh can expire checks or consume a new round.
+    throw new HistoryUnavailable("Git history unavailable");
   }
   return result;
 }

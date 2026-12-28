@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { normalizeMessage } from "@/server/weibo/normalize";
 import { animationFixture, animationFormats } from "../fixtures/animated-image";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
@@ -70,6 +70,17 @@ test("a recalled preview releases the other visible image bubbles", async ({ pag
   await expect(page.getByTestId("message-9200").getByRole("img", { name: "消息图片" })).toBeVisible();
 });
 
+async function changingFrames(image: Locator) {
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(64);
+  const hashes = new Set<string>();
+  await expect.poll(async () => {
+    const frame = await image.screenshot({ animations: "allow", timeout: 2000 });
+    return hashes.add(createHash("sha256").update(frame).digest("hex")).size;
+  }, { intervals: [80, 130, 170], timeout: 5000 }).toBeGreaterThan(1);
+  return hashes;
+}
+
 for (const format of animationFormats) {
   test(`${format} animates in bubbles and previews and leaves the decode tree offscreen`, async ({ page }, testInfo) => {
     const messages = Array.from({ length: 32 }, (_, index) => normalizeMessage({ id: String(9200 + index),
@@ -91,24 +102,12 @@ for (const format of animationFormats) {
     await page.goto("/");
     await page.getByTestId("message-9231").scrollIntoViewIfNeeded();
     const latest = page.getByTestId("message-9231").getByRole("img", { name: "消息图片" });
-    await expect.poll(() => latest.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(64);
-    const frameHashes = new Set<string>();
-    for (let frame = 0; frame < 5; frame++) {
-      frameHashes.add(createHash("sha256").update(await latest.screenshot({ animations: "allow" })).digest("hex"));
-      await page.waitForTimeout(130);
-    }
-    expect(frameHashes.size).toBeGreaterThan(1);
+    const frameHashes = await changingFrames(latest);
     await latest.click();
     const viewer = page.getByRole("dialog", { name: "图片预览" });
     const preview = viewer.getByRole("img", { name: "图片预览" });
-    await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(64);
+    const previewHashes = await changingFrames(preview);
     await expect(page.getByRole("img", { name: "消息图片", exact: true })).toHaveCount(0);
-    const previewHashes = new Set<string>();
-    for (let frame = 0; frame < 5; frame++) {
-      previewHashes.add(createHash("sha256").update(await preview.screenshot({ animations: "allow" })).digest("hex"));
-      await page.waitForTimeout(130);
-    }
-    expect(previewHashes.size).toBeGreaterThan(1);
     await viewer.getByRole("button", { name: "关闭 (ESC)" }).click();
     await expect(viewer).toHaveCount(0);
 
@@ -144,10 +143,12 @@ for (const format of animationFormats) {
         },
       } });
     });
+    let prepared: Promise<unknown> | undefined;
     await page.route("**/api/message-image?*", async route => {
-      // A six-second download outlives transient activation. Read it before the final click.
+      // Release the response only after transient activation has actually expired.
       if (format === "gif" && route.request().resourceType() === "fetch") {
-        await new Promise(resolve => setTimeout(resolve, 6000));
+        prepared = page.waitForFunction(() => !navigator.userActivation.isActive, undefined, { timeout: 10000 });
+        await prepared;
       }
       await route.fulfill({ contentType: "image/" + format, body: bytes });
     });
@@ -168,6 +169,11 @@ for (const format of animationFormats) {
     await composer.getByRole("button", { name: "发送", exact: true }).click();
     await expect.poll(() => uploads.length).toBe(1);
     await page.getByRole("img", { name: "消息图片", exact: true }).click({ button: "right" });
+    if (format === "gif") {
+      // Repeated locator actions can themselves renew activation while the menu loads.
+      await expect.poll(() => !!prepared).toBe(true);
+      await prepared;
+    }
     await page.getByRole("menuitem", { name: "复制图片" }).click();
     await expect(page.getByRole("status").filter({ hasText: "图片已复制" })).toBeVisible();
     const editor = composer.getByRole("textbox");
@@ -201,6 +207,8 @@ for (const format of animationFormats) {
     await expect(composer.getByRole("button", { name: "移除 image." + format })).toBeVisible();
     await composer.getByRole("button", { name: "发送", exact: true }).click();
     await expect.poll(() => uploads.length).toBe(3);
+    await expect(composer.getByRole("listitem")).toHaveCount(0);
+    await expect(editor).toBeEditable();
     expect(originalRequests).toBe(1);
     expect(uploads).toEqual([bytes, bytes, bytes]);
   });

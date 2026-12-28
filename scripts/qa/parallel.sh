@@ -19,7 +19,8 @@ cd "$root"
 pm=(corepack pnpm)
 if ! command -v corepack >/dev/null; then pm=(pnpm); fi
 echo 'Installing from locked dependencies' >&2
-env -i PATH="$PATH" HOME="$HOME" CI=1 "${pm[@]}" install --frozen-lockfile --package-import-method=clone-or-copy "$@" >&2
+env -i PATH="$PATH" HOME="$HOME" CI=1 "${pm[@]}" install --frozen-lockfile --package-import-method=clone-or-copy "$@" >&2 ||
+  { echo 'BLOCKED: locked dependencies unavailable' >&2; exit 2; }
 mkdir home
 clean=(env -i HOME="$PWD/home" TMPDIR="$PWD/home" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" NEXT_TELEMETRY_DISABLED=1)
 "${clean[@]}" node --input-type=module - "$qa" "$revision" <<'NODE'

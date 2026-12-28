@@ -7,7 +7,9 @@ import {
   parsePaginationCount,
   parseSearchQuery,
 } from "@/server/weibo/validation";
-import { SessionMissingError } from "@/server/weibo/errors";
+import { searchConversation, searchRevision } from "@/server/im/conversation-search";
+import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
+import { InvalidParamsError, SessionMissingError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +35,32 @@ export async function GET(request: NextRequest) {
     };
     return jsonResponse(body);
   } catch (error: unknown) {
+    return toErrorResponse(error);
+  }
+}
+
+// Keep desktop queries out of request URLs and access logs. The CLI GET
+// contract (including cross-conversation searches) stays separate.
+export async function POST(request: NextRequest) {
+  try {
+    requireLocalOrigin(request);
+    const input = await request.json().catch(() => null);
+    const session = sessionForAccount(input?.accountId);
+    const conversationKey = parseConversationKeyParam(input.conversationKey);
+    if (conversationKey && input.revisionOnly === true) {
+      return jsonResponse({ ok: true, accountId: session.accountId, conversationKey,
+        revision: searchRevision(session.accountId, conversationKey) });
+    }
+    const cursor = input.cursor ?? null;
+    if (!conversationKey || typeof input.query !== "string" ||
+        (cursor !== null && (typeof cursor.messageId !== "string" || !Number.isSafeInteger(cursor.time) ||
+          (cursor.direction !== "older" && cursor.direction !== "newer")))) {
+      throw new InvalidParamsError("Invalid conversation search");
+    }
+    const page = await searchConversation(session, conversationKey, input.query.trim(), cursor, request.signal);
+    sessionForAccount(session.accountId);
+    return jsonResponse({ ok: true, accountId: session.accountId, conversationKey, ...page });
+  } catch (error) {
     return toErrorResponse(error);
   }
 }

@@ -3,6 +3,7 @@
 import React, {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -26,7 +27,7 @@ import { ContextMenu } from "@base-ui/react/context-menu";
 import { menuItemStyle } from "./MessageActionMenu";
 import { TextActionMenu } from "./TextActionMenu";
 import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
-import { canRevealMessage, filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
+import { filterableBanner, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +39,6 @@ import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { HISTORY_LOG_LEVEL, useHistoryTrace, type HistoryLogLevel } from "./useHistoryTrace";
 import { Spinner } from "@/components/ui/spinner";
 import {
-  getBoundedMessageWindow,
   getMessageId,
   getMessageSenderId,
   getMessageSenderName,
@@ -46,11 +46,7 @@ import {
   MESSAGE_RENDER_WINDOW_SIZE,
 } from "@/domain/im/message";
 import { useConversationImages } from "@/client/im/useConversationImages";
-import {
-  SEARCH_RESULT_LIMIT,
-  searchLoadedMessages,
-  type SearchMatch,
-} from "@/domain/im/search";
+import { useConversationSearch } from "@/client/im/useConversationSearch";
 import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
@@ -63,7 +59,7 @@ import {
   type MessagePresentation,
 } from "./MessageBubble";
 import { MessageSearch } from "./MessageSearch";
-import { useTimeline } from "@/client/im/useTimeline";
+import { timelineMessages, timelineWindow, useTimeline, type ReconcileSearchWindow, type WindowMove } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-presentation";
@@ -79,7 +75,6 @@ import { messageDomId, openingUnreadIndex, resolveMessageKind } from "./message-
 
 /** How long a jumped-to row stays tinted before the bubble's own transition fades it back. */
 const JUMP_FLASH_MS = 1600;
-const SEARCH_DEBOUNCE_MS = 50;
 /** A small lead time prevents a reader from visibly hitting the hard edge before the next page starts. */
 const NEWER_LOAD_THRESHOLD_PX = 96;
 const MAX_UNATTENDED_PAGES = 4;
@@ -179,10 +174,12 @@ interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
   locateQuote: LocateQuote;
+  reconcileSearchWindow: ReconcileSearchWindow;
   accountId: string;
   contact: WeiboContact | null;
   conversationKey: string | null;
   messages: WeiboMessage[];
+  verifyHistoryMoves?: boolean;
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
@@ -197,7 +194,7 @@ interface MessagePaneProps {
   readError: string | null;
   initialUnreadCount: number;
   openingLatestId: string | null;
-  onLoadHistory: () => void;
+  onLoadHistory: (mounted: WeiboMessage[]) => void;
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
@@ -211,16 +208,16 @@ interface MessagePaneProps {
   searchExtending?: boolean;
   /** Why the last extension stopped early; the pages fetched before it are kept. */
   searchExtendError?: string | null;
-  /** Widens the searched window by ~500 messages. Absent until the host wires the controller. */
-  onExtendHistory?: () => void;
+  onExtendHistory?: (cursor: string, refresh: () => void) => void;
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  onReply, onLike, locateQuote,
+  onReply, onLike, locateQuote, reconcileSearchWindow,
   accountId,
   contact,
   conversationKey,
   messages: live,
+  verifyHistoryMoves,
   loading,
   loadingHistory: tailLoading,
   hasMoreHistory: tailHasOlder,
@@ -249,17 +246,14 @@ export const MessagePane = React.memo(function MessagePane({
   searchExtendError = null,
   onExtendHistory,
 }: MessagePaneProps) {
-  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder);
-  const { page, extend, visit } = timeline;
+  const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
+  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves);
+  const { page, extend, visit, moveWindow } = timeline;
   const error = latestError ?? (page ? null : historyError);
   const history = page?.messages ?? live;
   const loadingHistory = page ? !!timeline.loading : tailLoading;
   const nextCursor = page ? page.older : tailCursor;
   const hasMoreHistory = page ? !!page.older : tailHasOlder;
-  const onLoadHistory = useCallback(() => {
-    if (page) void extend("older");
-    else loadTailHistory();
-  }, [page, extend, loadTailHistory]);
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
@@ -268,16 +262,18 @@ export const MessagePane = React.memo(function MessagePane({
   const [reveal, setReveal] = useState<{
     scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
   } | null>(null);
-  const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
-  const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
-    ? live.filter(message => canRevealMessage(filter, message)) : live, [filter, live]);
-  const messages = useMemo(() => filter?.enabled ? history.filter(m => !hidesBanner(filter, m) ||
-    (!m.summaryOnly && reveal?.scope === scope && reveal.id === getMessageId(m))) : history, [filter, history, reveal, scope]);
+  const positionedReveal = useRef<typeof reveal>(null);
+  const revealId = reveal?.scope === scope ? reveal.id : undefined;
+  const messages = useMemo(() => timelineMessages(history, filter, revealId), [filter, history, revealId]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [executedSearchQuery, setExecutedSearchQuery] = useState<string>("");
+  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery,
+    JSON.stringify(filter ?? null));
+  const { setCursor, refresh: refreshSearch } = search;
+  const searchJump = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => searchJump.current?.abort(), [search.page?.revision]);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
@@ -360,19 +356,7 @@ export const MessagePane = React.memo(function MessagePane({
     dismissedJumpKey !== conversationKey &&
     messages.length > 0;
 
-  const isSearchPending = searchOpen && searchQuery.trim() !== executedSearchQuery.trim();
-  const candidateMatches = useMemo(
-    () => (searchOpen
-      ? searchLoadedMessages(searchableHistory, executedSearchQuery, SEARCH_RESULT_LIMIT + 1)
-      : []),
-    [executedSearchQuery, searchableHistory, searchOpen]
-  );
-  const searchResultsLimited = candidateMatches.length > SEARCH_RESULT_LIMIT;
-  const matches = isSearchPending ? [] : candidateMatches.slice(0, SEARCH_RESULT_LIMIT);
-  // The window can shrink under the cursor (a shorter query, a conversation reload), so the index
-  // is clamped on read rather than trusted to have been corrected by whoever last changed it.
-  const safeMatchIndex = matches.length === 0 ? 0 : Math.min(activeMatchIndex, matches.length - 1);
-  const highlightQuery = searchOpen && !isSearchPending ? executedSearchQuery : undefined;
+  const highlightQuery = searchOpen && search.page ? searchQuery.trim() : undefined;
   const renderEndMessageId = renderWindowState.conversationKey === conversationKey
     ? renderWindowState.endMessageId
     : null;
@@ -390,9 +374,40 @@ export const MessagePane = React.memo(function MessagePane({
       Math.max(MESSAGE_RENDER_WINDOW_SIZE - 1, anchorIndex + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2)))])
     : null;
   const renderedWindow = useMemo(
-    () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
+    () => timelineWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
+  const refreshVisible = useEffectEvent(async (signal: AbortSignal) => {
+    const end = historyEndId ?? renderEndMessageId;
+    const next = await timeline.refreshVisible(end, revealId, signal);
+    if (signal.aborted || next === undefined || next === end) return;
+    setRenderWindowState(current => current.conversationKey === conversationKey && current.endMessageId === end
+      ? { conversationKey, endMessageId: next } : current);
+  });
+  const observedRevision = useRef<string | undefined>(undefined);
+  const revision = search.page?.revision;
+  useEffect(() => {
+    if (!revision || observedRevision.current === revision) return;
+    if (!observedRevision.current) {
+      observedRevision.current = revision;
+      return;
+    }
+    const task = new AbortController();
+    let retry: number | undefined;
+    const update = async () => {
+      try {
+        await refreshVisible(task.signal);
+        if (!task.signal.aborted) observedRevision.current = revision;
+      } catch {
+        if (!task.signal.aborted) retry = window.setTimeout(update, 1000);
+      }
+    };
+    void update();
+    return () => {
+      window.clearTimeout(retry);
+      task.abort();
+    };
+  }, [revision]);
   const hasUnread = currentUnreadCount > 0 || !!contact?.hasMention;
   const readHintId = React.useId();
   const readHint = readBlockedReason || (loading ? "正在加载会话，暂时无法标为已读。" :
@@ -712,16 +727,6 @@ export const MessagePane = React.memo(function MessagePane({
     if (index >= 0) focusMessageIndex(index, target);
   };
 
-  useEffect(() => {
-    if (!searchOpen || searchQuery.trim().length === 0) return;
-    const timer = window.setTimeout(() => {
-      setExecutedSearchQuery(searchQuery);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [searchOpen, searchQuery]);
-
   // A deferred target belongs to both a conversation and a user-intent generation. Clear the old
   // generation in a layout effect so it cannot run against the first painted frame of a newly
   // selected conversation before passive reset effects have executed.
@@ -794,7 +799,9 @@ export const MessagePane = React.memo(function MessagePane({
   // new arrival cannot yank the pane. Below the cap there is no off-screen chunk to preserve: keep
   // the complete corpus mounted even when initial unread positioning cleared the scroll pin.
   useLayoutEffect(() => {
-    if (page) return;
+    // The old viewport can still dispatch a scroll event while React
+    // commits a new destination. Only one intent may choose this window.
+    if (page || (reveal && positionedReveal.current !== reveal)) return;
     const shouldFollow = (pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) &&
       messages.length > 0;
     recordHistoryScrollDiagnostic("follow-bottom-effect", {
@@ -811,7 +818,7 @@ export const MessagePane = React.memo(function MessagePane({
         }
       }
     }
-  }, [page, conversationKey, messages, pollGap, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
+  }, [page, reveal, conversationKey, messages, pollGap, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
 
   // Exactly one pre-paint compensation per committed prepend/window change. No timer,
   // ResizeObserver, forced repaint or multi-frame scroll writes participate in ownership.
@@ -924,10 +931,36 @@ export const MessagePane = React.memo(function MessagePane({
     };
   }, []);
 
+  const shiftWindow = useCallback((move: WindowMove) => {
+    const { start, end } = renderedWindow;
+    const older = move === "scroll-older";
+    const explicit = move === "show-newer";
+    if (older ? start === 0 : end >= messages.length) return;
+    const half = Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2);
+    const next = Math.min(messages.length - 1, older ? start + half
+      : end + (explicit ? MESSAGE_RENDER_WINDOW_SIZE - 1 : half));
+    void moveWindow(move, getMessageId(messages[next]), revealId, (endMessageId, checked) => {
+      if (explicit) {
+        advanceScrollIntent("show-newer-window");
+        const ids = checked && new Set(checked.map(getMessageId));
+        const first = messages.slice(end, next + 1).find(row => !ids || ids.has(getMessageId(row)));
+        if (first) queueScrollTarget({
+          id: messageDomId(getMessageId(first)), block: "start", behavior: "auto", reason: "show-newer-window",
+        });
+        setPinnedToBottom(!checked && next === messages.length - 1, "show-newer-window");
+      } else {
+        // Capture only once the read succeeds. Scrolling can continue while it is pending.
+        captureReadingAnchor("window", older ? olderDemand.current.anchorId : undefined);
+      }
+      setRenderWindowState({ conversationKey, endMessageId });
+    });
+  }, [renderedWindow, messages, moveWindow, revealId, advanceScrollIntent, queueScrollTarget,
+    setPinnedToBottom, captureReadingAnchor, conversationKey]);
+
   const handleLoadHistory = useCallback(() => {
     if (loading || loadingHistory || searchExtending) return;
     advanceScrollIntent("history-request");
-    captureReadingAnchor(renderedWindow.start > 0 ? "window" : "page", olderDemand.current.anchorId);
+    if (renderedWindow.start === 0) captureReadingAnchor("page", olderDemand.current.anchorId);
     setPinnedToBottom(false, "history-request");
     recordHistoryScrollDiagnostic("history-request", {
       anchorCaptured: Boolean(historyAdjustmentRef.current),
@@ -936,12 +969,11 @@ export const MessagePane = React.memo(function MessagePane({
     });
     if (renderedWindow.start > 0) {
       // Overlap half a window so the visible edge survives the DOM replacement.
-      setWindowEnd(renderedWindow.start + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
-    } else {
-      onLoadHistory();
-    }
+      shiftWindow("scroll-older");
+    } else if (page) void extend("older");
+    else loadTailHistory(renderedWindow.messages);
   }, [advanceScrollIntent, captureReadingAnchor, loading, loadingHistory, searchExtending,
-    onLoadHistory, recordHistoryScrollDiagnostic, renderedWindow.start, setPinnedToBottom, setWindowEnd, page]);
+    extend, loadTailHistory, recordHistoryScrollDiagnostic, renderedWindow, setPinnedToBottom, shiftWindow, page]);
 
   const olderKey = renderedWindow.start > 0
     ? "window:" + getMessageId(renderedWindow.messages[0])
@@ -1013,8 +1045,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!container || loadingHistory || searchExtending ||
         container.scrollHeight - container.scrollTop - container.clientHeight > NEWER_LOAD_THRESHOLD_PX) return;
     if (renderedWindow.end < messages.length) {
-      captureReadingAnchor("window");
-      setWindowEnd(renderedWindow.end + Math.floor(MESSAGE_RENDER_WINDOW_SIZE / 2));
+      shiftWindow("scroll-newer");
     } else if (page?.newer) {
       loadNewer();
     }
@@ -1095,9 +1126,11 @@ export const MessagePane = React.memo(function MessagePane({
     }
   };
 
-  const handleScrollToBottom = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (messages.length === 0) return;
+  const handleScrollToBottom = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (!page && !timeline.returnLabel && messages.length === 0) return;
+    const source = event.currentTarget;
     quote.cancel();
+    if (timeline.verifyMoves && !await timeline.back("latest")) return;
     timeline.latest();
     advanceScrollIntent("explicit-bottom");
     stopHistoryAdjustment();
@@ -1105,36 +1138,30 @@ export const MessagePane = React.memo(function MessagePane({
     setPinnedToBottom(true, "explicit-bottom");
     const target: ScrollTarget = {
       id: "messages-end", block: "end", reason: "explicit-bottom",
-      focus: event.detail === 0 ? { destination: "latest", source: event.currentTarget } : undefined,
+      focus: event.detail === 0 ? { destination: "latest", source } : undefined,
     };
-    if (page) {
-      queueScrollTarget(target);
-      setRenderWindowState({ conversationKey, endMessageId: null });
-      setReveal(null);
-      return;
-    }
-    if (renderedWindow.end === messages.length) {
-      applyScrollTarget(target);
-      return;
-    }
-    queueScrollTarget(target);
-    setWindowEnd(messages.length - 1);
+    setRenderWindowState({ conversationKey, endMessageId: null });
+    setReveal(null);
+    if (page || renderedWindow.end !== messages.length) queueScrollTarget(target);
+    else applyScrollTarget(target);
   };
 
   const handleCloseSearch = useCallback(() => {
     setReveal(current => current?.reason === "search-result" ? null : current);
     setSearchOpen(false);
     setSearchQuery("");
-    setExecutedSearchQuery("");
+    searchJump.current?.abort();
+    setCursor(null);
     setActiveMatchIndex(0);
     searchToggleRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [setCursor]);
 
   const handleQueryChange = useCallback((value: string) => {
     setSearchQuery(value);
-    if (value.trim().length === 0) setExecutedSearchQuery("");
+    searchJump.current?.abort();
+    setCursor(null);
     setActiveMatchIndex(0);
-  }, []);
+  }, [setCursor]);
 
   const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
@@ -1150,14 +1177,24 @@ export const MessagePane = React.memo(function MessagePane({
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
 
-  const handleReturn = (event: React.MouseEvent<HTMLButtonElement>) => {
+  const showReadingWindow = useCallback((endMessageId: string | null, target: typeof reveal) => {
+    releaseDestination();
+    stopHistoryAdjustment();
+    historyWheelDirectionRef.current = null;
+    setPinnedToBottom(false, target?.reason ?? "return");
+    setRenderWindowState({ conversationKey, endMessageId });
+    setReveal(target);
+  }, [conversationKey, releaseDestination, stopHistoryAdjustment, setPinnedToBottom]);
+
+  const handleReturn = async (event: React.MouseEvent<HTMLButtonElement>) => {
     quote.cancel();
-    const position = timeline.back();
+    const source = event.currentTarget;
+    const position = await timeline.back();
     if (position) {
-      setRenderWindowState({ conversationKey, endMessageId: null });
       const focus: ReadingFocus | undefined = event.detail === 0
-        ? { destination: position.fromSearch ? "message" : "quote", source: event.currentTarget } : undefined;
-      setReveal({ scope, ...position, reason: "return", focus });
+        ? { destination: position.fromSearch ? "message" : "quote", source } : undefined;
+      showReadingWindow(position.endMessageId ?? null,
+        position.id ? { scope, id: position.id, offset: position.offset, reason: "return", focus } : null);
     }
   };
 
@@ -1175,9 +1212,9 @@ export const MessagePane = React.memo(function MessagePane({
     });
   }, [advanceScrollIntent, focusMessageIndex, stopHistoryAdjustment]);
 
-  const handleJumpToMatch = useCallback((match: SearchMatch) => {
-    const id = match.messageId;
-    if (!id) return;
+  const handleJumpToMatch = useCallback((id: string) => {
+    const hit = search.page?.hits.find(match => match.messageId === id);
+    if (!hit || !search.page) return;
     quote.cancel();
     const container = streamContainerRef.current;
     const top = container?.getBoundingClientRect().top;
@@ -1187,17 +1224,24 @@ export const MessagePane = React.memo(function MessagePane({
     });
     const originId = anchor && getMessageId(anchor);
     const row = originId ? document.getElementById(messageDomId(originId)) : null;
-    const origin = originId && row && top !== undefined
-      ? { id: originId, offset: row.getBoundingClientRect().top - top, fromSearch: true } : undefined;
-    void visit(id, origin).then(found => {
-      if (found) setReveal({ scope, id, reason: "search-result" });
+    const origin = {
+      id: originId ?? null, fromSearch: true, endMessageId: historyEndId ?? renderEndMessageId,
+      order: renderedWindow.messages.map(getMessageId),
+      offset: row && top !== undefined ? row.getBoundingClientRect().top - top : undefined,
+    };
+    searchJump.current?.abort();
+    const jump = new AbortController();
+    searchJump.current = jump;
+    void visit(id, origin, jump.signal, { text: hit.text, revision: search.page.revision }).then(found => {
+      if (jump.signal.aborted) return;
+      if (!found) return refreshSearch();
+      showReadingWindow(found.endMessageId, { scope, id, reason: "search-result" });
     }).catch(() => {
-      // A loaded search result remains navigable if its surrounding page is offline.
-      if (!page) setReveal({ scope, id, reason: "search-result" });
+      if (!jump.signal.aborted) refreshSearch();
     });
-  }, [scope, quote, visit, page, renderedWindow.messages]);
+  }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch, historyEndId,
+    renderEndMessageId, showReadingWindow]);
 
-  const positionedReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
     if (!reveal || reveal.scope !== scope || positionedReveal.current === reveal) return;
     const index = messages.findIndex(m => getMessageId(m) === reveal.id);
@@ -1218,31 +1262,6 @@ export const MessagePane = React.memo(function MessagePane({
     });
     return () => cancelAnimationFrame(frame);
   }, [scope, jumpToMessageId, live, onMessageJump, quote, timeline]);
-
-  const handleShowNewerWindow = useCallback(() => {
-    if (renderedWindow.end >= messages.length) return;
-    advanceScrollIntent("show-newer-window");
-    const firstNewIndex = renderedWindow.end;
-    const nextEndIndex = Math.min(
-      messages.length - 1,
-      renderedWindow.end + MESSAGE_RENDER_WINDOW_SIZE - 1
-    );
-    queueScrollTarget({
-      id: messageDomId(getMessageId(messages[firstNewIndex])),
-      block: "start",
-      behavior: "auto",
-      reason: "show-newer-window",
-    });
-    setPinnedToBottom(nextEndIndex === messages.length - 1, "show-newer-window");
-    setWindowEnd(nextEndIndex);
-  }, [
-    advanceScrollIntent,
-    messages,
-    queueScrollTarget,
-    renderedWindow.end,
-    setPinnedToBottom,
-    setWindowEnd,
-  ]);
 
   const generateHistoryDiagnosticExport = async () => {
     recordHistoryScrollDiagnostic("diagnostic-export", {
@@ -1474,13 +1493,15 @@ export const MessagePane = React.memo(function MessagePane({
 
       {searchOpen && (
         <MessageSearch
-          messages={searchableHistory}
+          page={search.page}
+          onPageChange={cursor => {
+            searchJump.current?.abort();
+            setActiveMatchIndex(0);
+            setCursor(cursor);
+          }}
+          onRetry={refreshSearch}
           query={searchQuery}
-          matches={matches}
-          activeIndex={safeMatchIndex}
-          searching={isSearchPending}
-          resultsLimited={searchResultsLimited}
-          hasMoreHistory={tailHasOlder}
+          activeIndex={Math.min(activeMatchIndex, Math.max(0, (search.page?.hits.length ?? 0) - 1))}
           searchExtending={searchExtending}
           searchExtendError={searchExtendError}
           busy={loading || tailLoading || loadingHistory}
@@ -1489,10 +1510,10 @@ export const MessagePane = React.memo(function MessagePane({
           onActiveIndexChange={setActiveMatchIndex}
           onJump={handleJumpToMatch}
           onExtendHistory={onExtendHistory ? () => {
-            if (loadingHistory || searchExtending) return;
+            if (loadingHistory || searchExtending || !search.page?.olderCursor) return;
             advanceScrollIntent("search-extension");
             captureReadingAnchor("page");
-            onExtendHistory();
+            onExtendHistory(search.page.olderCursor, refreshSearch);
           } : undefined}
           onClose={handleCloseSearch}
         />
@@ -1535,7 +1556,7 @@ export const MessagePane = React.memo(function MessagePane({
           </div>
           <Button type="button" size="xs" variant="outline" onClick={() => {
             if (latestError || page || !historyError) onRetryMessages();
-            else if (renderedWindow.start) loadTailHistory();
+            else if (renderedWindow.start) loadTailHistory(renderedWindow.messages);
             else tryLoadHistory("retry");
           }}>
             <RefreshCw className="h-3 w-3" />
@@ -1751,7 +1772,7 @@ export const MessagePane = React.memo(function MessagePane({
                 size="sm"
                 variant="outline"
                 data-testid="show-newer-window"
-                onClick={handleShowNewerWindow}
+                onClick={() => shiftWindow("show-newer")}
                 className="rounded-full text-sm"
               >
                 <ChevronDown className="h-3 w-3" />
@@ -1783,8 +1804,11 @@ export const MessagePane = React.memo(function MessagePane({
         )}
         {(timeline.error || (timeline.loading && showLoadingHistory)) && (
           <div role="status" className="absolute bottom-full mb-4 left-6 z-20 rounded-lg bg-background p-2 text-sm">
-            {timeline.error ? <>聊天记录加载失败 <button onClick={() =>
-              timeline.error === "older" ? tryLoadHistory("retry") : loadNewer()}>重试</button></>
+            {timeline.error ? <>聊天记录加载失败 <button onClick={() => {
+              if (timeline.error === "older") tryLoadHistory("retry");
+              else if (timeline.error === "newer") loadNewer();
+              else if (timeline.error) shiftWindow(timeline.error);
+            }}>重试</button></>
               : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
                 olderDemand.current.active = false;
                 olderDemand.current.requested = "";
@@ -1792,9 +1816,10 @@ export const MessagePane = React.memo(function MessagePane({
               }}>取消</button></>}
           </div>
         )}
-        {timeline.returnLabel && (
-          <Button type="button" size="sm" variant="outline" onClick={handleReturn}
-            className="absolute right-6 bottom-full mb-15 z-20 rounded-full shadow-md">{timeline.returnLabel}</Button>
+        {(timeline.returnLabel || timeline.failedReturn) && (
+          <Button type="button" size="sm" variant="outline"
+            onClick={timeline.failedReturn === "latest" ? handleScrollToBottom : handleReturn}
+            className="absolute right-6 bottom-full mb-15 z-20 rounded-full shadow-md">{timeline.failedReturn ? "返回失败，重试" : timeline.returnLabel}</Button>
         )}
         {(showScrollBottom || page || timeline.returnLabel) && (
           <Button

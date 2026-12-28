@@ -1,18 +1,21 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as contactsRoute } from "@/app/api/weibo/contacts/route";
 import { GET as messagesRoute } from "@/app/api/weibo/messages/route";
+import { POST as timelineWindow } from "@/app/api/weibo/timeline/route";
+import { POST as localRevision } from "@/app/api/weibo/search/route";
 import { GET as pollRoute } from "@/app/api/weibo/poll/route";
 import { ImController } from "@/client/im/controller";
-import { fetchMessages } from "@/client/im/transport";
+import { fetchMessages, fetchTimelineWindow } from "@/client/im/transport";
 import { saveBannerFilter } from "@/server/im/banner-filter";
 import { archiveGroupPage, cachedHistory, traceHistory } from "@/server/im/history";
 import { readContacts, readLatestMessages, readMessages, searchMessages, settleBackfillsForTests } from "@/server/im/read-through";
 import { getDatabase, mergeRange, resetStoreForTests, upsertMessages } from "@/server/store";
-import { historyStatus } from "@/server/store/history-state";
+import { historyProgress, historyStatus } from "@/server/store/history-state";
 
 const session = { accountId: "uid:201", ownUserId: "201", cookie: "synthetic-only" };
 const account = session.accountId;
@@ -45,6 +48,84 @@ function seed(...ids: number[]) {
     bodyText: row(n).content, imageUrl: null, time: n, isRecalled: false,
   })), 1);
 }
+
+it("reprojects only requested local IDs after deletion invalidates coverage", async () => {
+  seed(240, 241, 242, 243, 244);
+  mergeRange(account, key, { minOrd: BigInt(240), maxOrd: BigInt(244), reachedStart: false });
+  const db = getDatabase();
+  db.prepare("update messages set raw_json=? where message_id='241'").run(JSON.stringify({ ...row(241), content: "corrected" }));
+  db.exec("delete from messages where message_id='242'; update messages set raw_json='{' where message_id='243'");
+  for (const [owner, conversation] of [[account, "group:902"], ["uid:202", key]]) {
+    upsertMessages(owner, conversation, [{ messageId: "242", ord: BigInt(242), time: 242,
+      rawJson: JSON.stringify(row(242)), bodyText: "other", imageUrl: null, isRecalled: false }], 1);
+  }
+  const upstream = vi.fn(async () => { throw new Error("unexpected upstream read"); });
+  vi.stubGlobal("fetch", upstream);
+  const request = (ids: string[], accountId = account, origin = "http://localhost") => timelineWindow(
+    new NextRequest("http://localhost/api/weibo/timeline", { method: "POST", headers: { host: "localhost", origin },
+      body: JSON.stringify({ accountId, conversationKey: key, ids }) }));
+  const response = await request(["241", "242", "243"]);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).toMatchObject({ ok: true, accountId: account, conversationKey: key });
+  expect(result.messages).toHaveLength(2);
+  expect(result.messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "241", content: "corrected" }),
+    expect.objectContaining({ id: "243", content: "body-243", summaryOnly: true }),
+  ]));
+  expect((await request(["242"], "uid:202")).status).toBe(409);
+  expect((await request(["242"], account, "http://elsewhere.invalid")).status).toBe(403);
+  expect((await request(Array(241).fill("241"))).status).toBe(400);
+  expect((await request(["invalid"])).status).toBe(400);
+  expect(status().intervals).toEqual([]);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it("rechecks a detached window against a write committed before delivery without searching", async () => {
+  seed(241, 242, 243);
+  const writer = new DatabaseSync(path.join(dir, "legacy.sqlite"));
+  let reads = 0, checks = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const request = new NextRequest("http://localhost" + url, {
+      method: "POST", headers: { host: "localhost", origin: "http://localhost" }, body: String(init.body),
+    });
+    if (url === "/api/weibo/search") {
+      expect(JSON.parse(String(init.body))).toEqual({ accountId: account, conversationKey: key, revisionOnly: true });
+      checks++;
+      return localRevision(request);
+    }
+    expect(url).toBe("/api/weibo/timeline");
+    const response = await timelineWindow(request);
+    if (++reads === 1) {
+      writer.prepare("update messages set raw_json=? where message_id='241'").run(JSON.stringify({ ...row(241), content: "corrected" }));
+      writer.exec("delete from messages where message_id='242'");
+    }
+    return response;
+  });
+  try {
+    const { messages } = await fetchTimelineWindow(account, key, ["241", "242", "243"], new AbortController().signal);
+    expect([reads, checks]).toEqual([2, 2]);
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "241", content: "corrected" }), expect.objectContaining({ id: "243", content: "body-243" }),
+    ]));
+  } finally { writer.close(); }
+});
+
+it("rejects invalid local windows and preserves an account change during revision verification", async () => {
+  const scope = { ok: true, accountId: account, conversationKey: key, revision: "v1" };
+  const read = () => fetchTimelineWindow(account, key, ["241"], new AbortController().signal);
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...scope, messages: [row(241), row(241)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, messages: [row(242)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, conversationKey: "group:902", messages: [row(241)] }))
+    .mockResolvedValueOnce(Response.json({ ...scope, messages: [row(241)] }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "ACCOUNT_MISMATCH", message: "changed" } }, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  for (const code of ["PROTOCOL_ERROR", "PROTOCOL_ERROR", "CONVERSATION_MISMATCH", "ACCOUNT_MISMATCH"]) {
+    await expect(read()).rejects.toMatchObject({ code });
+  }
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
 
 it("retains the desktop cursor when the group returns only the anchor above a known gap", async () => {
   seed(1, 5);
@@ -395,14 +476,12 @@ it.each([
   expect((await poll()).readMid).toBeUndefined();
 });
 
-it.each([26, 46, 367])("brings a burst of %i rows back into the open conversation without replaying alerts", async total => {
+function openBurst(total: number, reply: (cursor: string, count: number, rows: ReturnType<typeof row>[]) => Response) {
   vi.useFakeTimers();
-  const cursors: string[] = [];
   const history = Array.from({ length: total }, (_, index) => row(index + 1));
   Object.assign(history[2], { group_chat_xinfo: { at: 1 } });
-  const missingAnchor = total === 46;
-  let offline = false;
   const onToast = vi.fn();
+  const desktopCursors: string[] = [];
   const controller = new ImController({ onToast, settings: {
     soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly: false,
   } });
@@ -411,15 +490,90 @@ it.each([26, 46, 367])("brings a burst of %i rows back into the open conversatio
       ok: true, accountId: account, upstream: { status: "ok", fetchedAt: 1 },
       contacts: [{ user: { id: group.id, type: 2, name: "group" }, message: row(1), unread_count: 0 }],
     });
-    if (input.startsWith("/api/weibo/messages")) return messagesRoute(new NextRequest("http://localhost" + input));
+    if (input.startsWith("/api/weibo/messages")) {
+      const request = new NextRequest("http://localhost" + input);
+      desktopCursors.push(request.nextUrl.searchParams.get("maxMid")!);
+      return messagesRoute(request);
+    }
     if (input.startsWith("/api/weibo/poll")) return pollRoute(new NextRequest("http://localhost" + input));
     const params = new URL(input).searchParams;
     const cursor = params.get("max_mid")!;
+    return reply(cursor, Number(params.get("count")), history);
+  });
+  return { controller, onToast, history, desktopCursors };
+}
+
+it.each(["background", "empty", "duplicate"])("distinguishes automatic and manual retries after a gap 502 (%s)", async scenario => {
+  const cursors: string[] = [];
+  let recovered = false;
+  const { controller, onToast, history, desktopCursors } = openBurst(46, (cursor, count, rows) => {
+    cursors.push(cursor);
+    if (cursor === "0") return Response.json({ messages: cursors.length === 1 ? [row(1)] : rows.slice(-count).reverse() });
+    if (cursor === "27") return Response.json({ messages: rows.slice(7, 26).reverse() });
+    if (cursors.length === 4 && scenario !== "background")
+      return Response.json({ messages: scenario === "empty" ? [] : [row(8)] });
+    return recovered ? Response.json({ messages: rows.slice(0, 7).reverse() }) : new Response("", { status: 502 });
+  });
+  const view = () => controller.getSnapshot().conversations[key];
+  const stalled = () => historyProgress(account, key)?.stalled_at;
+  try {
+    controller.start();
+    const automatic = scenario === "background";
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(cursors).toEqual(["0", "0", "27", "8"]);
+    expect(stalled()).toBe(automatic ? null : "8");
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(cursors).toEqual(automatic ? ["0", "0", "27", "8", "0", "8"] : ["0", "0", "27", "8", "0"]);
+    expect(stalled()).toBe(automatic ? null : "8");
+    expect(view().messages.map(m => m.id)).toEqual(["1", ...history.slice(7).map(m => m.id)]);
+    expect(view().nextCursor).toBe("1");
+    expect(onToast).toHaveBeenCalledTimes(20);
+    if (!automatic) {
+      expect(view().pollGap).toEqual({ before: "8", head: "46", stalled: true });
+      await controller.retryPollGap();
+      expect(stalled()).toBe("8");
+      expect(view().pollGap?.stalled).toBe(true);
+    }
+    expect(cursors).toEqual(["0", "0", "27", "8", "0", "8"]);
+    expect(desktopCursors).toEqual(automatic ? ["0"] : ["0", "8"]);
+    expect(status().connected).toBe(false);
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    if (!automatic) {
+      expect(cursors).toEqual(["0", "0", "27", "8", "0", "8", "0"]);
+      expect(view().pollGap?.before).toBe("8");
+      await Promise.all([controller.retryPollGap(), controller.retryPollGap()]);
+    }
+    expect(cursors).toEqual(["0", "0", "27", "8", "0", "8", "0", "8"]);
+    expect(desktopCursors).toEqual(automatic ? ["0"] : ["0", "8", "8"]);
+    expect(stalled()).toBeNull();
+    expect(status().connected).toBe(true);
+    await vi.advanceTimersByTimeAsync(automatic ? 4000 : 8000);
+    const joined = ["0", "0", "27", "8", "0", "8", "0", "8", "0"];
+    expect(cursors).toEqual(automatic ? joined : [...joined, "0"]);
+    expect(view().pollGap).toBeUndefined();
+    expect(view().pollAfter).toBe("46");
+    expect(view().nextCursor).toBe("1");
+    expect(view().messages.map(m => m.id)).toEqual(history.map(m => m.id));
+    expect(view().messages[2].group_chat_xinfo?.at).toBe(1);
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 20, hasMention: false });
+    expect(onToast.mock.calls.map(([toast]) => toast.body.split("body-").at(-1))).toEqual(history.slice(26).map(m => m.id));
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each([26, 46, 367])("brings a burst of %i rows back into the open conversation without replaying alerts", async total => {
+  const cursors: string[] = [];
+  const missingAnchor = total === 46;
+  let offline = false;
+  const { controller, onToast, history } = openBurst(total, (cursor, count, rows) => {
     cursors.push(cursor);
     if (offline) throw new Error("offline");
-    const visible = cursors.length === 1 ? [row(1)] : missingAnchor && cursors.length <= 5 ? history.slice(1) : history;
+    const visible = cursors.length === 1 ? [row(1)] : missingAnchor && cursors.length <= 5 ? rows.slice(1) : rows;
     return Response.json({ messages: visible.filter(m => cursor === "0" || +m.id < +cursor)
-      .slice(-Number(params.get("count"))).reverse() });
+      .slice(-count).reverse() });
   });
   try {
     controller.start();

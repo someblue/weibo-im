@@ -339,5 +339,8 @@ describe("Domain Message Rules", () => {
       group_chat_xinfo: { at: 1 },
     };
     expect(isMessageMention(metadataMentionMessage)).toBe(true);
+    expect(isMessageMention({ id: "6003", group_chat_xinfo: { at: 0 } })).toBe(false);
+    expect(isMessageMention(directMentionMessage)).toBe(false);
+    expect(isMessageMention(directMentionMessage, "AnotherMember")).toBe(false);
   });
 });

@@ -1,0 +1,65 @@
+name: Promote accepted desktop
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: JSON containing ticket, acceptance, window and resume
+        type: string
+        required: true
+      expires:
+        description: UTC approval deadline within 24 hours (ISO 8601 ending in Z)
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+env:
+  OPERATION: publish
+  REQUEST: ${{ inputs.request }}
+  EXPIRES: ${{ inputs.expires }}
+  ADHOC_RELEASE_TAG: ${{ vars.MACOS_ADHOC_RELEASE_TAG }}
+jobs:
+  plan:
+    if: >-
+      github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
+      github.ref == 'refs/heads/main' && github.actor == 'someblue' && github.triggering_actor == 'someblue'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      approval: ${{ steps.check.outputs.approval }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y minisign
+      - name: Rehearse desktop promotion offline
+        run: python3 -IB tests/desktop_promotion.py -v
+      - id: check
+        run: python3 -B scripts/release/run.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+  publish:
+    needs: plan
+    env:
+      PLANNED_APPROVAL: ${{ needs.plan.outputs.approval }}
+    if: >-
+      needs.plan.outputs.ready == 'yes' && github.run_attempt == '2' &&
+      github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
+      github.ref == 'refs/heads/main' && github.actor == 'someblue' && github.triggering_actor == 'someblue'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y minisign
+      - run: python3 -B scripts/release/run.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}

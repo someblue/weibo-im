@@ -1,38 +1,24 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { AlertCircle, ChevronsDown, RefreshCw, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { getMessageSenderName, getMessageTimestamp } from "@/domain/im/message";
-import { getMessageSearchText, type SearchMatch } from "@/domain/im/search";
+import { highlightRanges } from "@/domain/im/search";
 import { Spinner } from "@/components/ui/spinner";
 import { cn, formatSmartTime } from "@/lib/utils";
-import type { WeiboMessage } from "@/types/im";
+import type { ConversationSearchCursor, ConversationSearchPage } from "@/types/api";
 import { MessagePreviewText } from "./MessageInlineText";
 import { buildSearchSnippet, formatCoverageTime } from "./message-presentation";
 
-/**
- * In-conversation keyword search.
- *
- * The interesting problem is not the matching — `searchLoadedMessages` does that — but that the
- * window being searched is only as deep as whatever history happens to be loaded. So the coverage
- * line is not decoration: it is the answer to "did it really not match, or have we simply not
- * looked that far back yet", and the extend control is how the reader widens the window.
- */
-
 interface MessageSearchProps {
-  messages: WeiboMessage[];
+  page: ConversationSearchPage | null | undefined;
+  onPageChange: (cursor: ConversationSearchCursor | null) => void;
+  onRetry: () => void;
   query: string;
-  matches: SearchMatch[];
   activeIndex: number;
-  /** Input has changed and the cancellable debounce has not executed the latest query yet. */
-  searching: boolean;
-  /** There are more matches than the bounded result window contains. */
-  resultsLimited: boolean;
-  hasMoreHistory: boolean;
   searchExtending: boolean;
   searchExtendError: string | null;
   /** An ordinary load or history page is in flight; extending would fight it for the cursor. */
@@ -40,26 +26,17 @@ interface MessageSearchProps {
   inputRef: React.RefObject<HTMLInputElement | null>;
   onQueryChange: (value: string) => void;
   onActiveIndexChange: (index: number) => void;
-  onJump: (match: SearchMatch) => void;
+  onJump: (id: string) => void;
   onExtendHistory?: () => void;
   onClose: () => void;
 }
 
-function senderLabel(message: WeiboMessage): string {
-  if (message.isSelf) {
-    return "我";
-  }
-  return getMessageSenderName(message) || "群成员";
-}
-
 export function MessageSearch({
-  messages,
+  page,
+  onPageChange,
+  onRetry,
   query,
-  matches,
   activeIndex,
-  searching,
-  resultsLimited,
-  hasMoreHistory,
   searchExtending,
   searchExtendError,
   busy,
@@ -74,17 +51,13 @@ export function MessageSearch({
   const composing = useRef(false);
   const trimmedQuery = query.trim();
 
-  // The array is oldest-first, so the head is the far edge of what has been searched.
-  const coverageLabel = useMemo(() => {
-    if (messages.length === 0) {
-      return "";
-    }
-    return formatCoverageTime(getMessageTimestamp(messages[0]));
-  }, [messages]);
+  const coverageLabel = formatCoverageTime(page?.earliest ?? 0);
+  const matches = page?.hits ?? [];
+  const searching = page === undefined;
 
   useEffect(() => {
     listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex]);
+  }, [activeIndex, page]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -110,7 +83,7 @@ export function MessageSearch({
       event.preventDefault();
       const target = matches[Math.max(0, activeIndex)];
       if (target) {
-        onJump(target);
+        onJump(target.messageId);
       }
     }
   };
@@ -140,7 +113,7 @@ export function MessageSearch({
           }}
           className="h-7 flex-1 bg-card text-sm"
         />
-        {trimmedQuery.length > 0 && (
+        {trimmedQuery.length > 0 && page !== null && (
           <span
             data-testid="message-search-count"
             className="flex flex-shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground"
@@ -151,7 +124,7 @@ export function MessageSearch({
                 <span>搜索中...</span>
               </>
             ) : (
-              <>{matches.length}{resultsLimited ? "+" : ""} 条匹配</>
+              <>{page?.matchCount} 条匹配</>
             )}
           </span>
         )}
@@ -170,14 +143,16 @@ export function MessageSearch({
 
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span data-testid="message-search-coverage" className="text-2xs text-muted-foreground">
-          {coverageLabel ? "已加载消息最早至 " + coverageLabel
-            : messages.length ? "仅搜索已加载的消息" : "当前会话还没有可搜索的消息"}
+          {searching ? "正在搜索本地消息..." : !page ? "本地搜索失败" :
+            coverageLabel ? "本地消息最早至 " + coverageLabel :
+              page.total ? "本地消息" : "当前会话还没有可搜索的消息"}
         </span>
-        <Separator orientation="vertical" className="h-3" />
-        <span className="font-mono text-2xs text-muted-foreground">
-          已加载 {messages.length} 条
-        </span>
-        {hasMoreHistory ? (
+        {page && <>
+          <Separator orientation="vertical" className="h-3" />
+          <span className="font-mono text-2xs text-muted-foreground">本地共 {page.total} 条</span>
+        </>}
+        {page === null && <Button type="button" size="xs" variant="outline" onClick={onRetry}>重试</Button>}
+        {page && (page.olderCursor ? (
           <Button
             type="button"
             size="xs"
@@ -202,12 +177,12 @@ export function MessageSearch({
           </Button>
         ) : (
           <span data-testid="message-search-exhausted" className="text-2xs text-muted-foreground">
-            没有更早的消息
+            暂时没有更早的消息
           </span>
-        )}
+        ))}
       </div>
 
-      {searchExtendError && (
+      {searchExtendError && page?.olderCursor && (
         <div
           data-testid="message-search-error"
           role="alert"
@@ -233,7 +208,7 @@ export function MessageSearch({
         </div>
       )}
 
-      {trimmedQuery.length > 0 && (
+      {trimmedQuery.length > 0 && page !== null && (
         <ScrollArea className="mt-1.5 max-h-52 overflow-hidden rounded-lg border border-border bg-card">
           <div ref={listRef} data-testid="message-search-results" className="flex flex-col p-1">
             {searching ? (
@@ -243,22 +218,15 @@ export function MessageSearch({
               </span>
             ) : matches.length === 0 ? (
               <span className="px-2 py-3 text-center text-2xs text-muted-foreground">
-                当前已加载的消息中没有匹配项
+                本地消息中没有匹配项
               </span>
             ) : (
               matches.map((match, matchIndex) => {
-                const message = messages[match.index];
-                if (!message) {
-                  return null;
-                }
-                const snippet = buildSearchSnippet(
-                  getMessageSearchText(message),
-                  match.ranges
-                );
+                const snippet = buildSearchSnippet(match.text, highlightRanges(match.text, trimmedQuery));
                 const isActive = matchIndex === activeIndex;
                 return (
                   <Button
-                    key={match.messageId || String(match.index)}
+                    key={match.messageId}
                     type="button"
                     variant="ghost"
                     data-testid="message-search-result"
@@ -266,7 +234,7 @@ export function MessageSearch({
                     data-active={isActive}
                     onClick={() => {
                       onActiveIndexChange(matchIndex);
-                      onJump(match);
+                      onJump(match.messageId);
                     }}
                     className={cn(
                       "h-auto w-full flex-col items-start gap-0.5 px-2 py-1.5 text-left whitespace-normal",
@@ -274,9 +242,9 @@ export function MessageSearch({
                     )}
                   >
                     <span className="flex w-full items-center gap-1.5 font-mono text-3xs text-muted-foreground">
-                      <span className="truncate font-sans">{senderLabel(message)}</span>
+                      <span className="truncate font-sans">{match.sender}</span>
                       <span>·</span>
-                      <span>{formatSmartTime(message.time || message.created_at)}</span>
+                      <span>{formatSmartTime(match.time)}</span>
                     </span>
                     <span className="line-clamp-2 w-full text-xs font-normal text-foreground">
                       <MessagePreviewText text={snippet.text} ranges={snippet.ranges} />
@@ -285,16 +253,17 @@ export function MessageSearch({
                 );
               })
             )}
-            {!searching && resultsLimited && (
-              <span
-                data-testid="message-search-results-limited"
-                className="px-2 py-2 text-center text-2xs text-muted-foreground"
-              >
-                仅显示最新 {matches.length} 条匹配，请输入更具体的关键词
-              </span>
-            )}
           </div>
         </ScrollArea>
+      )}
+      {page && (page.previous || page.next) && (
+        <div data-testid="message-search-results-limited" className="flex items-center justify-center gap-2 text-2xs">
+          <Button type="button" variant="ghost" size="xs" disabled={!page.previous}
+            onClick={() => onPageChange(page.previous)}>上一页</Button>
+          <span>{page.offset + 1}–{page.offset + matches.length} / {page.matchCount}</span>
+          <Button type="button" variant="ghost" size="xs" disabled={!page.next}
+            onClick={() => onPageChange(page.next)}>下一页</Button>
+        </div>
       )}
     </div>
   );

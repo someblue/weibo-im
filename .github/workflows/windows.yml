@@ -3,20 +3,30 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      approval:
+        type: string
+      source:
+        type: string
+      expires:
+        type: string
       tag:
         type: string
       release:
         type: boolean
         default: false
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY:
-        required: false
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
-        required: false
 permissions:
   contents: read
 jobs:
   package:
+    name: Windows ${{ matrix.arch }}
+    if: >-
+      !inputs.release ||
+      (github.workflow_ref == 'someblue/weibo-im/.github/workflows/release.yml@refs/heads/main' &&
+      github.repository == 'someblue/weibo-im' && github.repository_id == '1356000418' &&
+      github.ref == 'refs/heads/main' && github.actor == 'someblue' && github.triggering_actor == 'someblue')
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -27,15 +37,29 @@ jobs:
             arch: arm64
     env:
       pnpm_config_node_linker: hoisted
+      OPERATION: build
+      PLANNED_APPROVAL: ${{ inputs.approval }}
+      SOURCE_SHA: ${{ inputs.source }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      EXPIRES: ${{ inputs.expires }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release && inputs.source || github.sha }}
+      - if: inputs.release
+        run: python -B scripts/release/run.py producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: windows-release-${{ matrix.arch }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
           architecture: ${{ matrix.arch }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - name: Verify native toolchain
+        shell: pwsh
         run: |
           if ((node -p process.arch) -ne '${{ matrix.arch }}') { throw 'Incorrect Node architecture' }
           $target = if ('${{ matrix.arch }}' -eq 'arm64') { 'aarch64' } else { 'x86_64' }
@@ -56,10 +80,6 @@ jobs:
       - name: Prepare Windows release assets
         if: inputs.release
         shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -70,23 +90,33 @@ jobs:
           $name = 'Weibo-IM-Windows-${{ matrix.arch }}.exe'
           $installer = Join-Path dist/release $name
           Copy-Item -LiteralPath $files[0].FullName -Destination $installer
-          pnpm exec tauri signer sign $installer
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $target = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows-aarch64' } else { 'windows-x86_64' }
-          $entry = @{
-            signature = (Get-Content "$installer.sig" -Raw).Trim()
-            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$name"
+          if ((Get-AuthenticodeSignature -LiteralPath $installer).Status -ne 'NotSigned') {
+            throw 'Unexpected publisher signing mode'
           }
-          @{ version = $version; platforms = @{ $target = $entry } } |
-            ConvertTo-Json -Depth 4 | Set-Content dist/release/latest.json -Encoding utf8NoBOM
+          Set-Content dist/release/signing-mode.txt 'unsigned-publisher' -Encoding ascii
           Get-ChildItem dist/release -File | ForEach-Object {
             (Get-FileHash $_.FullName).Hash.ToLowerInvariant() + '  ' + $_.Name
           } | Set-Content dist/SHA256SUMS -Encoding ascii
           Move-Item dist/SHA256SUMS dist/release/SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Record producer identity
+        if: inputs.release
+        run: node scripts/release/identity.mjs
+      - name: Recheck native upload
+        if: inputs.release
+        run: python -B scripts/release/run.py before-upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: windows-release-${{ matrix.arch }}
+      - name: Upload sealed artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.release
         with:
           name: windows-release-${{ matrix.arch }}
           path: dist/release/
-          retention-days: 3
+          if-no-files-found: error
+          retention-days: 30
           compression-level: 0
+      - name: Sealed ${{ steps.upload.outputs.artifact-id }} ${{ steps.upload.outputs.artifact-digest }}
+        if: inputs.release
+        run: echo "Recorded native upload"

@@ -136,6 +136,11 @@ test("isolated CLI round trip with read-only GitHub double and real process rest
   assert.equal(cli("init").status, 0);
   const initial = result("once");
   assert.equal(initial.issues[0].state, "待本人批复");
+  const before = result("show");
+  const preview = cli("preflight", {});
+  assert.equal(preview.status, 2);
+  assert.equal(JSON.parse(preview.stdout).readOnly, true);
+  assert.deepEqual(result("show"), before);
   assert.deepEqual(result("sheet", { id: initial.sheet.id }).sheet, initial.sheet);
   assert.equal(result("sheet", {}).sheets.length, 1);
   const approval = { source: "owner-session", event: digest("approve"), reply: "批准 #5", key: initial.issues[0].key };
@@ -156,7 +161,7 @@ test("isolated CLI round trip with read-only GitHub double and real process rest
   const receipts = result("decide", batch).result;
   assert.deepEqual(result("decide", batch).result, receipts);
   assert.deepEqual(result("sheet", { id: table.id }).decisions, [receipts]);
-  for (const cmd of ["confirm", "verify-pr", "accept", "handoff", "receipt", "review"]) {
+  for (const cmd of ["confirm", "verify-pr", "accept", "handoff", "receipt", "review", "preflight"]) {
     assert.equal(cli(cmd, {}, { IM_MANAGER_TOKEN: "" }).status, 1);
   }
 });

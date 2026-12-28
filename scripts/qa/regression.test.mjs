@@ -378,7 +378,7 @@ test("four green manifests alone cannot stand in for the release matrix", t => {
 function recordServices(dir, meta, rows) {
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
-      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 17, ports: [52001, 52002],
+      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 18, ports: [52001, 52002],
       whoami: "exit 4 SESSION_MISSING", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
       isolatedStoreProbe: true, survivorRechecked: true, cleanedPair: true };
     assert.throws(() => record(dir, row, meta, { state: "pass", evidence: { ...evidence, extra: "sentinel" } }), /服务/);
@@ -396,7 +396,8 @@ function complete(t, id) {
     const file = join(folder, row.key + ".json");
     const good = load(file), { evidence } = good;
     for (const bad of [ ...Object.keys(evidence).map(k => ({ [k]: undefined })), { ports: [55000, 55000] },
-      { ports: [43183, 51000] }, { schema: 0 }, { schema: 18 }, { crossTargetRefused: false }, { cleanedPair: 1 },
+      { ports: [43183, 51000] }, { schema: 0 }, { schema: 17 }, { schema: 19 }, { schema: "18" },
+      { crossTargetRefused: false }, { cleanedPair: 1 },
       { whoami: "exit 0" }, { run: "other" }, { buildId: "stale-build" }]) {
       put(file, { ...good, evidence: { ...evidence, ...bad } });
       assert.throws(status, /服务/);
@@ -473,7 +474,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
   const expected = [
     "baseline3 private4 group4 media2 history4 tools4 restore3",
     "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
-    "list4 read7 race4 body4 menu4 history5 load4 gap8 logs3 search5 trace4",
+    "list4 read7 race4 body4 menu4 history5 load4 gap8 logs3 search8 trace4",
     "edit5 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
     "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 mute4 local5 cloud6 special8 banner3",
     "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",

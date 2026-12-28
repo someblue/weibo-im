@@ -136,6 +136,15 @@ export function upsertMessages(
 }
 
 
+/** Re-read an existing display window without inventing coverage across gaps. */
+export function storedWindow(account: string, key: string, ids: string[]) {
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_id in (select value from json_each(?))`);
+  query.setReadBigInts(true);
+  const rows = query.all(account, key, JSON.stringify(ids)) as unknown as RawMessageRecord[];
+  return rows.map(toStoredRow);
+}
+
 export function storedMessage(account: string, key: string, id: string) {
   const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
     where account_id=? and conversation_key=? and message_id=?`);
@@ -360,4 +369,32 @@ export function selectHistoryDates(account: string, key: string, start: number, 
     order by time, message_ord`);
   query.setReadBigInts(true);
   return (query.all(account, key, start, end) as unknown as RawMessageRecord[]).map(toStoredRow);
+}
+
+export function messageRevision(account: string, key: string) {
+  return getDatabase().prepare("select revision from search_revisions where account_id=? and conversation_key=?")
+    .get(account, key)?.revision;
+}
+
+/** Read every interval, including old imports without range evidence. The date
+ * index keeps each batch bounded without rounding 64-bit message identities. */
+export async function* conversationSearchRows(account: string, key: string, signal: AbortSignal) {
+  const size = 256;
+  let before: StoredMessageRow | undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    const query: SearchQuery = {
+      sql: `select conversation_key, ${SELECT_COLUMNS} from messages
+        where account_id=? and conversation_key=?
+        ${before ? "and (time,message_ord,message_id) < (?,cast(? as integer),?)" : ""}
+        order by time desc, message_ord desc, message_id desc limit ?`,
+      bindings: [account, key, ...(before ? [before.time, String(before.ord), before.messageId] : []), size],
+    };
+    const rows = await (searchFileDatabase(query) ?? querySearchRows(query));
+    signal.throwIfAborted();
+    const batch = rows.map(toStoredRow);
+    yield batch;
+    if (batch.length < size) return;
+    before = batch[size - 1];
+  }
 }

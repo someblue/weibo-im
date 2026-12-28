@@ -1,12 +1,15 @@
 import { WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
+  ConversationSearchCursor,
+  ConversationSearchPage,
   MessagesResponse,
   PollResponse,
   PollGap,
   ReadResponse,
   UpstreamStatus,
 } from "@/types/api";
+import { SEARCH_RESULT_LIMIT } from "@/domain/im/search";
 import { makeConversationKey } from "@/domain/im/conversation";
 import type { UploadKind } from "@/domain/im/upload";
 
@@ -209,9 +212,31 @@ export interface TimelinePage {
   newer: string | null;
 }
 
+export async function fetchTimelineWindow(accountId: string, conversationKey: string, ids: string[],
+  signal: AbortSignal): Promise<{ messages: WeiboMessage[]; revision: string }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch("/api/weibo/timeline", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ accountId, conversationKey, ids }),
+    });
+    if (!response.ok) throw new Error("本地消息读取失败");
+    const payload = await response.json();
+    assertIdentity(payload, accountId, conversationKey);
+    assertMessageList(payload.messages);
+    if (payload.ok !== true || typeof payload.revision !== "string" ||
+        payload.messages.some((row: WeiboMessage) => !ids.includes(String(row.id)))) {
+      throw new ImTransportError("Invalid timeline window", 502, "PROTOCOL_ERROR");
+    }
+    // A suspended navigation can outlive a committed edit or deletion.
+    if (payload.revision === await fetchSearchRevision(accountId, conversationKey, signal)) return payload;
+  }
+  throw new Error("本地消息已更新，请重试");
+}
+
 export async function fetchTimeline(accountId: string, conversationKey: string, messageId: string,
-  direction: "around" | "older" | "newer", signal: AbortSignal): Promise<TimelinePage | null> {
+  direction: "around" | "older" | "newer", signal: AbortSignal, localOnly = false): Promise<TimelinePage | null> {
   const query = new URLSearchParams({ accountId, conversationKey, messageId, direction });
+  if (localOnly) query.set("localOnly", "true");
   const response = await fetch("/api/weibo/timeline?" + query, { signal });
   if (!response.ok) {
     const details = await extractErrorDetails(response);
@@ -248,7 +273,48 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
   return { messages: payload.messages, inferredSourceId };
 }
 
+async function requestSearch(accountId: string, conversationKey: string, signal: AbortSignal,
+  input: { revisionOnly: true } | { query: string; cursor: ConversationSearchCursor | null }) {
+  const response = await fetch("/api/weibo/search", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ accountId, conversationKey, ...input }),
+  });
+  if (!response.ok) throw new Error("本地搜索失败");
+  const result = await response.json();
+  assertIdentity(result, accountId, conversationKey);
+  if (result.ok !== true || typeof result.revision !== "string" || !result.revision) {
+    throw new ImTransportError("Invalid search revision", 502, "PROTOCOL_ERROR");
+  }
+  return result;
+}
+
+export async function fetchSearchRevision(accountId: string, conversationKey: string, signal: AbortSignal): Promise<string> {
+  return (await requestSearch(accountId, conversationKey, signal, { revisionOnly: true })).revision;
+}
+
+function validSearchCursor(cursor: ConversationSearchCursor | null, direction: ConversationSearchCursor["direction"]) {
+  return cursor === null || (cursor?.direction === direction &&
+    Number.isSafeInteger(cursor.time) && typeof cursor.messageId === "string");
+}
+
+export async function fetchConversationSearch(accountId: string, conversationKey: string,
+  query: string, cursor: ConversationSearchCursor | null, signal: AbortSignal): Promise<ConversationSearchPage> {
+  const page = await requestSearch(accountId, conversationKey, signal, { query, cursor });
+  if (!Number.isSafeInteger(page.offset) || page.offset < 0 ||
+      !validSearchCursor(page.previous, "newer") || !validSearchCursor(page.next, "older") ||
+      !Array.isArray(page.hits) || page.hits.length > SEARCH_RESULT_LIMIT ||
+      page.hits.some((hit: ConversationSearchPage["hits"][number]) => !hit || typeof hit.messageId !== "string" ||
+        typeof hit.sender !== "string" || typeof hit.text !== "string" || !Number.isFinite(hit.time)) ||
+      !Number.isSafeInteger(page.total) || page.matchCount < page.offset + page.hits.length || page.matchCount > page.total ||
+      !Number.isSafeInteger(page.matchCount) || !Number.isFinite(page.earliest) ||
+      !(page.olderCursor === null || typeof page.olderCursor === "string")) {
+    throw new ImTransportError("Invalid local search page", 502, "PROTOCOL_ERROR");
+  }
+  return page;
+}
+
 export async function fetchMessages(params: {
+  searchExtension?: boolean;
   id: string | number;
   isGroup: boolean;
   maxMid?: string | number;
@@ -266,6 +332,7 @@ export async function fetchMessages(params: {
   const requestUrl = "/api/weibo/messages?" + searchParameters.toString();
   const response = await fetch(requestUrl, {
     method: "GET",
+    headers: params.searchExtension ? { "X-Search-Account": params.expectedAccountId ?? "" } : undefined,
     signal: params.signal,
   });
 
@@ -303,6 +370,7 @@ export async function fetchMessages(params: {
     accountId,
     conversationKey,
     messages: messagesList,
+    searchCursor: payload.searchCursor,
     hasMore: Boolean(payload.hasMore),
     nextCursor: payload.nextCursor || null,
     upstream,

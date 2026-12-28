@@ -3,12 +3,14 @@ import type { MessagesResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
 import { readMessages } from "@/server/im/read-through";
 import {
+  buildConversationKey,
   parseStringId,
   parseBooleanParam,
   parseMaxMid,
   parsePaginationCount,
 } from "@/server/weibo/validation";
-import { SessionMissingError } from "@/server/weibo/errors";
+import { olderSearchCursor } from "@/server/im/conversation-search";
+import { SessionMissingError, WeiboApiError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +29,16 @@ export async function GET(request: NextRequest) {
     const maxMid = parseMaxMid(searchParams.get("maxMid"));
     const count = parsePaginationCount(searchParams.get("count"), 20, 100);
 
+    const searchAccount = request.headers.get("X-Search-Account");
+    if (searchAccount !== null) {
+      if (searchAccount !== session.accountId) {
+        throw new WeiboApiError("Account changed", 409, "ACCOUNT_MISMATCH");
+      }
+      if (maxMid !== olderSearchCursor(searchAccount, buildConversationKey(targetId, isGroup))) {
+        throw new WeiboApiError("本地消息范围已更新，请重试", 409, "CURSOR_CHANGED");
+      }
+    }
+
     const result = await readMessages(session, {
       id: targetId,
       isGroup,
@@ -41,6 +53,7 @@ export async function GET(request: NextRequest) {
       messages: result.messages,
       hasMore: result.hasMore,
       nextCursor: result.nextCursor,
+      searchCursor: searchAccount === null ? undefined : olderSearchCursor(searchAccount, result.conversationKey),
       upstream: result.upstream,
     };
     return jsonResponse(body);

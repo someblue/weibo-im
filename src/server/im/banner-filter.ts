@@ -35,8 +35,12 @@ function* groupBannerRecords(accountId: string, groupId: string) {
   }
 }
 
+export function savedBannerFilter(accountId: string, groupId: string): BannerFilter {
+  return JSON.parse(row(accountId, groupId)?.settings ?? "null") ?? emptyBannerFilter;
+}
+
 export function bannerPanel(accountId: string, groupId: string) {
-  const filter: BannerFilter = JSON.parse(row(accountId, groupId)?.settings ?? "null") ?? emptyBannerFilter;
+  const filter = savedBannerFilter(accountId, groupId);
   const choices = new Map<string, BannerExample>();
   for (const id of Object.keys(bannerCategories) as (keyof typeof bannerCategories)[]) {
     const banner = knownBanner(id);

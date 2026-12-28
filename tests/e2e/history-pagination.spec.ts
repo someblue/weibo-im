@@ -932,7 +932,7 @@ test("a poll append cannot consume an in-flight history anchor", async ({ page }
 
 async function openBurst(page: Page, initialCount: number, head: number) {
   await page.clock.install();
-  const { getRecordedReads } = await setupDeterministicMocks(page, {
+  const { getRecordedReads, saveMessages } = await setupDeterministicMocks(page, {
     contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
       contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => ({ ...contact, unread_count: 0 })) },
     messagesMap: { "101": messagePage(1, initialCount, false, "1") },
@@ -958,8 +958,10 @@ async function openBurst(page: Page, initialCount: number, head: number) {
     edge = first;
     const gap = { before: String(first), head: String(head + 19), stalled: first === initialCount + 1 };
     const backfill = older.length ? undefined : { messages, resumeAfter: String(initialCount), gap };
+    const newMessages = messagePage(head, 20, true, String(head)).messages;
+    saveMessages("group:101", [...(backfill?.messages ?? []), ...newMessages]);
     await route.fulfill({ json: { ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
-      upstream: SYNTHETIC_UPSTREAM_OK, newMessages: messagePage(head, 20, true, String(head)).messages, backfill } });
+      upstream: SYNTHETIC_UPSTREAM_OK, newMessages, backfill } });
   });
   await page.goto("/");
   await expect(page.getByTestId("message-1")).toBeAttached();

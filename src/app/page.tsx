@@ -81,7 +81,8 @@ export default function Home() {
     locateQuote,
     loadHistory,
     retryPollGap,
-    extendHistory,
+    extendSearch,
+    reconcileSearchWindow,
     markCurrentConversationAsRead,
     readBlockedReason,
     retryActiveConversationMessages,
@@ -157,9 +158,6 @@ export default function Home() {
   }, [accountId]);
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
-  const handleExtendHistory = useCallback(() => {
-    void extendHistory();
-  }, [extendHistory]);
   const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
     const request = ++messageJumpRequest.current;
     setMessageJump(null);
@@ -245,9 +243,8 @@ export default function Home() {
           jumpToMessageId={messageJump?.key === selectedKey ? messageJump.messageId : undefined}
           onMessageJump={handleMessageJump}
           onLoadHistory={loadHistory}
-          // `extendHistory` takes an optional target count, so the click event must not be
-          // forwarded into it as one.
-          onExtendHistory={handleExtendHistory}
+          onExtendHistory={extendSearch}
+          reconcileSearchWindow={reconcileSearchWindow}
           onSaveDesktopReminder={saveDesktopReminder}
           onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}

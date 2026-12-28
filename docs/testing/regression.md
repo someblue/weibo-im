@@ -77,7 +77,7 @@
 | inbox.load | ab | test:e2e/performance +ui:MessageSearch | 在已有万条历史的授权会话搜高频及稀有词，跳转首个旧命中再回最新 | 高频结果限制可见；稀有项与 B 序号相符；图片不随全部历史同时加载；持续可操作 | 已加载数量、检索耗时与资源变化，另记自动预算 |
 | inbox.gap | ab | test:store test:route-integration test:astro-contracts +test:controller +test:history-upgrade +api:weibo/poll | 预备 B 可核的多页 D/G 区间，A 隔离断网重启，核缓存与空列表。恢复加载时在可控分页边界中断，重入后单次恢复，核对前后台和锚点。另用受控分页响应核历史升级、停滞和两种 502 | 离线提示、上次同步与已缓存内容可见；中断重入后同号可核区间无漏重；后台群不代读；已确认撤回不复现；对照 预览领先或回落时不丢正文和提及，旧确认不清新未读；对照 分页停滞后保留游标，手动重试一次，引用与搜索定位可回退；对照 首次后台补拉遇 502 未写停滞，下轮仍可自动取同游标；对照 空页或仅重复已停滞，手动重试原游标遇 502 不自动重发，恢复后双击只发一次，旧提醒不重放 | 两种游标状态与请求次数、双端区间、缺失计数、重启前后未读 |
 | inbox.logs | ab | test:upstream-log +ui:DiagnosticsDialog | 隔离端离线刷新再联机，比对 B 到达顺序。用 upstream-log 的受控时钟核持续故障 | 断连与恢复各有阶段记录；无凭证、路径、账号或会话号泄漏；对照 持续失败心跳按分钟限频 | 事件种类和脱敏核对结果，不留原日志 |
-| inbox.search | ab | ui:MessageSearch test:domain-search +test:controller +test:history-upgrade +api:weibo/poll | Cmd/Ctrl+F 搜 B 的表情与同文，修改关键词，继续搜索更早消息，方向键回车跳转，Tab 操作按钮、Esc 关闭 | 显示已加载范围；旧请求不覆盖新词；结果时间作者正确；选中项定位高亮；关闭可继续阅读 | 范围和命中序号 |
+| inbox.search | ab | ui:MessageSearch test:domain-search test:conversation-search test:e2e/local-search +test:controller +test:history-upgrade +api:weibo/poll | D、G 分别用 Cmd/Ctrl+F 空查，再搜 B 的表情与同文，改词、翻页，方向键选中、回车跳转后返回，Tab 操作按钮，Esc 关闭再开。完全退出后断网重启，复查首屏外已存消息。联网后搜本地尚缺的更早标记，点「继续搜索更早消息」，再断网重启复查 | 首次、重开和重启均覆盖当前账号本会话全部本地可见消息；空查显示总数和最早时间，不列匹配项；已存消息无需补拉，只补缺页；标记入库即从零命中变为一次，重叠翻页和离线重启后仍为一次；旧请求不覆盖新词；结果时间和作者正确；选中项定位高亮；返回和关闭后可继续阅读 | 各次范围、命中数和序号、返回位置 |
 | inbox.trace | ab | ui:useHistoryTrace | Cmd/Ctrl+Shift+D 开启本次诊断，切换 7/8 级，上翻后生成复制快照，停止并重开 | 默认无采集；开启后有滚动记录；可停止；B 无新消息 | 级别、记录条数及停止状态，勿提交快照 |
 
 ## compose 起草与发送

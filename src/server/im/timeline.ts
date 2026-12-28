@@ -1,18 +1,33 @@
+import { canRevealMessage } from "@/domain/im/banner-filter";
+import { savedBannerFilter } from "./banner-filter";
 import { historyProgress } from "@/server/store/history-state";
 import { mergeMessages } from "@/domain/im/message";
 import type { ConversationKey } from "@/types/api";
 import { offlineAttachments } from "@/server/backup/history";
 import { adoptCookieNamespaces, findRangeContaining, listRanges, messageOrdFromId } from "@/server/store";
-import { selectNeighbors, storedMessage } from "@/server/store/messages";
+import { selectNeighbors, storedMessage, type StoredMessageRow } from "@/server/store/messages";
 import type { ServerSession } from "@/server/weibo/session";
 import { fetchAndStorePage, visibleMessage } from "./history";
 
 const SIDE = 24;
 
+export function projectWindow(session: ServerSession, key: ConversationKey, rows: StoredMessageRow[], localOnly: boolean) {
+  const account = session.accountId;
+  const files = offlineAttachments(account, key, rows.map(row => row.messageId));
+  const filter = localOnly && key.startsWith("group:") ? savedBannerFilter(account, key.slice(6)) : undefined;
+  return rows.flatMap(row => {
+    const message = visibleMessage(row, session.ownUserId);
+    if (!message || !canRevealMessage(filter, message)) return [];
+    const attachments = files.get(row.messageId);
+    if (attachments) message.offlineAttachments = attachments;
+    return [message];
+  });
+}
+
 /** Both cursors belong to the displayed interval. Never borrow the latest page's
  * cursor, or treat a contact snapshot in a hole as the next message. */
 export async function readTimeline(session: ServerSession, key: ConversationKey, anchor: string,
-  direction: "around" | "older" | "newer", signal: AbortSignal) {
+  direction: "around" | "older" | "newer", signal: AbortSignal, localOnly = false) {
   const account = session.accountId;
   adoptCookieNamespaces(account);
   const ord = messageOrdFromId(anchor);
@@ -31,7 +46,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
     range = coverage();
     return page;
   };
-  if (direction !== "newer" && (!range || (!range.reachedStart && range.minOrd === ord))) {
+  if (!localOnly && direction !== "newer" && (!range || (!range.reachedStart && range.minOrd === ord))) {
     try {
       await fetchBefore(ord);
     } catch (error) {
@@ -41,7 +56,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
   // WebIM has only a backwards cursor. Seek across large gaps by halving the
   // range of possible cursors, rather than downloading every intervening page.
   // An artificial cursor never proves coverage. Only actual returned rows do.
-  if (direction !== "older" && range?.maxOrd === ord) {
+  if (!localOnly && direction !== "older" && range?.maxOrd === ord) {
     const upper = nextRange();
     if (upper && !upper.reachedStart) {
       let lower = ord;
@@ -77,14 +92,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
     selectNeighbors(account, key, ord, range?.maxOrd ?? ord, "newer", SIDE);
   const rows = [...older, record, ...newer];
   const first = rows[0], last = rows[rows.length - 1];
-  const files = offlineAttachments(account, key, rows.map(row => row.messageId));
-  const messages = rows.flatMap(row => {
-    const message = visibleMessage(row, session.ownUserId);
-    if (!message) return [];
-    const attachments = files.get(row.messageId);
-    if (attachments) message.offlineAttachments = attachments;
-    return [message];
-  });
+  const messages = projectWindow(session, key, rows, localOnly);
   const stalled = historyProgress(account, key)?.stalled_at === first.messageId;
   return {
     messages: mergeMessages([], messages),

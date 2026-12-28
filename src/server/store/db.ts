@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { storeGlobals } from "./globals";
 import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
+import { migrateSearchRevisions } from "./migrations/search-revisions";
 import { migrateQuoteSources } from "./migrations/quote-sources";
 import { migrateOutgoingQuotes } from "./outgoing-quotes";
 
@@ -220,6 +221,7 @@ const MIGRATIONS: Migration[] = [
       end;
     `);
   },
+  migrateSearchRevisions,
 ];
 
 export function resolveDatabasePath(): string {

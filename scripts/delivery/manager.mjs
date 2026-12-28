@@ -6,7 +6,7 @@ import { triage } from "./triage.mjs";
 import { decide, confirm, freezeSheet, hash, reconcileReplies, replyText } from "./decisions.mjs";
 import { archived } from "./proposals.mjs";
 import { handoff, receipt, overlay, reconcileWork } from "./handoff.mjs";
-import { assess, acceptance, usedProof } from "./review.mjs";
+import { assess, acceptance, snapshot, usedProof } from "./review.mjs";
 
 export const schema = 5;
 
@@ -20,41 +20,59 @@ function backupStatus(ci) {
 
 // A checked reference is local to an exact PR, head and public claim.
 // Once it drifts, returning to an earlier head cannot revive it.
-function checkPRs(prs, issues, state, input) {
+function checkPRs(prs, issues, state, input, groups) {
   const checks = state.prChecks ??= [];
   const key = p => digest([p.number, p.head.sha, p.base.ref, p.body ?? ""]);
   const linked = (i, n) => i.links.find(l => l.number === n);
   for (const c of checks.filter(c => !c.expired)) {
     const p = prs.find(p => p.number === c.pr);
-    if (!p || key(p) !== c.key || (!p.merged_at && p.state !== "open") ||
-      (c.kind === "infrastructure" && issues.some(i => linked(i, c.pr)?.direct))) c.expired = true;
+    if (!p || key(p) !== c.key || (c.group && !groups.some(g => g.id === c.group)) || (!p.merged_at && p.state !== "open") ||
+      (["infrastructure", "release-process", "version-only"].includes(c.kind) && issues.some(i => linked(i, c.pr)?.direct))) c.expired = true;
   }
   if (input) {
     const { pr, head, kind, proof, issues: numbers, checked, source } = input;
     const p = prs.find(p => p.number === pr);
     assert(source === "manager" && checked === true && hash(proof) && Array.isArray(numbers));
-    assert(p && p.state === "open" && p.base.ref === "main" && sha(head) && p.head.sha === head && !p.docsOnly);
-    assert(!issues.some(i => linked(i, pr)?.direct));
-    if (kind === "infrastructure") assert(!numbers.length);
-    else {
-      assert(kind === "partial" && numbers.length && new Set(numbers).size === numbers.length);
-      assert(numbers.every(n => issues.some(i => i.number === n && i.open && i.type !== "Reference" &&
-        linked(i, pr)?.reference)));
+    assert(p && p.base.ref === "main" && sha(head) && p.head.sha === head);
+    const { group } = input;
+    if (group !== undefined) {
+      assert(hash(group) && p.merged_at && !numbers.length && input.audited === true);
+      const target = groups.find(g => g.id === group && g.kind === kind && g.pr === pr &&
+        g.merge === p.merge_commit_sha && g.head === head);
+      assert(target && ["management", "released-sync", "release-process", "version-only"].includes(kind));
+      if (kind === "release-process" || kind === "version-only") {
+        assert(target.net.files?.length && !issues.some(i => linked(i, pr)?.direct));
+        assert.deepEqual(input.files, target.net.files);
+      }
+    } else {
+      assert(p.state === "open" && !p.docsOnly && !issues.some(i => linked(i, pr)?.direct));
+      if (kind === "infrastructure") assert(!numbers.length);
+      else {
+        assert(kind === "partial" && numbers.length && new Set(numbers).size === numbers.length);
+        assert(numbers.every(n => issues.some(i => i.number === n && i.open && i.type !== "Reference" &&
+          linked(i, pr)?.reference)));
+      }
     }
-    const previous = checks.find(c => c.pr === pr && !c.expired);
-    const event = digest([pr, head, kind, numbers, proof]);
+    const previous = checks.find(c => c.pr === pr && c.group === group && !c.expired);
+    const event = digest([pr, head, kind, numbers, proof, ...(group ? [group] : [])]);
     if (previous) assert(previous.event === event);
     else {
       assert(!usedProof(state, proof));
-      checks.push({ pr, head, kind, issues: numbers, key: key(p), event, proof, at: new Date().toISOString() });
+      checks.push({ pr, head, kind, ...(group && { group }), issues: numbers, key: key(p), event, proof, at: new Date().toISOString() });
     }
   }
   return checks.filter(c => !c.expired);
 }
 
-export function refresh(source, history, state, command = "once", input = null) {
+export function refresh(source, history, state, command = "once", input = null, verify) {
+  const checking = command === "review" || command === "preflight";
+  const ledger = state;
+  if (checking) {
+    assert(input && typeof input === "object");
+    state = structuredClone(ledger);
+  }
   const { main, prs, releases, ci, commentCount } = source;
-  const { commits } = history;
+  const { commits, groups = [] } = history;
   const previous = state.report;
   const readIssues = checks => triage(source, history, state.decisions, Object.values(state.work ?? {}), checks);
   let issues = readIssues();
@@ -62,7 +80,7 @@ export function refresh(source, history, state, command = "once", input = null) 
   const missing = [...new Set([...(previous?.missing ?? []), ...(previous?.issues ?? []).map(i => i.number)])]
     .filter(number => !present.has(number));
   if (command === "verify-pr") assert(input && !missing.length);
-  const prChecks = checkPRs(prs, issues, state, command === "verify-pr" ? input : null);
+  const prChecks = checkPRs(prs, issues, state, command === "verify-pr" ? input : null, groups);
   if (prChecks.some(c => c.kind === "partial")) issues = readIssues(prChecks);
   for (const prior of Object.values(state.decisions)) {
     const item = issues.find(i => i.number === prior.number);
@@ -81,7 +99,8 @@ export function refresh(source, history, state, command = "once", input = null) 
   const report = {
     schema, project, repository: source.repository ?? null, at: new Date().toISOString(), main, initial: !previous, changed, missing,
     counts: { issues: issues.length, open: open.length, prs: prs.length, comments: commentCount },
-    issues, ci, releases, commits, result, prChecks,
+    issues, ci, releases, commits, groups, result, prChecks,
+    ...(history.remerge && { remerge: history.remerge }),
     followup: prs.filter(p => p.state === "open").map(p => p.followup),
     unlinked: prs.filter(p => p.state === "open" && !p.docsOnly &&
       !prChecks.some(c => c.pr === p.number && c.kind === "infrastructure") && !open.some(i => i.links.some(l =>
@@ -105,11 +124,22 @@ export function refresh(source, history, state, command = "once", input = null) 
   if (command === "receipt") receipt(state, input);
   overlay(state, report);
   acceptance(state, report, command === "accept" ? input : null);
-  assess(state, report, command === "review" ? input : null);
+  const scan = command === "preflight" && !Object.keys(input).length;
+  assess(state, report, checking && !scan ? input : null, verify);
+  if (command === "preflight") {
+    const reasons = [...report.blockers];
+    if (scan && report.round !== ledger.round) reasons.push("先执行 once 同步当前轮次");
+    return { main, base: releases[0]?.sha, round: scan ? ledger.round : input.round, groups, changes: report.changes,
+      ...(report.remerge && { remerge: report.remerge }),
+      check: report.check ?? { ok: !reasons.length, action: "scope", reasons }, readOnly: true };
+  }
+  if (checking && !report.check.ok) return report;
   report.newDrafts = report.tasks.filter(t => !t.work && t.role === "临时实施" && !state.seen[t.id]).map(t => t.id);
   for (const id of report.newDrafts) state.seen[id] = true;
   report.sheet = freezeSheet(state, report);
-  return state.report = report;
+  state.report = snapshot(report);
+  if (checking) Object.assign(ledger, state);
+  return report;
 }
 
 // A live status view, never a reply target. Only project reconciled states and

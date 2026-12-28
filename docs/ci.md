@@ -6,7 +6,7 @@
 
 - PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围与 CI 证据测试、回归目录测试、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
 - 备份保留 `scope`、`windows`、`windows-self`。轻量时后两项在 Ubuntu 明示豁免。全量时三个云端作业成功只说明云端部分通过，交付还须核对本机回执。
-- 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。发布工作流仅手动或版本标签触发，Windows 打包仅手动或被调用，均不参与本策略。
+- 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。[生产候选与晋升](releasing.md#标签发布)仅手动触发，Windows 打包仅手动或被调用，均不参与本策略。
 
 ## 范围与产物
 
@@ -57,6 +57,8 @@ node "$ENTRY" export "$BATCH" "$PLAN"
 - main 要求当前 push 的 app 和备份均成功。新版全量还须同轮 Windows 实跑及相同受测提交、整树和两条运行轮次的可信本机回执。历史五作业按原四向条件判断。轻量须明确豁免，逐次对齐上一个 main push 并用本地 Git 复查每段，直到最近一次可信全量。中途红、排队、缺记录、超出窗口、旧版无标记或本地历史不足均待验，不跳过失败去找旧绿。完整新一轮通过后可重建证据。
 - PR 须保留审查，所有实际检查均须成功。两条运行必须对应当前 PR、head、main 和实际合并 SHA，校验 GitHub Actions 应用、check suite 和具体作业。轻量还须复查同仓 PR 差异及 main 全量证据。合入基线前移后，旧 PR 重跑无法证明新的合并树。
 - `ci` 和 `followup[].ci` 记录当轮身份、作业编号、模式和沿用链 `inherited`。短报区分全量、免跑沿用与待验。重跑即使再次通过也会更换发布复核轮次，旧快照需重新对账。采集中候选变化时放弃本轮，保留先前快照仅供查阅。
+
+[v0.4.4 整版复核](releasing.md#v044-整版复核)单独记录 Windows 现场和双向恢复暂搁、Intel 实机跳过及 Mac ARM64 混合卡部分未验。Mac 应用内自动升级已永久移出，手动升级与四架构签验保留。`scoped` 不能补齐缺失的本机回执，云端、整树和 `verifiedCI` 条件不变，缺证仍待验。
 
 首次切换由已审候选中的核证代码只读复核。旧主干红时，新的风险 PR 须用自己的试合成、云端实跑和双端回执独立通过。合入后对实际 push SHA 和新轮次重新验收，以此建立新全量基线。PR 绿不改写旧主干失败。若必须恢复旧流程，保留证据，经审查和授权后成组回退工作流与核证代码，按恢复后的实际新提交重新验收。
 

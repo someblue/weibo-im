@@ -212,19 +212,30 @@ export interface TimelinePage {
   newer: string | null;
 }
 
+async function localReadError(response: Response, fallback: string) {
+  if (response.status === 401 || response.status === 409) {
+    const { message, code } = await extractErrorDetails(response);
+    return new ImTransportError(message, response.status, code);
+  }
+  return new Error(fallback);
+}
+
 export async function fetchTimelineWindow(accountId: string, conversationKey: string, ids: string[],
   signal: AbortSignal): Promise<{ messages: WeiboMessage[]; revision: string }> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
     const response = await fetch("/api/weibo/timeline", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal,
       body: JSON.stringify({ accountId, conversationKey, ids }),
     });
-    if (!response.ok) throw new Error("本地消息读取失败");
+    if (!response.ok) throw await localReadError(response, "本地消息读取失败");
     const payload = await response.json();
+    signal.throwIfAborted();
     assertIdentity(payload, accountId, conversationKey);
     assertMessageList(payload.messages);
-    if (payload.ok !== true || typeof payload.revision !== "string" ||
-        payload.messages.some((row: WeiboMessage) => !ids.includes(String(row.id)))) {
+    const requested = new Set(ids);
+    if (payload.ok !== true || typeof payload.revision !== "string" || !payload.revision ||
+        payload.messages.some((row: WeiboMessage) => !requested.delete(String(row.id)))) {
       throw new ImTransportError("Invalid timeline window", 502, "PROTOCOL_ERROR");
     }
     // A suspended navigation can outlive a committed edit or deletion.
@@ -279,7 +290,7 @@ async function requestSearch(accountId: string, conversationKey: string, signal:
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
     body: JSON.stringify({ accountId, conversationKey, ...input }),
   });
-  if (!response.ok) throw new Error("本地搜索失败");
+  if (!response.ok) throw await localReadError(response, "revisionOnly" in input ? "本地消息读取失败" : "本地搜索失败");
   const result = await response.json();
   assertIdentity(result, accountId, conversationKey);
   if (result.ok !== true || typeof result.revision !== "string" || !result.revision) {

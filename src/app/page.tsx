@@ -224,6 +224,7 @@ export default function Home() {
           contact={selectedContact}
           conversationKey={selectedKey}
           messages={activeState.messages}
+          verifyHistoryMoves={activeState.verifyHistoryMoves}
           loading={activeState.loading}
           loadingHistory={activeState.loadingHistory}
           hasMoreHistory={activeState.hasMoreHistory}

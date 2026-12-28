@@ -179,6 +179,7 @@ interface MessagePaneProps {
   contact: WeiboContact | null;
   conversationKey: string | null;
   messages: WeiboMessage[];
+  verifyHistoryMoves?: boolean;
   loading: boolean;
   loadingHistory: boolean;
   hasMoreHistory: boolean;
@@ -193,7 +194,7 @@ interface MessagePaneProps {
   readError: string | null;
   initialUnreadCount: number;
   openingLatestId: string | null;
-  onLoadHistory: () => void;
+  onLoadHistory: (mounted: WeiboMessage[]) => void;
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
@@ -216,6 +217,7 @@ export const MessagePane = React.memo(function MessagePane({
   contact,
   conversationKey,
   messages: live,
+  verifyHistoryMoves,
   loading,
   loadingHistory: tailLoading,
   hasMoreHistory: tailHasOlder,
@@ -245,17 +247,13 @@ export const MessagePane = React.memo(function MessagePane({
   onExtendHistory,
 }: MessagePaneProps) {
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
-  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter);
+  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves);
   const { page, extend, visit, moveWindow } = timeline;
   const error = latestError ?? (page ? null : historyError);
   const history = page?.messages ?? live;
   const loadingHistory = page ? !!timeline.loading : tailLoading;
   const nextCursor = page ? page.older : tailCursor;
   const hasMoreHistory = page ? !!page.older : tailHasOlder;
-  const onLoadHistory = useCallback(() => {
-    if (page) void extend("older");
-    else loadTailHistory();
-  }, [page, extend, loadTailHistory]);
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
@@ -972,11 +970,10 @@ export const MessagePane = React.memo(function MessagePane({
     if (renderedWindow.start > 0) {
       // Overlap half a window so the visible edge survives the DOM replacement.
       shiftWindow("scroll-older");
-    } else {
-      onLoadHistory();
-    }
+    } else if (page) void extend("older");
+    else loadTailHistory(renderedWindow.messages);
   }, [advanceScrollIntent, captureReadingAnchor, loading, loadingHistory, searchExtending,
-    onLoadHistory, recordHistoryScrollDiagnostic, renderedWindow.start, setPinnedToBottom, shiftWindow, page]);
+    extend, loadTailHistory, recordHistoryScrollDiagnostic, renderedWindow, setPinnedToBottom, shiftWindow, page]);
 
   const olderKey = renderedWindow.start > 0
     ? "window:" + getMessageId(renderedWindow.messages[0])
@@ -1133,7 +1130,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (!page && !timeline.returnLabel && messages.length === 0) return;
     const source = event.currentTarget;
     quote.cancel();
-    if (timeline.hasSearchVisit && !await timeline.back("latest")) return;
+    if (timeline.verifyMoves && !await timeline.back("latest")) return;
     timeline.latest();
     advanceScrollIntent("explicit-bottom");
     stopHistoryAdjustment();
@@ -1559,7 +1556,7 @@ export const MessagePane = React.memo(function MessagePane({
           </div>
           <Button type="button" size="xs" variant="outline" onClick={() => {
             if (latestError || page || !historyError) onRetryMessages();
-            else if (renderedWindow.start) loadTailHistory();
+            else if (renderedWindow.start) loadTailHistory(renderedWindow.messages);
             else tryLoadHistory("retry");
           }}>
             <RefreshCw className="h-3 w-3" />

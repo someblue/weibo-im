@@ -816,6 +816,21 @@ test("duplicate observations block success but cannot suppress a valid same-roun
   assert.match(missing.stderr, /冻结批次/);
 });
 
+test("local release cards separate live observations from isolated controls", t => {
+  const cards = readFileSync(join(start(t, "release", "--full"), "cards.md"), "utf8");
+  const card = id => cards.split("### mac-arm64." + id + " ")[1].split("### ")[0];
+  assert.match(card("core.baseline"), /同机.*官方网页/);
+  assert.match(card("core.tools"), /3[.] 对照 /);
+  assert.match(card("compose.send"), /4[.] .*官方网页/);
+  assert.match(card("backup.merge"), /同机/);
+  assert.match(card("backup.export"), /明文.*加密/);
+  assert.match(card("inbox.load"), /1[.] 对照 .*100 条/);
+  assert.match(card("notify.sound"), /1[.] (?!对照 ).*首响/);
+  assert.match(card("notify.cloud"), /2[.] 对照 /);
+  assert.match(card("agent.permission"), /1[.] 对照 /);
+  assert.doesNotMatch(cards, /另机|空 VM|持有人完成登录|同账号手机|移动端分别|已有万条历史/);
+});
+
 test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a full pass", t => {
   const { cwd, env, sha } = isolated("0.4.4");
   const actor = digest("fixture-actor");
@@ -840,6 +855,8 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
     ["mac-arm64.notify.sound", "required"], ["mac-x64.notify.sound", "skip-intel"],
   ]);
   assert.ok(plan.independent.includes("mac-x64.notify.sound#4"));
+  assert.ok(plan.independent.includes("win-arm64.inbox.load#1"));
+  assert.ok(!plan.independent.includes("mac-x64.notify.sound#1"));
   assert.equal(plan.decision, "");
   assert.equal(plan.risk, "");
   cli(64, ...open);
@@ -948,6 +965,14 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   const status = cli(5, "status", dir);
   assert.ok(status.includes("intelSkipped " + intel.length) && status.includes("independentVerified " + checks.length));
   assert.ok(status.includes("deferred " + windows.length) && status.includes("macOnly " + transfer.length));
+  // A real observation cannot be replaced by a control, or vice versa.
+  for (const [id, field, wrong] of [["notify.sound", "实见1", "对照"], ["core.tools", "实见3", "实测"]]) {
+    const file = join(results, "mac-arm64." + id + ".json"), original = load(file);
+    const edited = { ...original.details, [field]: original.details[field].replace(/^[^|]+/, wrong) };
+    put(file, { ...original, details: edited });
+    inspect(64);
+    put(file, original);
+  }
   const receipt = JSON.parse(inspect(5)), { regression } = receipt;
   assert.deepEqual(regression.scope, { policy: "v0.4.4-mac-arm64-v2", applicableUnverified: 0,
     decision, risk, plan: env.IM_QA_SCOPE_044_SHA256 });

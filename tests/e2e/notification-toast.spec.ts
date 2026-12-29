@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACT_GROUP_101 } from "../fixtures/synthetic-data";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 
@@ -58,6 +58,32 @@ test("a pending first sound leaves the latest body, reminders, reads and next po
   expect(await calls()).toEqual({ contexts: 0, sounds: 2, banners: 2 });
 });
 
+async function prepareReminders(page: Page, baseURL: string | undefined, count: number, wrap = false) {
+  await page.clock.install();
+  await page.context().route("**/*", route => {
+    const url = new URL(route.request().url());
+    return url.origin === baseURL && !url.pathname.startsWith("/api/") ? route.continue() : route.abort();
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden" });
+    for (const name of ["Notification", "Audio", "AudioContext", "webkitAudioContext"]) {
+      Reflect.deleteProperty(window, name);
+    }
+  });
+  const suffix = wrap ? " with enough text to fill both lines of the notification card" : "";
+  const newMessages = Array.from({ length: count }, (_, index) => ({
+    ...SYNTHETIC_CONTACT_GROUP_101.message,
+    id: String(5001 + index), mid: String(5001 + index), time: 1700000501 + index,
+    text: `Reminder ${index + 1}${suffix}`, content: `Reminder ${index + 1}${suffix}`,
+  }));
+  const { getRecordedReads } = await setupDeterministicMocks(page, {
+    pollResponseMap: { "101": { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages } },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("message-1003")).toBeVisible();
+  return { getRecordedReads };
+}
+
 for (const [width, height, count, wrap] of [
   [840, 560, 8, false],
   [1080, 720, 10, false],
@@ -65,28 +91,7 @@ for (const [width, height, count, wrap] of [
 ] as const) {
   test(`latest reminder stays clickable at ${width}x${height}${wrap ? " with wrapped text" : ""}`, async ({ page, baseURL }) => {
     await page.setViewportSize({ width, height });
-    await page.clock.install();
-    await page.context().route("**/*", route => {
-      const url = new URL(route.request().url());
-      return url.origin === baseURL && !url.pathname.startsWith("/api/") ? route.continue() : route.abort();
-    });
-    await page.addInitScript(() => {
-      Object.defineProperty(document, "visibilityState", { value: "hidden" });
-      for (const name of ["Notification", "Audio", "AudioContext", "webkitAudioContext"]) {
-        Reflect.deleteProperty(window, name);
-      }
-    });
-    const suffix = wrap ? " with enough text to fill both lines of the notification card" : "";
-    const newMessages = Array.from({ length: count }, (_, index) => ({
-      ...SYNTHETIC_CONTACT_GROUP_101.message,
-      id: String(5001 + index), mid: String(5001 + index), time: 1700000501 + index,
-      text: `Reminder ${index + 1}${suffix}`, content: `Reminder ${index + 1}${suffix}`,
-    }));
-    const { getRecordedReads } = await setupDeterministicMocks(page, {
-      pollResponseMap: { "101": { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages } },
-    });
-    await page.goto("/");
-    await expect(page.getByTestId("message-1003")).toBeVisible();
+    const { getRecordedReads } = await prepareReminders(page, baseURL, count, wrap);
     await page.getByRole("log").focus();
     await page.clock.fastForward(30_000);
 
@@ -142,5 +147,52 @@ for (const [width, height, count, wrap] of [
     await page.clock.fastForward(4000);
     await expect(cards).toHaveCount(0);
     expect(getRecordedReads()).toEqual([]);
+  });
+}
+
+for (const [width, height, count] of [
+  [1280, 900, 1],
+  [1000, 720, 1],
+  [840, 560, 8],
+  [1024, 720, 8], // CSS viewport of a 1280x900 window at 125% browser zoom.
+]) {
+  test(`search stays clickable during notifications at ${width}x${height}`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width, height });
+    await prepareReminders(page, baseURL, count);
+    const toggle = page.getByTestId("message-search-toggle");
+    await toggle.click();
+    const input = page.getByTestId("message-search-input");
+    await input.fill("第一条消息");
+    await expect(page.getByTestId("message-search-result")).toHaveCount(1);
+    await input.press("Enter");
+    await page.getByRole("button", { name: "返回原位置" }).click();
+    await page.clock.fastForward(30_000);
+
+    const cards = page.getByRole("status").filter({ hasText: "Reminder" });
+    await expect(cards).toHaveCount(count);
+    await expect(cards.last()).toBeInViewport({ ratio: 1 });
+    await cards.last().evaluate(async card => {
+      await Promise.all(card.getAnimations().map(animation => animation.finished));
+    });
+    const close = page.getByRole("button", { name: "关闭搜索" });
+    const point = await close.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      return { x, y, hit: button.contains(document.elementFromPoint(x, y)) };
+    });
+    expect(await input.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return document.elementFromPoint(box.right - 8, box.y + box.height / 2) === element;
+    })).toBe(true);
+    expect(point.hit).toBe(true);
+    await page.mouse.click(point.x, point.y);
+    await expect(input).toHaveCount(0);
+    await expect(cards).toHaveCount(count);
+    await toggle.click();
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
+    await cards.last().getByRole("button", { name: "关闭通知" }).click();
+    await expect(cards).toHaveCount(count - 1);
   });
 }

@@ -36,9 +36,9 @@ export function NotificationToastContainer({ toasts, onDismiss }: NotificationTo
       ref={viewport}
       // Let reverse flex keep the newest card at the bottom. Browser scroll anchoring can
       // otherwise pin an older card during resize and push the newest one below the viewport.
-      className="pointer-events-none fixed top-0 right-0 z-50 flex max-h-full w-full max-w-[calc(var(--container-sm)+2rem)] flex-col-reverse overflow-y-auto overscroll-contain [overflow-anchor:none] select-none"
+      className="notification-viewport pointer-events-none fixed right-0 bottom-0 z-50 flex w-full max-w-[calc(var(--container-sm)+2rem)] flex-col-reverse overflow-y-auto overscroll-contain [overflow-anchor:none] select-none"
     >
-      <div className="flex shrink-0 flex-col gap-2 p-4">
+      <div className="mb-auto flex shrink-0 flex-col gap-2 p-4">
         {toasts.map((toast) => (
           <div
             key={toast.id}

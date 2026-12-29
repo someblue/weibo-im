@@ -22,7 +22,7 @@ export interface MockRoute {
 export type MockRouteHandler = (
   request: RecordedRequest,
   callIndex: number
-) => MockRoute | undefined;
+) => MockRoute | undefined | Promise<MockRoute>;
 
 export interface MockServer {
   url: string;
@@ -60,7 +60,7 @@ export async function startMockServer(
     request.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
-    request.on("end", () => {
+    request.on("end", async () => {
       const recorded: RecordedRequest = {
         method: request.method ?? "GET",
         pathname: requestUrl.pathname,
@@ -72,7 +72,7 @@ export async function startMockServer(
       const callIndex = callCounts.get(recorded.pathname) ?? 0;
       callCounts.set(recorded.pathname, callIndex + 1);
 
-      const route = resolveRoute(recorded, callIndex, routes, options.health);
+      const route = await resolveRoute(recorded, callIndex, routes, options.health);
       if (route === undefined) {
         response.writeHead(404, { "content-type": "application/json" });
         response.end(JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no route" } }));
@@ -110,7 +110,7 @@ function resolveRoute(
   callIndex: number,
   routes: Record<string, MockRouteHandler | MockRoute>,
   health: MockRoute | null | undefined
-): MockRoute | undefined {
+): MockRoute | undefined | Promise<MockRoute> {
   if (request.pathname === "/api/desktop/health") {
     if (health === null) {
       return { status: 503, json: { ok: false, error: { code: "DOWN", message: "down" } } };

@@ -287,9 +287,13 @@ function buildSearchQuery(
   accountId: string,
   query: string,
   conversationKey: string | null,
-  count: number
+  count: number,
+  before?: StoredMessageHit
 ): SearchQuery {
   const pattern = `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
+  // A reply can include a quote that normalization removes. Narrow the scan here,
+  // then let the caller check the visible body before counting a hit.
+  const payload = "case when is_recalled=1 then original_json else raw_json end";
   const scope = conversationKey ? "and conversation_key = ?" : "";
   return {
     sql: `select conversation_key, ${SELECT_COLUMNS} from messages
@@ -299,9 +303,17 @@ function buildSearchQuery(
                 and messages.conversation_key='group:' || f.group_id
                 and json_extract(f.settings,'$.enabled')=1 and json_array_length(f.settings,'$.keys')>0
             ))
-            and preserved_text is not null and preserved_text like ? escape '\\'
-          order by time desc, message_ord desc limit ?`,
-    bindings: conversationKey ? [accountId, conversationKey, pattern, count] : [accountId, pattern, count],
+            ${before ? "and (time,message_ord,message_id,conversation_key) < (?,cast(? as integer),?,?)" : ""}
+            and (preserved_text like ? escape '\\' or
+              case when json_valid(${payload}) then
+                coalesce(nullif(json_extract(${payload},'$.content'),''),json_extract(${payload},'$.text'))
+              end like ? escape '\\')
+          order by time desc, message_ord desc, message_id desc, conversation_key desc limit ?`,
+    bindings: [
+      accountId, ...(conversationKey ? [conversationKey] : []),
+      ...(before ? [before.time, String(before.ord), before.messageId, before.conversationKey] : []),
+      pattern, pattern, count,
+    ],
   };
 }
 
@@ -316,15 +328,16 @@ function toSearchHit(record: RawSearchRecord): StoredMessageHit {
 }
 
 /**
- * Local substring search over preserved text, including a body captured before recall.
+ * Local candidates include the current body, or its archive after recall.
  */
-export function searchPreservedText(
+export function searchBodyCandidates(
   accountId: string,
   query: string,
   conversationKey: string | null,
-  count: number
+  count: number,
+  before?: StoredMessageHit
 ): StoredMessageHit[] {
-  return querySearchRows(buildSearchQuery(accountId, query, conversationKey, count)).map(toSearchHit);
+  return querySearchRows(buildSearchQuery(accountId, query, conversationKey, count, before)).map(toSearchHit);
 }
 
 /** Search every earlier local interval, including disconnected history. A capped result
@@ -349,13 +362,14 @@ export async function quoteTextMatches(account: string, key: string, before: str
 }
 
 /** File-backed searches run on a dedicated SQLite worker so a large scan cannot stall API/SSE. */
-export async function searchPreservedTextAsync(
+export async function searchBodyCandidatesAsync(
   accountId: string,
   query: string,
   conversationKey: string | null,
-  count: number
+  count: number,
+  before?: StoredMessageHit
 ): Promise<StoredMessageHit[]> {
-  const searchQuery = buildSearchQuery(accountId, query, conversationKey, count);
+  const searchQuery = buildSearchQuery(accountId, query, conversationKey, count, before);
   const rows = await (searchFileDatabase(searchQuery) ?? querySearchRows(searchQuery));
   return rows.map(toSearchHit);
 }

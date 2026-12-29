@@ -1065,6 +1065,52 @@ async function readAt(page: Page, id: string) {
   return anchorOffset(page, id);
 }
 
+test("near-bottom backfill holds the reading bubble until a new message arrives", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openBurst(page, 1, 27);
+  const log = stream(page);
+  const distance = () => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const bubble = page.getByTestId("message-28").locator('[data-slot="message-bubble"]');
+  const offset = () => bubble.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest('[role="log"]')!.getBoundingClientRect().top);
+  await log.hover();
+  await page.mouse.wheel(0, -77);
+  await expect.poll(distance).toBe(77);
+  await expect(bubble).toBeInViewport({ ratio: 1 });
+  const before = await offset();
+
+  await page.clock.runFor(4100);
+  await expect(page.getByRole("button", { name: "重试补拉" })).toBeVisible();
+  await expect(page.getByTestId("message-2")).toBeAttached();
+  expect(Math.abs(await offset() - before)).toBeLessThan(2);
+  await expect(bubble).toBeInViewport({ ratio: 1 });
+
+  await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+    ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", upstream: SYNTHETIC_UPSTREAM_OK,
+    newMessages: messagePage(28, 20, true, "28").messages,
+  } }));
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-47")).toBeInViewport();
+  await expect.poll(distance).toBeLessThan(2);
+});
+
+test("near-bottom readers still follow an arrival in the same poll as older rows", async ({ page }) => {
+  await openBurst(page, 1, 27);
+  const log = stream(page);
+  await log.hover();
+  await page.mouse.wheel(0, -77);
+  await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBe(77);
+  await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+    ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", upstream: SYNTHETIC_UPSTREAM_OK,
+    newMessages: messagePage(28, 20, true, "28").messages,
+    backfill: { messages: messagePage(2, 25, false, null).messages, resumeAfter: "1" },
+  } }));
+  await page.clock.runFor(4100);
+  await expect(page.getByTestId("message-2")).toBeAttached();
+  await expect(page.getByTestId("message-47")).toBeInViewport();
+  await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+});
+
 test("poll backfill preserves the reader through mixed heights and retries only the stalled edge", async ({ page }) => {
   const { older } = await openBurst(page, 1, 27);
   const before = await readAt(page, "28");
@@ -1152,7 +1198,7 @@ test("poll backfill keeps pinned arrivals clear of the retry control and reads o
   } }));
   const cover = await page.addStyleTag({ content: 'body::after { content:"";position:fixed;inset:0;background:white;z-index:9999 }' });
   await page.clock.runFor(4100);
-  await expect(page.getByTestId("message-47")).toBeAttached();
+  await expect(page.getByTestId("message-47")).toBeInViewport();
   await page.clock.runFor(100);
   expect(getRecordedReads()).toHaveLength(1);
   await cover.evaluate(style => { style.parentNode?.removeChild(style); });

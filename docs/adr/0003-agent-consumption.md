@@ -145,7 +145,7 @@ contacts():
 
 区间合并：分页拉取按游标锚定，返回页与锚点所在区间相邻即合并；页内 raw 记录数少于请求数视为到达会话起点。同一账号同一会话在 Node 内单飞（single-flight），UI 与 CLI 的并发请求共享一次上游调用。
 
-撤回合并：上游记录被判定为撤回时 `is_recalled` 置 1；`preserved_text` / `preserved_image` 仅当记录未判定为撤回且列为空时写入；读取时 `preserved_*` 非空才覆盖归一化结果，否则保留撤回提示。`search` 只查 `preserved_text`，因此撤回后仍可命中。
+撤回合并时，存储层将 `is_recalled` 置 1，保留撤回前的原始记录和独立留存的正文、图片。读取撤回消息时优先展示 `original_json` 中的原文，缺失时可回退到 `preserved_text`。`search` 按展示的留存正文匹配，仅有撤回提示时不把提示当作原文。
 
 `ownUserId` 相关字段（`isSelf`）在读取时按当前配置重新归一化，不随 raw 落库。
 

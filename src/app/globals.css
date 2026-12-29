@@ -372,3 +372,19 @@
     @apply font-sans;
   }
 }
+
+/* Keep a two-line reminder visible even at high zoom. Start below the
+   conversation header, or below search results while search is open. */
+.notification-viewport {
+  top: clamp(0px, 3.5rem, 100% - 9rem);
+}
+
+.message-search {
+  anchor-name: --message-search;
+}
+
+body:has(.message-search) .notification-viewport {
+  /* Older webviews without anchor positioning still clear the search controls. */
+  top: clamp(6rem, 10rem, 100% - 9rem);
+  top: clamp(6rem, anchor(--message-search bottom, 10rem), 100% - 9rem);
+}

@@ -1,3 +1,4 @@
+import { isPlainText } from "./message";
 import type { WeiboMessage } from "@/types/im";
 
 export const groupReactions = [
@@ -13,10 +14,7 @@ export function configuredReactions(names: unknown): string[] {
 }
 
 export function supportsReactionPicker(message: WeiboMessage) {
-  return (!message.kind || message.kind === "chat") && !message.groupNotice && !message.summaryOnly &&
-    !message.url_objects?.some(item => item.object || item.status) &&
-    !message.imageUrl && !message.pic_infos?.length && !message.fids?.length && !message.is_redenvelope &&
-    !message.media_type && Boolean((message.content || message.text)?.trim());
+  return (!message.kind || message.kind === "chat") && isPlainText(message);
 }
 
 export type ReactToMessage = (id: string, selected: boolean | null, name: string) => Promise<void>;

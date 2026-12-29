@@ -40,6 +40,7 @@ export function useImController(options: ControllerOptions) {
     locateMessage: controller.locateMessage,
     locateQuote: controller.locateQuote,
     sendMessage: controller.sendMessage,
+    recallMessage: controller.recallMessage,
     setLike: controller.setLike,
     loadHistory: controller.loadHistory,
     retryPollGap: controller.retryPollGap,

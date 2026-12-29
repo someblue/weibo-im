@@ -437,6 +437,11 @@ export const MessagePane = React.memo(function MessagePane({
       row.querySelector('[data-slot="message-bubble"]') ?? row;
     let frame = 0;
     let uncover: MutationObserver | undefined;
+    const recheck = () => {
+      uncover?.disconnect();
+      observer.unobserve(body);
+      observer.observe(body);
+    };
     const observer = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
       uncover?.disconnect();
@@ -444,6 +449,12 @@ export const MessagePane = React.memo(function MessagePane({
       if (!entry?.isIntersecting || !entry.intersectionRect.height || !entry.intersectionRect.width) return;
       frame = requestAnimationFrame(() => {
         if (!stream.contains(body)) return;
+        // A visible window may be behind another app when the overlay closes.
+        // On return, measure again instead of replaying a stale read.
+        if (!document.hasFocus()) {
+          window.addEventListener("focus", recheck, { once: true });
+          return;
+        }
         const bounds = stream.getBoundingClientRect();
         const rect = body.getBoundingClientRect();
         // Intersection alone also accepts a body hidden behind an opaque control.
@@ -461,9 +472,7 @@ export const MessagePane = React.memo(function MessagePane({
         if (!portal?.parentNode) return;
         uncover = new MutationObserver(() => {
           if (hit?.isConnected && !hit.closest("[hidden]")) return;
-          uncover?.disconnect();
-          observer.unobserve(body);
-          observer.observe(body);
+          recheck();
         });
         uncover.observe(portal.parentNode, { childList: true });
         // Select keeps its portal but removes the backdrop and hides the listbox.
@@ -472,6 +481,7 @@ export const MessagePane = React.memo(function MessagePane({
     }, { root: stream, threshold: [0, 0.000001] });
     observer.observe(body);
     return () => {
+      window.removeEventListener("focus", recheck);
       uncover?.disconnect();
       observer.disconnect();
       cancelAnimationFrame(frame);

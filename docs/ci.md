@@ -66,7 +66,7 @@ node "$ENTRY" export "$BATCH" "$PLAN"
 
 ## 托管容量处置
 
-仅在获得运行授权后人工处理。不设重试机器人或定时触发。
+仅在已获运行授权或已批准推进目标的内部候选构建范围内人工处理（核实符合下述条件后由 Manager 按[自主推进边界](development-workflow.md#按交付结果分工)与[补建规则](releasing.md#一次生产与独验)直接补跑，不再停机请示）。不设重试机器人或定时触发。
 
 1. 固定 workflow、run ID、attempt、事件、原提交、PR 当前 head 和作业 ID。先核对候选仍有效，已过期、有人正在处理、仍在排队或已有新轮次时不追加。用 `actions/runs/{id}/jobs?filter=all&per_page=100` 及 `check-runs/{job_id}/annotations` 只读分页检查所有作业和标注。
 2. 仅当目标 hosted 作业已终止、无 runner、零步骤，且失败标注明确为 `The job was not acquired by Runner of type hosted even after multiple attempts`，才按未分配处理。容量 notice、等待时长、零步骤或 workflow failure 单独均不足。人工取消、被新提交取代、权限、安装、产物及测试错误分别调查。混合失败先停下查明其他失败。

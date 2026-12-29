@@ -331,7 +331,7 @@ test("a local PR needs the tested merge with both current parents, matching suit
   const [, prod, consumer] = jobs.get(backup.id);
   for (const [obj, key, value] of [
     [pr.base, "sha", head], [pr, "merge_commit_sha", head], [pr.head, "repo", { id: 99 }],
-    [checks[0].app, "id", 99], [checks[2].check_suite, "id", 99], [prod, "steps", prod.steps.slice(1)],
+    [checks[0].app, "id", 99], [checks.find(c => c.name === "windows").check_suite, "id", 99], [prod, "steps", prod.steps.slice(1)],
     [jobs.get(app.id)[0], "runner_id", 0], [prod, "created_at", "2026-01-01T00:02:00Z"], [consumer, "runner_id", 0],
     [jobs.get(app.id)[0].steps[1], "conclusion", "skipped"], [jobs.get(app.id)[2], "steps", jobs.get(app.id)[2].steps.slice(0, 1)],
     [jobs.get(app.id)[4].steps[0], "conclusion", "skipped"], [jobs.get(app.id)[3], "name", "E2E 2/3"],
@@ -425,7 +425,7 @@ test("fork point: reject ambiguous sources, mismatched markers, failed and subst
     [scope.steps[0], "name", "Scope " + base + " " + head], [producer, "runner_id", 0],
     [jobs.get(app.id)[0], "steps", [...jobs.get(app.id)[0].steps, step("Check " + head)]],
     [app, "conclusion", "failure"], [backup, "status", "queued"], [app, "workflow_id", 1],
-    [checks[0].app, "id", 1], [checks[2].check_suite, "id", app.check_suite_id],
+    [checks[0].app, "id", 1], [checks.find(c => c.name === "windows").check_suite, "id", app.check_suite_id],
   ]) {
     const old = object[key];
     object[key] = change;

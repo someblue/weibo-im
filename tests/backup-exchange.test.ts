@@ -173,6 +173,7 @@ it.each(["", "fixture-password"])("exchanges portable snapshots (%s)", async (pa
       }
       const next = path.join(root, "again.zip");
       const result = await exportArchive(next, session, password, false, op);
+      expect(result.favorites).toEqual(m.favorites);
       expect(result.losses).toEqual(m.losses);
       expect(result.coverage).toEqual(m.coverage);
       // A transferred archive cannot establish upstream exhaustion on the receiver.

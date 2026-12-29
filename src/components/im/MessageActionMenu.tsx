@@ -1,9 +1,8 @@
 "use client";
 
-import { createContext, useContext } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { flushSync } from "react-dom";
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 export const menuItemStyle = "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50";
 

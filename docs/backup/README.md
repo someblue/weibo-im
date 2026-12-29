@@ -27,7 +27,7 @@ ZIP 采用 Store 或 Deflate，支持 ZIP64。设置密码时所有条目使用 
 | 字段或路径 | 两版共用语义 |
 | --- | --- |
 | `manifest.json` | `format` 为 `weibo-im-history`，整数 `version` 为 1、2 或 3。来源平台及 App 版本仅用于展示。 |
-| `favorites` | v3 必填数组。每项以 `key`、`id` 标识本账号的会话和消息，保存 `active`、毫秒时间 `changed`、发送人 `sender`、原发送秒数 `sent` 和失效状态 `unavailable`（null、recalled 或 deleted）。不含正文、文件路径、保存目录或显示偏好。 |
+| `favorites` | v3 必填数组。每项以 `key`、`id` 标识本账号的会话和消息，保存 `active`、毫秒时间 `changed`、发送人 `sender`、原发送秒数 `sent`、引用隐藏标记 `hideQuote` 和失效状态 `unavailable`（null、recalled 或 deleted）。不含正文、文件路径、保存目录或显示偏好。 |
 | `account`、`exportedAt`、`source` | 账号命名空间 `uid:<数字>`、UTC 导出时间、含 `platform` 及 `version` 的来源对象。 |
 | `count`、`period`、`coverage` | 消息总数；可选的最早和最晚消息 Unix 秒数（空包取 null）；每个媒体位置的原件、缩略图、缺失数量。相同资源字节只存一份，计数按消息中的出现次数。 |
 | `conversations` | 每项有 `key`、`name`、`ranges` 和按顺序排列的分片路径 `pages`。key 为 `dm:<id>` 或 `group:<id>`。range 用十进制字符串 `first`／`last` 给出已观察到的闭区间，`reachedStart` 表示捕获到会话起点。间隔中未保存的消息未知。 |

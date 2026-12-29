@@ -34,7 +34,7 @@ interface MessageComposerProps {
   onSend: (message: SendMessageRequest) => Promise<void>;
 }
 
-export interface ComposerActions { reply(message: WeiboMessage): void }
+export interface ComposerActions { restoreCaret():void; reply(message: WeiboMessage): void }
 
 const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
 const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
@@ -84,6 +84,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
   const editor = useRef<ComposerEditorHandle>(null);
+  const carets = useRef(new Map<string, number>());
   const images = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const pending = useRef(new Set<string>());
@@ -104,6 +105,10 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
   }
 
   useImperativeHandle(ref, () => ({
+    restoreCaret() {
+      const offset = carets.current.get(conversationKey);
+      if (offset !== undefined && draft.text) editor.current?.restoreCaret(offset);
+    },
     reply(message) {
       if (pending.current.has(conversationKey)) return;
       const quote = quoteMessage(message);
@@ -242,7 +247,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}
         {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending} onRemove={removeAttachment} />}
-        <ComposerEditor accountId={accountId} groupId={conversationKey.startsWith("group:") ? conversationKey.slice(6) : undefined}
+        <ComposerEditor onCaret={offset => carets.current.set(conversationKey,offset)} accountId={accountId} groupId={conversationKey.startsWith("group:") ? conversationKey.slice(6) : undefined}
           ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
           enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />

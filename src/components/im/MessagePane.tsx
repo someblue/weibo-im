@@ -1204,6 +1204,10 @@ export const MessagePane = React.memo(function MessagePane({
   };
 
   const handleScrollToBottom = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (favoriteBar && (loading || latestError)) {
+      if (!loading) onRetryMessages();
+      return;
+    }
     if (!page && !timeline.returnLabel && messages.length === 0) return;
     const source = event.currentTarget;
     quote.cancel();
@@ -1869,6 +1873,8 @@ export const MessagePane = React.memo(function MessagePane({
                   {choice && <ContextMenu.Item className={menuItemStyle} onClick={() => settings.current?.toggleBanner(choice)}>
                     {filter?.keys.includes(choice.key) ? "恢复显示" : "在本群隐藏"}{choice.kind === "known" ? choice.label : "这种横幅…"}
                   </ContextMenu.Item>}
+                  {stars?.has(conversationKey+"/"+messageIdentifier) && changeFavorite &&
+                    <ContextMenu.Item className={menuItemStyle} onClick={()=>changeFavorite(conversationKey,messageIdentifier,false)}>取消收藏</ContextMenu.Item>}
                 </TextActionMenu> : row}
               </React.Fragment>
             );

@@ -72,7 +72,7 @@ export function HistoryDialog({
           <DialogTitle>本地历史</DialogTitle>
           <DialogDescription>浏览和搜索已导入的会话。</DialogDescription>
         </DialogHeader>
-        {bar}
+        {bar && <div className="sticky top-0 z-10">{bar}</div>}
         <select
           aria-label="历史会话"
           className="w-full rounded border p-2"

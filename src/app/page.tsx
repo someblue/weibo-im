@@ -223,72 +223,88 @@ export default function Home() {
 
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
-  function resume(){
-    const visit=favorites.visit;
-    if(!visit)return;
+  function resume() {
+    const visit = favorites.visit;
+    if (!visit) return;
     setArchivedJump(null);
     favorites.setList(visit.browse);
     favorites.setVisit(undefined);
-    if(visit.parked){
+    if (visit.parked) {
       favorites.setGeneration(visit.parked.generation);
       favorites.setDestination(undefined);
-      const restored=visit.origin && visit.origin!==selectedKey ? selectConversation(visit.origin) : undefined;
-      const top=visit.parked.top;
-      void Promise.resolve(restored).then(()=>requestAnimationFrame(()=>{
-        const stream=document.querySelector<HTMLElement>('[data-testid="message-pane"] [role="log"]');
-        if(stream && stream.closest("main")?.dataset.conversationKey===visit.origin)stream.scrollTop=top;
-      }));
+      const restored =
+        visit.origin && visit.origin !== selectedKey ? selectConversation(visit.origin) : undefined;
+      const top = visit.parked.top;
+      void Promise.resolve(restored).then(() =>
+        requestAnimationFrame(() => {
+          const stream = document.querySelector<HTMLElement>('[data-testid="message-pane"] [role="log"]');
+          if (stream && stream.closest("main")?.dataset.conversationKey === visit.origin)
+            stream.scrollTop = top;
+        }),
+      );
     }
   }
-  const bar=favorites.visit && <ReturnBar browse={favorites.visit.browse} resume={resume} end={endFavorites}/>;
-  const notice=favorites.notice && <div role="status" className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-card px-4 py-2 text-sm shadow-md">
-    {favorites.notice.message} {favorites.notice.undo && <button className="ml-3 text-primary" onClick={favorites.notice.undo}>撤销</button>}
-  </div>;
-  const pane=(
-        <MessagePane
-          key={paneKey}
-          stars={favorites.stars}
-          changeFavorite={favorites.change}
-          favoritePage={favorites.destination?.key===selectedKey ? favorites.destination : undefined}
-          favoriteBar={!favorites.visit?.archived && bar}
-          endFavorite={favorites.end}
-          onReply={replyToMessage}
-          onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
-          locateQuote={locateQuote}
-          accountId={accountId}
-          contact={selectedContact}
-          conversationKey={selectedKey}
-          messages={activeState.messages}
-          verifyHistoryMoves={activeState.verifyHistoryMoves}
-          loading={activeState.loading}
-          loadingHistory={activeState.loadingHistory}
-          hasMoreHistory={activeState.hasMoreHistory}
-          nextCursor={activeState.nextCursor}
-          error={activeState.error}
-          historyError={activeState.historyError}
-          pollGap={activeState.pollGap}
-          retryingGap={activeState.retryingGap}
-          onRetryGap={retryPollGap}
-          backfillRevision={activeState.backfillRevision}
-          readState={activeState.readState}
-          readError={activeState.readError}
-          initialUnreadCount={activeState.initialUnreadCount}
-          openingLatestId={activeState.openingLatestId}
-          searchExtending={activeState.searchExtending}
-          searchExtendError={activeState.searchExtendError}
-          jumpToMessageId={messageJump?.key === selectedKey ? messageJump.messageId : undefined}
-          onMessageJump={handleMessageJump}
-          onLoadHistory={loadHistory}
-          onExtendHistory={extendSearch}
-          reconcileSearchWindow={reconcileSearchWindow}
-          onSaveDesktopReminder={saveDesktopReminder}
-          onBannerFilterSaved={bannerFilterSaved}
-          onToggleMute={toggleMute}
-          onMarkRead={markCurrentConversationAsRead}
-          readBlockedReason={readBlockedReason}
-          onRetryMessages={retryActiveConversationMessages}
-          currentUser={currentUser}
-        />
+  const bar = favorites.visit && (
+    <ReturnBar browse={favorites.visit.browse} resume={resume} end={endFavorites} />
+  );
+  const notice = favorites.notice && (
+    <div
+      role="status"
+      className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-card px-4 py-2 text-sm shadow-md"
+    >
+      {favorites.notice.message}{" "}
+      {favorites.notice.undo && (
+        <button className="ml-3 text-primary" onClick={favorites.notice.undo}>
+          撤销
+        </button>
+      )}
+    </div>
+  );
+  const pane = (
+    <MessagePane
+      key={paneKey}
+      stars={favorites.stars}
+      changeFavorite={favorites.change}
+      favoritePage={favorites.destination?.key === selectedKey ? favorites.destination : undefined}
+      favoriteBar={!favorites.visit?.archived && bar}
+      endFavorite={favorites.end}
+      onReply={replyToMessage}
+      onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
+      locateQuote={locateQuote}
+      accountId={accountId}
+      contact={selectedContact}
+      conversationKey={selectedKey}
+      messages={activeState.messages}
+      verifyHistoryMoves={activeState.verifyHistoryMoves}
+      loading={activeState.loading}
+      loadingHistory={activeState.loadingHistory}
+      hasMoreHistory={activeState.hasMoreHistory}
+      nextCursor={activeState.nextCursor}
+      error={activeState.error}
+      historyError={activeState.historyError}
+      pollGap={activeState.pollGap}
+      retryingGap={activeState.retryingGap}
+      onRetryGap={retryPollGap}
+      backfillRevision={activeState.backfillRevision}
+      readState={activeState.readState}
+      readError={activeState.readError}
+      initialUnreadCount={activeState.initialUnreadCount}
+      openingLatestId={activeState.openingLatestId}
+      searchExtending={activeState.searchExtending}
+      searchExtendError={activeState.searchExtendError}
+      jumpToMessageId={messageJump?.key === selectedKey ? messageJump.messageId : undefined}
+      onMessageJump={handleMessageJump}
+      onLoadHistory={loadHistory}
+      onExtendHistory={extendSearch}
+      reconcileSearchWindow={reconcileSearchWindow}
+      onSaveDesktopReminder={saveDesktopReminder}
+      onBannerFilterSaved={bannerFilterSaved}
+      onToggleMute={toggleMute}
+      onMarkRead={markCurrentConversationAsRead}
+      readBlockedReason={readBlockedReason}
+      onRetryMessages={retryActiveConversationMessages}
+      currentUser={currentUser}
+    />
   );
   const accountNotice = settingsOpen ? toasts.findLast(toast => toast.accountAction) : undefined;
   return (
@@ -304,10 +320,10 @@ export default function Home() {
           <ConversationList
             contacts={contacts}
             selectedKey={selectedKey}
-            onSelectKey={key => {
+            onSelectKey={(key) => {
               ++messageJumpRequest.current;
               setNotification(null);
-              if(key!==selectedKey) {
+              if (key !== selectedKey) {
                 endFavorites();
                 favorites.setDestination(undefined);
               }
@@ -319,12 +335,15 @@ export default function Home() {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             globalDnd={settings.doNotDisturb}
-            onFavorites={()=>{
-              if(!accountId){addToast({title:"收藏消息",body:"请先登录微博"});return;}
+            onFavorites={() => {
+              if (!accountId) {
+                addToast({ title: "收藏消息", body: "请先登录微博" });
+                return;
+              }
               ++messageJumpRequest.current;
               setNotification(null);
               endFavorites();
-              favorites.setList({query:"",kind:"全部"});
+              favorites.setList({ query: "", kind: "全部" });
             }}
             onOpenSettings={handleOpenSettings}
             currentUser={currentUser}
@@ -338,43 +357,88 @@ export default function Home() {
           />
         }
       >
-        <React.Activity key={favorites.generation} mode="visible">{pane}</React.Activity>
-        {favorites.visit?.parked && <React.Activity key={favorites.visit.parked.generation} mode="hidden">
-          {favorites.visit.parked.pane}
-        </React.Activity>}
+        <React.Activity key={favorites.generation} mode="visible">
+          {pane}
+        </React.Activity>
+        {favorites.visit?.parked && (
+          <React.Activity key={favorites.visit.parked.generation} mode="hidden">
+            {favorites.visit.parked.pane}
+          </React.Activity>
+        )}
         {accountId && selectedKey && selectedContact && (
-          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+          <MessageComposer
+            ref={composer}
+            key={accountId}
+            accountId={accountId}
+            conversationKey={selectedKey}
+            onSend={sendMessage}
+          />
         )}
       </WorkspacePanels>
 
-      {favorites.list && <Favorites account={accountId} name={currentUser?.screen_name || currentUser?.name || accountId}
-        browse={favorites.list} close={endFavorites} change={favorites.change} notice={notice} revision={favorites.revision} updates={activeState.messages}
-        locate={async ({key,id},browse,signal)=>{
-          const exists=contacts.some(c=>getContactConversationKey(c)===key);
-          if(!exists){
-            const history=await backupRequest<{items:{id:string;recalled:boolean}[]}>(accountId,
-              {action:"history",thread:key,target:id,before:null,query:""},signal);
-            if(signal.aborted || !history.items.some(m=>m.id===id&&!m.recalled))return false;
-            favorites.setVisit({browse,origin:selectedKey,archived:true});
-            setArchivedJump({account:accountId,key,id});
-          }else{
-            const page=await fetchTimeline(accountId,key,id,"around",signal,true);
-            if(signal.aborted || !page?.messages.some(m=>getMessageId(m)===id&&!isMessageRecalled(m)))return false;
-            const top=document.querySelector<HTMLElement>('[data-testid="message-pane"] [role="log"]')?.scrollTop ?? 0;
-            favorites.setVisit({browse,origin:selectedKey,parked:{pane,generation:favorites.generation,top}});
-            favorites.setGeneration(n=>n+1);
-            favorites.setDestination({key,id,page});
-            if(key!==selectedKey)selectConversation(key);
-          }
-          favorites.setList(undefined);
-          return true;
-        }}/>}
+      {favorites.list && (
+        <Favorites
+          account={accountId}
+          name={currentUser?.screen_name || currentUser?.name || accountId}
+          browse={favorites.list}
+          close={() => {
+            endFavorites();
+            requestAnimationFrame(() => composer.current?.restoreCaret());
+          }}
+          change={favorites.change}
+          notice={notice}
+          revision={favorites.revision}
+          updates={activeState.messages}
+          locate={async ({ key, id }, browse, signal) => {
+            const exists = contacts.some((c) => getContactConversationKey(c) === key);
+            if (!exists) {
+              const history = await backupRequest<{ items: { id: string; recalled: boolean }[] }>(
+                accountId,
+                { action: "history", thread: key, target: id, before: null, query: "" },
+                signal,
+              );
+              if (signal.aborted || !history.items.some((m) => m.id === id && !m.recalled)) return false;
+              favorites.setVisit({ browse, origin: selectedKey, archived: true });
+              setArchivedJump({ account: accountId, key, id });
+            } else {
+              const page = await fetchTimeline(accountId, key, id, "around", signal, true);
+              if (
+                signal.aborted ||
+                !page?.messages.some((m) => getMessageId(m) === id && !isMessageRecalled(m))
+              )
+                return false;
+              const top =
+                document.querySelector<HTMLElement>('[data-testid="message-pane"] [role="log"]')?.scrollTop ??
+                0;
+              favorites.setVisit({
+                browse,
+                origin: selectedKey,
+                parked: { pane, generation: favorites.generation, top },
+              });
+              favorites.setGeneration((n) => n + 1);
+              favorites.setDestination({ key, id, page });
+              if (key !== selectedKey) selectConversation(key);
+            }
+            favorites.setList(undefined);
+            return true;
+          }}
+        />
+      )}
       {!favorites.list && notice}
-      {rowGroup && rowSettings && <GroupSettings key={rowSettings.account + ":" + rowSettings.id}
-        accountId={rowSettings.account} id={rowSettings.id} name={rowGroup.user.name}
-        fromRow={{ button: rowSettings.button, close: () => setRowSettings(null) }}
-        filter={rowGroup.bannerFilter} onFilterSaved={bannerFilterSaved} onSaved={toggleMute}
-        reminder={desktopReminderDraft(rowGroup)} onSaveDesktop={saveDesktopReminder} />}
+      {rowGroup && rowSettings && (
+        <GroupSettings
+          key={rowSettings.account + ":" + rowSettings.id}
+          accountId={rowSettings.account}
+          id={rowSettings.id}
+          name={rowGroup.user.name}
+          fromRow={{ button: rowSettings.button, close: () => setRowSettings(null) }}
+          filter={rowGroup.bannerFilter}
+          onFilterSaved={bannerFilterSaved}
+          onSaved={toggleMute}
+          reminder={desktopReminderDraft(rowGroup)}
+          onSaveDesktop={saveDesktopReminder}
+        />
+      )}
 
       <SettingsModal
         scale={scale}
@@ -383,7 +447,9 @@ export default function Home() {
         onMerging={setMerging}
         accountNotice={accountNotice?.body}
         isOpen={settingsOpen}
-        onClose={() => { if (!merging) setSettingsOpen(false); }}
+        onClose={() => {
+          if (!merging) setSettingsOpen(false);
+        }}
         settings={settings}
         onUpdateSettings={setSettings}
         onPreviewSound={previewSound}
@@ -394,11 +460,25 @@ export default function Home() {
         loginPending={loginPending}
       />
 
-      {archivedJump && accountId === archivedJump.account && <HistoryDialog account={accountId}
-        initial={archivedJump} bar={bar} end={endFavorites} close={() => {endFavorites();setArchivedJump(null);}} />}
+      {archivedJump && accountId === archivedJump.account && (
+        <HistoryDialog
+          account={accountId}
+          initial={archivedJump}
+          bar={bar}
+          end={endFavorites}
+          close={() => {
+            endFavorites();
+            setArchivedJump(null);
+          }}
+        />
+      )}
 
       <NotificationToastContainer
-        toasts={toasts.filter(toast => toast !== accountNotice && (toast.toastSession === undefined || toast.toastSession === toastSession))}
+        toasts={toasts.filter(
+          (toast) =>
+            toast !== accountNotice &&
+            (toast.toastSession === undefined || toast.toastSession === toastSession),
+        )}
         onDismiss={handleDismissToast}
       />
     </div>

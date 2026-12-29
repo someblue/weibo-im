@@ -210,7 +210,7 @@ export const pageSchema = z.object({
 });
 export const favoriteSchema = z.object({
   key: keySchema, id, changed: number, active: z.boolean(),
-  sender: z.string().max(4096), sent: nonnegative,
+  sender: z.string().max(4096), sent: nonnegative, hideQuote: z.boolean(),
   unavailable: z.enum(["recalled", "deleted"]).nullable(),
 });
 export type FavoriteRecord = z.infer<typeof favoriteSchema>;

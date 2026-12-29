@@ -161,7 +161,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
               <DialogTitle>{mode === "export" ? "导出聊天备份" : "导入聊天备份"}</DialogTitle>
               <DialogDescription>
                 当前账号 {account.slice(4)} ·{" "}
-                {mode === "export" ? "ZIP 文件将保存到下载文件夹。" : "选择同账号的 ZIP 文件，预览后合并。"}
+                {mode === "export" ? "聊天记录和收藏将一起保存到下载文件夹中的 ZIP 文件。" : "选择同账号的 ZIP 文件，预览后合并。"}
               </DialogDescription>
             </DialogHeader>
             {!pending && !failure && job?.phase !== "done" && job?.phase !== "preview" && (

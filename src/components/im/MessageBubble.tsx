@@ -152,7 +152,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         className="my-2 flex justify-center">
         <div className={cn("max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-xs text-notice-foreground",
           isFlashed && "bg-highlight text-highlight-foreground")}>
-          {label}
+          {label}{saved && <span className="ml-2 text-primary">★ 已收藏</span>}
         </div>
       </div>
     );

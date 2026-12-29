@@ -40,7 +40,7 @@
 | install.dock | mac/native | +host:lib | 移动缩放窗口，关闭后点 Dock 重开，再用系统退出重启 | 关闭仍在运行；主窗可重获焦点；位置尺寸恢复；退出释放服务 | 窗框、进程前后 |
 | install.tray | win/native | host:windows_desktop +host:lib | 普通和最大化分别最小化，核对 Alt+Tab、任务栏恢复、×、Alt+F4，托盘点击、菜单和二次启动恢复同一窗口，最大化后最小化并托盘退出重开 | 最小化与隐藏可区分；无第二主窗；托盘退出后服务停止；重开保留尺寸与最大化状态 | 任务栏、托盘和进程变化 |
 | install.log | native | ui:DiagnosticsDialog native:reveal_desktop_log host:desktop_log +test:upstream-log | 在诊断信息复制摘要，定位日志并重启再定位，核对反馈问题预填后关闭，不提交。另用 desktop-runtime 在独占隔离端口复现冲突，不占用正式端口 | 摘要含版本、系统、CPU 和构建；日志轮转保留上次；对照 端口冲突时重复启动失败，原服务不受影响且未被复用 | 摘要字段名、轮转、冲突退出及原服务状态，正式宿主提示另记，不存原日志 |
-| install.check | package | ui:DesktopUpdateControl native:check_desktop_update | 实机检查更新，另用同批原件在隔离环境实跑旧版、同版及中断重试，正式源公开后另按发行手册复核 | 实机结果符合当前可用源，不提前报新版本；旧版指向正确目标，同版无更新；中断有可重试错误；恢复能检查，不自行安装 | 实际来源和提示、清单目标、隔离失败与重试结果 |
+| install.check | package | ui:DesktopUpdateControl native:check_desktop_update test:desktop-update | 实机检查更新，另用同批原件在隔离环境实跑旧版、同版及中断重试，正式源公开后另按发行手册复核 | 实机结果符合当前可用源，不提前报新版本；旧版指向正确目标，同版无更新；中断有可重试错误；恢复能检查，不自行安装 | 实际来源和提示、清单目标、隔离失败与重试结果，同次检查的脱敏阶段、错误类别、已知状态码和耗时 |
 | install.upgrade | package | native:install_desktop_update host:update | 用发布验证器核冻结更新件，再用同一签名与公钥核损坏副本。Mac 手动装已核 DMG，免应用内自动升级。适用的 Windows 从旧版安装更新。重启检查更新，按回退计划回位 | 实物验签通过才进入新版；重启更新检查和设置页脚与新包相符；损坏副本在安装前被验证器拒绝，旧包未替换；回位旧包冷启可重查 | 分别留真实拒绝和目标未写、好件升级、旧包前后摘要和冷启回位证据，数据见 backup.upgrade |
 
 ## login 登录、失效与账号切换

@@ -13,9 +13,9 @@
 `checks-scope` 用[应用规则](../scripts/ci/checks-scope.mjs)核对同仓 PR 的原始差异和实际合并树。main push 逐段查第一父链。改名看两端，删除也查，无法确定就跑全量。两条路径都跑 CI、回归目录单测和发布说明校验。
 
 - **轻量**仅限 `docs/**`、`CHANGELOG.md`、`scripts/release/**`、`tests/desktop_promotion.py` 和纯版本调整的组合。`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 只允许替换 weibo-im 自身的三段数字版本，仍须通过版本一致性校验。`static` 跑离线发布单测，`E2E exempt` 明示豁免，无需安装前端依赖或浏览器。
-- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，各跑 `pnpm test:e2e --shard=N/3`，每片两个 worker，按文件并发，同一 spec 内顺序执行。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
+- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，功能用例分三片，每片两个 worker，按文件并发，同一 spec 内顺序执行。第 3 片功能用例结束后，在同一 runner 上单独用一个 worker 跑 PERF-01，避免其他浏览器进程争抢 CPU。万条消息搜索仍须低于 2000 ms。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
 
-本地默认单 worker。在同一工作区复验时依次运行 `CI=true pnpm test:e2e --shard=1/3`、`2/3`、`3/3`（替换分片参数）。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。
+本地默认单 worker。在同一工作区复验时依次运行 `CI=true pnpm test:e2e --shard=N/3 --grep-invert 'PERF-01:'`（N 依次取 1、2、3），最后运行 `CI=true pnpm test:e2e --grep 'PERF-01:' --workers=1`。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。
 
 ## 合入顺序
 

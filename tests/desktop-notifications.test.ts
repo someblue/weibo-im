@@ -188,15 +188,14 @@ describe("message sound", () => {
 });
 
 describe("operating-system notifications", () => {
-  it("posts through the native plugin in the desktop shell, where the Web API does not exist", async () => {
+  it("waits for the native command in the desktop shell, where the Web API does not exist", async () => {
     runInDesktopShell();
     const { sendDesktopNotification } = await import("@/client/im/notifications");
 
     expect(await sendDesktopNotification("张三", { body: "张三: 在吗", tag: "user:1:1014" }))
       .toEqual({ status: "submitted" });
-    expect(invoke).toHaveBeenNthCalledWith(1, "plugin:notification|notify", {
-      // `tag` has no counterpart in the plugin's payload; sending it would be silently dropped.
-      options: { title: "张三", body: "张三: 在吗" },
+    expect(invoke).toHaveBeenNthCalledWith(1, "send_desktop_notification", {
+      title: "张三", body: "张三: 在吗",
     });
     expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
       event: "notification_delivery",
@@ -206,9 +205,38 @@ describe("operating-system notifications", () => {
     expect(FakeNotification.created).toHaveLength(0);
   });
 
+  it.each(["success", "failure"])("waits for asynchronous platform %s before logging", async result => {
+    runInDesktopShell();
+    vi.useFakeTimers();
+    const platform = Promise.withResolvers<void>();
+    invoke.mockReturnValueOnce(platform.promise);
+    const { sendDesktopNotification } = await import("@/client/im/notifications");
+
+    const settled = vi.fn();
+    const outcome = sendDesktopNotification("测试", { body: "合成通知" });
+    void outcome.then(settled);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+
+    if (result === "success") {
+      platform.resolve();
+      await expect(outcome).resolves.toEqual({ status: "submitted" });
+    } else {
+      platform.reject("notification_delivery_failed");
+      await expect(outcome).resolves.toMatchObject({ status: "failed", reason: "native-error" });
+    }
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith("record_notification_diagnostic", {
+      event: "notification_delivery",
+      result: result === "success" ? "submitted" : "native_error",
+      elapsedMs: 1_000,
+    });
+  });
+
   it("reports a refused native delivery instead of losing it", async () => {
     runInDesktopShell();
-    invoke.mockRejectedValueOnce("notification.notify not allowed");
+    invoke.mockRejectedValueOnce("send_desktop_notification not allowed");
     const { sendDesktopNotification } = await import("@/client/im/notifications");
 
     expect(await sendDesktopNotification("张三", { body: "张三: 在吗" })).toEqual({
@@ -235,7 +263,7 @@ describe("operating-system notifications", () => {
     await expect(outcome).resolves.toEqual({
       status: "failed",
       reason: "bridge-timeout",
-      message: "系统通知请求超时，桌面桥接未确认接收。请重试；若仍失败，请重启应用。",
+      message: "等待系统通知调用结果超时，暂时无法确认是否已发送。",
     });
     expect(invoke).toHaveBeenNthCalledWith(2, "record_notification_diagnostic", {
       event: "notification_delivery",
@@ -306,7 +334,7 @@ describe("operating-system notifications", () => {
 
     expect(() => notifyDesktop("张三", { body: "在吗" })).not.toThrow();
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-      "Desktop notification failed: 系统未接受这次通知请求，请重试并检查系统通知设置。"
+      "Desktop notification failed: 未能发送系统通知，请重试。"
     ));
     warn.mockRestore();
   });

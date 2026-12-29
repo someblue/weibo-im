@@ -245,11 +245,17 @@ export async function fetchRawContacts(cookie: string): Promise<RawWeiboContact[
   return payloadRecord.contacts as RawWeiboContact[];
 }
 
-export async function setGroupLike(cookie: string, gid: string, mid: string, selected: boolean) {
-  const form = new URLSearchParams({ source: "209678993", gid, mid, attitude: "good", type: selected ? "1" : "2" });
+export async function fetchReactionConfig(cookie: string) {
+  const payload = await fetchUpstreamJson("https://api.weibo.com/webim/query_primary_info.json?source=209678993", cookie, 5000);
+  checkBusinessError(payload);
+  return (payload as { attitude_config?: { attitudes?: unknown } }).attitude_config?.attitudes;
+}
+
+export async function setGroupLike(cookie: string, gid: string, mid: string, selected: boolean, attitude: string) {
+  const form = new URLSearchParams({ source: "209678993", gid, mid, attitude, type: selected ? "1" : "2" });
   const receipt = await fetchUpstreamJson("https://api.weibo.com/webim/groupchat/attitude.json", cookie, 8000, form);
   checkBusinessError(receipt);
-  if ((receipt as Record<string, unknown>).result !== true) throw new UpstreamProtocolError("微博未确认点赞状态");
+  if ((receipt as Record<string, unknown>).result !== true) throw new UpstreamProtocolError("微博未确认回应状态");
 }
 
 export async function fetchRawMessagePage(

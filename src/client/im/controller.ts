@@ -1,5 +1,5 @@
 import { navigateQuote, type QuoteResult } from "./quote-navigation";
-import { WeiboContact, WeiboMessage, IMSettings } from "@/types/im";
+import { WeiboContact, WeiboMessage, WeiboReaction, IMSettings } from "@/types/im";
 import type { PollGap, UpstreamStatus } from "@/types/api";
 import {
   getContactConversationKey,
@@ -1093,21 +1093,43 @@ export class ImController {
     } : { messages });
   }
 
-  setLike = async (messageId: string, selected: boolean) => {
+  private reactionWrites = new Map<string, { tail: Promise<void>; pending: Set<string> }>();
+
+  setLike = async (messageId: string, selected: boolean | null, name: string) => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!accountId || !key?.startsWith("group:")) return;
     const epoch = this.sessionEpoch;
-    const reactions = await transport.postLike(accountId, key, messageId, selected);
+    const id = [epoch, key, messageId].join("/");
+    const queue = this.reactionWrites.get(id) ?? { tail: Promise.resolve(), pending: new Set<string>() };
+    if (queue.pending.has(name)) return;
+    this.reactionWrites.set(id, queue);
+    queue.pending.add(name);
+    const write = queue.tail.then(async () => {
+      if (!this.running || epoch !== this.sessionEpoch) return;
+      const reactions = await transport.postLike(accountId, key, messageId, selected, name);
+      if (!this.running || epoch !== this.sessionEpoch) return;
+      this.applyReactions(key, messageId, reactions);
+    });
+    queue.tail = write.catch(() => {});
+    try {
+      await write;
+    } finally {
+      queue.pending.delete(name);
+      if (!queue.pending.size) this.reactionWrites.delete(id);
+    }
+  };
+
+  private applyReactions(key: string, messageId: string, reactions: WeiboReaction[]) {
     const view = this.snapshot.conversations[key];
-    if (!this.running || epoch !== this.sessionEpoch || !view) return;
+    if (!view) return;
     if (this.snapshot.selectedKey === key) {
       this.observeRow(messageId);
       this.requests.get("poll")?.abort();
       this.schedulePoll();
     }
     this.patchView(key, { messages: view.messages.map(message =>
-      getMessageId(message) === messageId ? { ...message, reactions } : message) });
-  };
+      getMessageId(message) === messageId && !isMessageRecalled(message) ? { ...message, reactions } : message) });
+  }
 
   sendMessage = async (message: transport.SendMessageRequest): Promise<void> => {
     if (!this.running || this.snapshot.accountId !== message.accountId ||

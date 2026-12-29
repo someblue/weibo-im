@@ -1,0 +1,154 @@
+"use client";
+
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ThumbsUp } from "lucide-react";
+import { buttonVariants } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { ReactionIcon, reactionLabel, selectedStyle, useReactionNames, type ReactionActions } from "./MessageReactions";
+
+export function ReactionPicker({ actions }: { actions: ReactionActions }) {
+  const names = useReactionNames(actions);
+  const { pending, reactions, toggle } = actions;
+  const liked = reactions.some(item => item.name === "good" && item.selected);
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const keyboard = useRef(false);
+  const hasMenu = names.length > 1 || (names.length === 1 && names[0] !== "good");
+
+  function keep() {
+    window.clearTimeout(timer.current);
+  }
+  function leave() {
+    if (!open) return;
+    keep();
+    timer.current = window.setTimeout(() => {
+      if (!panel.current?.contains(document.activeElement)) setOpen(false);
+    }, 300);
+  }
+  function focusCell(index: number) {
+    const cells = panel.current?.querySelectorAll("button");
+    cells?.[Math.max(0, index)]?.focus({ preventScroll: true });
+    cells?.[Math.max(0, index)]?.scrollIntoView({ block: "nearest" });
+  }
+  function show(byKeyboard: boolean) {
+    if (!hasMenu) return;
+    keep();
+    keyboard.current = byKeyboard;
+    if (open && byKeyboard) focusCell(names.indexOf("good"));
+    setOpen(true);
+  }
+  function choose(name: string) {
+    setOpen(false);
+    anchor.current?.focus({ preventScroll: true });
+    if (names.includes(name)) void toggle(name);
+  }
+
+  useLayoutEffect(() => {
+    const button = anchor.current;
+    const box = panel.current;
+    if (!open || !button || !box) return;
+    const dismiss = () => setOpen(false);
+    document.dispatchEvent(new Event("open-reaction-picker"));
+    document.addEventListener("open-reaction-picker", dismiss);
+    const outside = (event: Event) => {
+      if (!box.contains(event.target as Node) && !button.contains(event.target as Node)) dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+      button.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", escape, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    const observer = new IntersectionObserver(([entry]) => { if (!entry.isIntersecting) dismiss(); });
+    observer.observe(button);
+
+    // Track layout shifts too (new messages, late images, panel resizing). The transparent
+    // padding spans the entire gap, including diagonal paths to the outer columns.
+    let frame: number;
+    const place = () => {
+      const rect = button.getBoundingClientRect();
+      const menu = box;
+      const above = rect.top - 8;
+      const below = innerHeight - rect.bottom - 8;
+      const grid = menu.firstElementChild as HTMLElement;
+      const fullHeight = grid.scrollHeight + menu.offsetHeight - grid.clientHeight;
+      const up = above >= fullHeight || above > below;
+      const space = up ? above : below;
+      menu.style.maxHeight = space + "px";
+      menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8,
+        rect.left + (rect.width - menu.offsetWidth) / 2)) + "px";
+      menu.style.top = (up ? rect.top - menu.offsetHeight : rect.bottom) + "px";
+      frame = requestAnimationFrame(place);
+    };
+    place();
+    if (keyboard.current) focusCell(names.indexOf("good"));
+    return () => {
+      keep();
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      document.removeEventListener("open-reaction-picker", dismiss);
+      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [open, names]);
+
+  if (!names.length) return null;
+  const label = !names.includes("good") ? "选择表情回应" : liked ? "取消点赞" : "点赞";
+  return <>
+    <button ref={anchor} type="button" data-slot="button"
+      title={label} aria-label={label} aria-pressed={liked} aria-expanded={hasMenu ? open : undefined}
+      className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }),
+        liked && "bg-orange-100 text-orange-600 hover:bg-orange-100 aria-expanded:bg-orange-100")}
+      onMouseEnter={() => show(false)} onMouseLeave={leave}
+      onKeyDown={event => {
+        if (event.key === "ArrowDown" && hasMenu) {
+          event.preventDefault();
+          show(true);
+        } else if (event.key === "Tab") setOpen(false);
+      }}
+      onClick={() => names.includes("good") ? choose("good") : show(true)}><ThumbsUp /></button>
+    {open && createPortal(
+      <div ref={panel} role="group" aria-label="选择表情回应" onMouseEnter={keep} onMouseLeave={leave}
+        className="fixed z-50 flex w-[min(13.5rem,calc(100vw-16px))] flex-col py-1.5"
+        onKeyDown={event => {
+          if (event.key === "Tab") {
+            setOpen(false);
+            anchor.current?.focus({ preventScroll: true });
+            return;
+          }
+          const index = Number((event.target as HTMLElement).dataset.index);
+          const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -5, ArrowDown: 5 };
+          const step = steps[event.key];
+          if (!step) return;
+          event.preventDefault();
+          const next = index + step;
+          if (next >= 0 && next < names.length && (Math.abs(step) === 5 || Math.floor(index / 5) === Math.floor(next / 5))) focusCell(next);
+        }}>
+        <div className="grid grid-cols-5 gap-1 overflow-auto rounded-xl border bg-popover p-2 shadow-lg motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150">
+          {names.map((name, index) => {
+            const item = reactions.find(entry => entry.name === name);
+            const description = reactionLabel(name, item);
+            return <Tooltip key={name}>
+              <TooltipTrigger type="button" tabIndex={-1} data-index={index} aria-label={description}
+                aria-pressed={Boolean(item?.selected)} aria-disabled={pending.includes(name)}
+                onClick={() => choose(name)}
+                className={cn("flex aspect-square items-center justify-center rounded-lg border text-3xs leading-tight focus-visible:outline-2 focus-visible:outline-ring",
+                  item?.selected ? selectedStyle : "border-transparent hover:bg-muted")}>
+                <ReactionIcon name={name} large />
+              </TooltipTrigger>
+              <TooltipContent className="pointer-events-none">{description}</TooltipContent>
+            </Tooltip>;
+          })}
+        </div>
+      </div>, document.body)}
+  </>;
+}

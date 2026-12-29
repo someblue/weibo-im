@@ -21,6 +21,8 @@ import {
   Search,
   Volume2,
 } from "lucide-react";
+import { ReactionChoices } from "./MessageReactions";
+import type { ReactToMessage } from "@/domain/im/group-reactions";
 import type { DesktopGroupReminder } from "@/types/im";
 import type { PollGap } from "@/types/api";
 import { ContextMenu } from "@base-ui/react/context-menu";
@@ -183,7 +185,7 @@ function bubbleOrRow(row: HTMLElement) {
 
 interface MessagePaneProps {
   onReply: (message: WeiboMessage) => void;
-  onLike?: (id: string, selected: boolean) => Promise<void>;
+  onLike?: ReactToMessage;
   locateQuote: LocateQuote;
   reconcileSearchWindow: ReconcileSearchWindow;
   accountId: string;
@@ -1466,6 +1468,7 @@ export const MessagePane = React.memo(function MessagePane({
 
   return (
     <DownloadScope value={scope}>
+    <ReactionChoices key={scope} account={onLike ? accountId : undefined}>
     <MessageImageAccount value={accountId}>
     <MessageImagesVisible value={viewer.selectedIndex < 0}>
     <main
@@ -1936,6 +1939,7 @@ export const MessagePane = React.memo(function MessagePane({
     </main>
     </MessageImagesVisible>
     </MessageImageAccount>
+    </ReactionChoices>
     </DownloadScope>
   );
 });

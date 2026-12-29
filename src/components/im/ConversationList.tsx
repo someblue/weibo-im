@@ -9,7 +9,6 @@ import { MessagePreviewText } from "./MessageInlineText";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
   AlertCircle,
-  Bell,
   BellOff,
   CloudOff,
   LogIn,
@@ -43,6 +42,7 @@ import { cn, formatConversationTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
 import type { UpstreamSummary } from "@/client/im/controller";
 import type { AccountProfileResponse } from "@/types/api";
+import { watchScale } from "@/client/im/display-scale";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
@@ -58,7 +58,6 @@ interface ConversationListProps {
   searchQuery: string;
   onSearchChange: (nextQuery: string) => void;
   globalDnd: boolean;
-  onToggleGlobalDnd: () => void;
   onOpenSettings: () => void;
   currentUser: AccountProfileResponse["profile"] | null;
   contactsLoading?: boolean;
@@ -217,7 +216,7 @@ const ConversationRow = React.memo(function ConversationRow({
         <span className="flex items-baseline justify-between gap-1">
           <span className="flex min-w-0 items-center gap-1">
             {isGroup && <Users className="size-3 shrink-0 text-muted-foreground" />}
-            <span className="truncate text-sm font-semibold text-foreground">
+            <span title={contact.user.name} className="truncate text-sm font-semibold text-foreground">
               {contact.user.name}
             </span>
           </span>
@@ -236,7 +235,7 @@ const ConversationRow = React.memo(function ConversationRow({
                 有人@我
               </Badge>
             )}
-            <span className="truncate">
+            <span title={hidden ? undefined : getConversationPreview(contact.message)} className="truncate">
               {reason && `[${reason}] `}
               {previewSender && `${previewSender}：`}
               {hidden ? (contact.message.summaryOnly ? "正在同步群消息…" : "已隐藏横幅")
@@ -282,7 +281,6 @@ export const ConversationList = React.memo(function ConversationList({
   searchQuery,
   onSearchChange,
   globalDnd,
-  onToggleGlobalDnd,
   onOpenSettings,
   currentUser,
   contactsLoading = false,
@@ -311,27 +309,33 @@ export const ConversationList = React.memo(function ConversationList({
   );
 
   const displayedContacts = filterContacts(contacts, filter, searchQuery);
+  const list = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => watchScale(() => {
+    const viewport = list.current;
+    if (!viewport || !viewport.scrollTop) return;
+    const top = viewport.getBoundingClientRect().top;
+    const row = Array.from(viewport.children).find(item => item.getBoundingClientRect().bottom > top);
+    if (!row) return;
+    const offset = row.getBoundingClientRect().top - top;
+    return () => {
+      viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - offset;
+    };
+  }), []);
   const displayName = currentUser?.screen_name || currentUser?.name || "我的微博";
 
   return (
-    <aside className="flex h-full w-full min-w-0 flex-col bg-secondary select-none">
+    <aside className="@container flex h-full w-full min-w-0 flex-col bg-secondary select-none">
       <div className="flex items-center justify-between border-b border-border p-3.5">
         <div className="flex min-w-0 items-center gap-2.5" data-testid="account-identity">
           <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />
-          <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+            <span title={displayName} className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+            {globalDnd && <span className="rounded bg-muted px-1 text-3xs whitespace-nowrap text-muted-foreground">全局免打扰</span>}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <IconAction
-            label={globalDnd ? "关闭全局免打扰" : "开启全局免打扰"}
-            onClick={onToggleGlobalDnd}
-            className={
-              globalDnd ? "bg-destructive/10 text-destructive hover:text-destructive" : undefined
-            }
-          >
-            {globalDnd ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
-          </IconAction>
-          <IconAction label="通知与系统偏好设置" onClick={onOpenSettings}>
+          <IconAction label={`通知与系统偏好设置，全局免打扰已${globalDnd ? "开启" : "关闭"}，在消息通知中调整`} onClick={onOpenSettings}>
             <SlidersHorizontal className="size-3.5" />
           </IconAction>
         </div>
@@ -353,7 +357,8 @@ export const ConversationList = React.memo(function ConversationList({
               }
             }}
             aria-label="搜索会话"
-            placeholder="搜索联系人、群聊或最近一条消息"
+            placeholder="搜索会话"
+            title="搜索联系人、群聊或最近一条消息"
             // `Input` steps its own size up at `md`; the compact sidebar wants one fixed step.
             className="text-sm md:text-sm"
           />
@@ -385,14 +390,14 @@ export const ConversationList = React.memo(function ConversationList({
             onFilterChange(nextFilter);
           }
         }}
-        className="w-full gap-1 rounded-none border-b border-border px-3 py-1.5"
+        className="w-full gap-1 rounded-none border-b border-border px-2 py-1.5 @max-[20rem]:grid @max-[20rem]:grid-cols-2"
       >
         {FILTER_ITEMS.map((item) => (
           <ToggleGroupItem
             key={item.value}
             value={item.value}
             size="xs"
-            className="px-2.5 text-muted-foreground hover:text-foreground data-pressed:bg-card data-pressed:font-semibold data-pressed:text-foreground data-pressed:shadow-2xs data-pressed:hover:bg-card"
+            className="px-1.5 text-muted-foreground hover:text-foreground data-pressed:bg-card data-pressed:font-semibold data-pressed:text-foreground data-pressed:shadow-2xs data-pressed:hover:bg-card"
           >
             {item.value === "all" ? `全部 (${String(totalCount)})` : item.label}
             {item.value === "unread" && unreadCount > 0 && (
@@ -457,7 +462,7 @@ export const ConversationList = React.memo(function ConversationList({
           </ListBanner>
         ))}
 
-      <div className="flex-1 divide-y divide-border overflow-y-auto">
+      <div ref={list} className="flex-1 divide-y divide-border overflow-y-auto">
         {contactsLoading && contacts.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
             <Spinner className="size-5 text-primary" />

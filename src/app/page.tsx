@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useCallback, useRef } from "react";
+import { applyScale, readScale, saveScale, type DisplayScale } from "@/client/im/display-scale";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS, watchNotificationClicks, type NotificationTarget } from "@/client/im/notifications";
@@ -21,7 +22,7 @@ import type { ConversationKey } from "@/types/api";
 // The first layout uses this device's saved widths and expanded state.
 const WorkspacePanels = dynamic(() => import("@/components/im/WorkspacePanels"), { ssr: false });
 
-type HomeToast = ToastItem & { toastSession?: symbol };
+type HomeToast = ToastItem & { toastSession?: symbol; accountAction?: boolean };
 
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
 function toConversationKey(value: string | null): ConversationKey | null {
@@ -38,6 +39,7 @@ export default function Home() {
   const [toasts, setToasts] = useState<HomeToast[]>([]);
   const nextToastId = useRef(0);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [merging, setMerging] = useState(false);
   const [rowSettings, setRowSettings] = useState<{ account: string; id: string; button: HTMLButtonElement } | null>(null);
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
@@ -102,19 +104,13 @@ export default function Home() {
     renewSession: renewWeiboSession,
   });
 
-  const handleToggleGlobalDnd = useCallback(() => {
-    const nextDndState = !settings.doNotDisturb;
-    addToast({
-      title: "全局免打扰设置",
-      body: nextDndState
-        ? "🔕 全局免打扰已开启，所有普通消息将静音并不再弹窗"
-        : "🔔 全局免打扰已关闭，恢复正常系统通知",
-    });
-    setSettings((previousSettings) => ({
-      ...previousSettings,
-      doNotDisturb: nextDndState,
-    }));
-  }, [settings.doNotDisturb, addToast]);
+  const [scale, setScale] = useState(readScale);
+  const [unsaved, setUnsaved] = useState(false);
+  React.useLayoutEffect(() => { applyScale(scale); }, [scale]);
+  function changeScale(next: DisplayScale) {
+    setScale(next);
+    setUnsaved(!saveScale(next));
+  }
 
   const handleLogin = useCallback(() => {
     setLoginPending(true);
@@ -124,15 +120,17 @@ export default function Home() {
           // Discard old account requests before loading the newly verified session.
           ++messageJumpRequest.current;
           setNotification(null);
+          setSearchQuery("");
+          setFilter("all");
           sessionChanged();
           return;
         }
         if (outcome.status === "unsupported") {
-          addToast({ title: "登录微博", body: "请在桌面版应用中登录，浏览器无法读取微博登录态。" });
+          addToast({ accountAction: true, title: "登录微博", body: "请在桌面版应用中登录，浏览器无法读取微博登录态。" });
           return;
         }
         if (outcome.status === "failed") {
-          addToast({ title: "登录未完成", body: outcome.message });
+          addToast({ accountAction: true, title: "登录未完成", body: outcome.message });
         }
       })
       .finally(() => {
@@ -143,16 +141,18 @@ export default function Home() {
   const handleLogout = useCallback(() => {
     void weiboLogout().then((outcome) => {
       if (outcome.status === "failed") {
-        addToast({ title: "退出登录失败", body: outcome.message });
+        addToast({ accountAction: true, title: "退出登录失败", body: outcome.message });
         return;
       }
       if (outcome.status === "unsupported") {
-        addToast({ title: "退出登录", body: "请在桌面版应用中操作。" });
+        addToast({ accountAction: true, title: "退出登录", body: "请在桌面版应用中操作。" });
         return;
       }
       // Clear visible account data now, even if the next request is offline.
       ++messageJumpRequest.current;
       setNotification(null);
+      setSearchQuery("");
+      setFilter("all");
       sessionChanged(true);
     });
   }, [addToast, sessionChanged]);
@@ -195,7 +195,7 @@ export default function Home() {
   }), []);
   const waitingForHistory = activeState.loading || activeState.loadingHistory || activeState.searchExtending;
   React.useEffect(() => {
-    if (!notification || contactsLoading || readVerification === "checking") return;
+    if (merging || !notification || contactsLoading || readVerification === "checking") return;
     if (notification.key === selectedKey && waitingForHistory) return;
     const request = messageJumpRequest.current;
     let cancelled = false;
@@ -211,13 +211,15 @@ export default function Home() {
       handleOpenMessage(notification.key, notification.messageId);
     });
     return () => { cancelled = true; };
-  }, [notification, contactsLoading, readVerification, selectedKey, waitingForHistory, toastSession, accountId, handleOpenMessage]);
+  }, [merging, notification, contactsLoading, readVerification, selectedKey, waitingForHistory, toastSession, accountId, handleOpenMessage]);
 
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
+  const accountNotice = settingsOpen ? toasts.findLast(toast => toast.accountAction) : undefined;
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
+        scale={scale}
         key={accountId}
         contacts={contacts}
         conversationKey={agentConversationKey}
@@ -238,7 +240,6 @@ export default function Home() {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             globalDnd={settings.doNotDisturb}
-            onToggleGlobalDnd={handleToggleGlobalDnd}
             onOpenSettings={handleOpenSettings}
             currentUser={currentUser}
             contactsLoading={contactsLoading}
@@ -302,8 +303,13 @@ export default function Home() {
         reminder={desktopReminderDraft(rowGroup)} onSaveDesktop={saveDesktopReminder} />}
 
       <SettingsModal
+        scale={scale}
+        unsaved={unsaved}
+        changeScale={changeScale}
+        onMerging={setMerging}
+        accountNotice={accountNotice?.body}
         isOpen={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => { if (!merging) setSettingsOpen(false); }}
         settings={settings}
         onUpdateSettings={setSettings}
         onPreviewSound={previewSound}
@@ -318,7 +324,7 @@ export default function Home() {
         initial={archivedJump} close={() => setArchivedJump(null)} />}
 
       <NotificationToastContainer
-        toasts={toasts.filter(toast => toast.toastSession === undefined || toast.toastSession === toastSession)}
+        toasts={toasts.filter(toast => toast !== accountNotice && (toast.toastSession === undefined || toast.toastSession === toastSession))}
         onDismiss={handleDismissToast}
       />
     </div>

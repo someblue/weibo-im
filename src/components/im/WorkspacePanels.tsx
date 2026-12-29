@@ -2,7 +2,7 @@
 
 import type { WeiboContact } from "@/types/im";
 
-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { AgentPanel } from "@/components/agent/AgentPanel";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -79,6 +79,7 @@ function WorkspaceHandle({ panel, side, ...props }: WorkspaceHandleProps) {
 }
 
 type WorkspacePanelsProps = {
+  scale: number;
   contacts: WeiboContact[];
   conversations: ReactNode;
   children: ReactNode;
@@ -87,7 +88,7 @@ type WorkspacePanelsProps = {
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -95,6 +96,30 @@ export default function WorkspacePanels({ contacts, conversations, children, con
   const divider = useRef<HTMLDivElement>(null);
   const contactsPanel = usePanelRef();
   const agentPanel = usePanelRef();
+
+  const [width, setWidth] = useState(() => window.innerWidth);
+  const factor = Math.max(1, scale / 100);
+  const messageMin = Math.round(MESSAGE_MIN_WIDTH * factor);
+  const agentMin = Math.round(AGENT_MIN_WIDTH * factor);
+  const contactsMin = Math.round(CONTACT_WIDTH.min * factor);
+  const workspaceMin = agentOpen ? messageMin + agentMin + 4 : messageMin + Math.round(40 * factor);
+  const compact = agentOpen && width < contactsMin + workspaceMin + 2;
+  const maxContacts = compact ? 0 : Math.max(0, Math.min(CONTACT_WIDTH.max, width - workspaceMin - 1));
+
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(group.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  // A temporary clamp is not a drag. Restore the preferred widths when space returns.
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      contactsPanel.current?.resize(Math.min(maxContacts, storedWidth(CONTACT_WIDTH)));
+      agentPanel.current?.resize(storedWidth(AGENT_WIDTH) + "%");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [maxContacts, scale, agentOpen, contactsPanel, agentPanel]);
 
   function toggleAgent() {
     if (!agentOpen) setAgentWidth(storedWidth(AGENT_WIDTH));
@@ -118,7 +143,7 @@ export default function WorkspacePanels({ contacts, conversations, children, con
       orientation="horizontal"
       elementRef={group}
       onLayoutChanged={(layout, { isUserInteraction }) => {
-        if (!isUserInteraction || !group.current || !divider.current) return;
+        if (compact || !isUserInteraction || !group.current || !divider.current) return;
         const panelSpace = group.current.clientWidth - divider.current.offsetWidth;
         saveSetting(CONTACT_WIDTH.key, String(Math.round(panelSpace * layout.contacts / 100)));
       }}
@@ -126,23 +151,24 @@ export default function WorkspacePanels({ contacts, conversations, children, con
       <ResizablePanel
         id="contacts"
         panelRef={contactsPanel}
-        defaultSize={contactWidth}
-        minSize={CONTACT_WIDTH.min}
-        maxSize={CONTACT_WIDTH.max}
+        defaultSize={Math.min(maxContacts, contactWidth)}
+        minSize={Math.min(contactsMin, maxContacts)}
+        maxSize={maxContacts}
         groupResizeBehavior="preserve-pixel-size"
         style={PANEL_STYLE}
       >
-        {conversations}
+        <div inert={compact} className="h-full">{conversations}</div>
       </ResizablePanel>
       <WorkspaceHandle
         panel={contactsPanel}
+        disabled={compact}
         side="contacts"
         id="contacts-resize-handle"
         elementRef={divider}
         aria-label="调整会话列表宽度"
         className="z-10 after:w-3 hover:bg-primary/40 focus-visible:bg-primary"
       />
-      <ResizablePanel id="workspace" minSize={agentOpen ? MESSAGE_MIN_WIDTH + AGENT_MIN_WIDTH + 4 : 360} className="flex min-w-0" style={PANEL_STYLE}>
+      <ResizablePanel id="workspace" minSize={Math.min(workspaceMin, width - 1)} className="flex min-w-0" style={PANEL_STYLE}>
         <ResizablePanelGroup
           orientation="horizontal"
           className="min-w-0 flex-1"
@@ -151,7 +177,7 @@ export default function WorkspacePanels({ contacts, conversations, children, con
             if (isUserInteraction && typeof width === "number") saveSetting(AGENT_WIDTH.key, width.toFixed(2));
           }}
         >
-          <ResizablePanel id="im-main-panel" minSize={MESSAGE_MIN_WIDTH} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
+          <ResizablePanel id="im-main-panel" minSize={messageMin} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
             {children}
           </ResizablePanel>
           {agentOpen && (
@@ -168,7 +194,7 @@ export default function WorkspacePanels({ contacts, conversations, children, con
                 id="agent-side-panel"
                 panelRef={agentPanel}
                 defaultSize={`${agentWidth}%`}
-                minSize={AGENT_MIN_WIDTH}
+                minSize={agentMin}
                 maxSize={`${AGENT_WIDTH.max}%`}
                 className="flex min-w-0"
                 style={PANEL_STYLE}

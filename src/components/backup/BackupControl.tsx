@@ -7,7 +7,7 @@ import type { BackupStatus } from "@/server/backup/jobs";
 import { backupRequest } from "./api";
 import { HistoryDialog } from "./HistoryDialog";
 
-export function BackupControl({ account }: { account: string }) {
+export function BackupControl({ account, onMerging }: { account: string; onMerging: (busy: boolean) => void }) {
   const [mode, setMode] = useState<"export" | "import" | "history" | null>(null);
   const [password, setPassword] = useState("");
   const [fill, setFill] = useState(false);
@@ -118,6 +118,7 @@ export function BackupControl({ account }: { account: string }) {
   }
   async function apply() {
     if (!job || pending) return;
+    onMerging(true);
     setJob({ ...job, phase: "committing", label: "正在合并" });
     setPending(true);
     try {
@@ -126,6 +127,7 @@ export function BackupControl({ account }: { account: string }) {
       setRequestError(e instanceof Error ? e.message : "导入失败");
       setJob(undefined);
     } finally {
+      onMerging(false);
       setPending(false);
     }
   }
@@ -134,7 +136,7 @@ export function BackupControl({ account }: { account: string }) {
   const failure = requestError || (job?.phase === "error" ? job.label : "");
   return (
     <section className="space-y-2 rounded-xl border bg-background p-3.5">
-      <h3 className="text-sm font-semibold">聊天记录</h3>
+      <h3 className="text-sm font-semibold">聊天备份与本地历史</h3>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" onClick={() => setMode("export")}>
           导出备份

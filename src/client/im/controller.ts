@@ -1611,7 +1611,7 @@ export class ImController {
     const { request, current } = this.begin("read");
     this.patchView(key, { readState: "pending", readError: null });
     try {
-      await transport.postRead({ ...parseConversationKey(key), signal: request.signal,
+      await transport.postRead({ ...parseConversationKey(key), latestId, signal: request.signal,
         expectedAccountId: accountId });
       if (!current()) return;
       this.acknowledgedLatest.set(key, latestId);

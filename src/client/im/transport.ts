@@ -471,6 +471,7 @@ export async function fetchPoll(params: {
 }
 
 export async function postRead(params: {
+  latestId: string;
   id: string | number;
   isGroup: boolean;
   signal?: AbortSignal;
@@ -481,6 +482,7 @@ export async function postRead(params: {
     accountId: params.expectedAccountId,
     id: String(params.id),
     isGroup: params.isGroup,
+    latestId: params.isGroup ? params.latestId : undefined,
   });
 
   const response = await fetch("/api/weibo/read", {

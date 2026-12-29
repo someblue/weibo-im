@@ -1,5 +1,7 @@
 import { NextRequest } from "next/server";
 import { sessionForAccount } from "@/server/weibo/mutation";
+import { acknowledgeGroupHead } from "@/server/store/contacts";
+import { referenceId } from "@/server/weibo/normalize";
 import { markConversationRead } from "@/server/weibo/service";
 import {
   parseStringId,
@@ -36,6 +38,7 @@ export async function POST(request: NextRequest) {
     const targetId = parseStringId(bodyRecord.id, "id");
     const isGroup = parseBooleanParam(bodyRecord.isGroup, "isGroup");
     const session = sessionForAccount(bodyRecord.accountId);
+    const latestId = isGroup && referenceId(bodyRecord.latestId);
 
     await markConversationRead(session.cookie, {
       id: targetId,
@@ -43,6 +46,7 @@ export async function POST(request: NextRequest) {
     });
 
     const conversationKey = buildConversationKey(targetId, isGroup);
+    if (latestId) acknowledgeGroupHead(session.accountId, conversationKey, latestId);
 
     return jsonResponse({
       ok: true,

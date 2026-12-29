@@ -174,18 +174,18 @@ describe("Astro client envelope acceptance", () => {
 
   it("binds the read request to the account that opened the conversation", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
-      expect(JSON.parse(String(init.body))).toEqual({ accountId: "test", id: "101", isGroup: true });
+      expect(JSON.parse(String(init.body))).toEqual({ accountId: "test", id: "101", latestId: "5", isGroup: true });
       return Response.json({ ok: true, accountId: "test", conversationKey: "group:101" });
     }));
-    await transport.postRead({ id: "101", isGroup: true, expectedAccountId: "test" });
+    await transport.postRead({ id: "101", latestId: "5", isGroup: true, expectedAccountId: "test" });
   });
 
   it("rejects wrong account and wrong conversation, including read acknowledgements", async () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ ok: true, accountId: "other", conversationKey: "group:101" })));
-    await expect(transport.postRead({ id: "101", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
+    await expect(transport.postRead({ id: "101", latestId: "5", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ ok: true, accountId: "test", conversationKey: "group:202" })));
-    await expect(transport.postRead({ id: "101", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
+    await expect(transport.postRead({ id: "101", latestId: "5", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ ok: true })));
-    await expect(transport.postRead({ id: "101", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
+    await expect(transport.postRead({ id: "101", latestId: "5", isGroup: true, expectedAccountId: "test" })).rejects.toThrow();
   });
 });

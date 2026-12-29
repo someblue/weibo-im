@@ -652,7 +652,8 @@ function toContactSnapshotRow(
   const lastMessageOrd = lastMessageId ? tryMessageOrdFromId(lastMessageId) : null;
   return {
     conversationKey,
-    rawJson: JSON.stringify(raw),
+    // Only a successful local read receipt may set this field.
+    rawJson: JSON.stringify({ ...raw, _localReadId: undefined }),
     unreadCount: Number(raw.unread_count) || 0,
     lastMessageId: lastMessageId.length > 0 ? lastMessageId : null,
     lastMessageOrd,

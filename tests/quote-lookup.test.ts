@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lookupQuote } from "@/server/im/quote-lookup";
-import { resetStoreForTests } from "@/server/store/db";
+import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
+import { getDatabase, resetStoreForTests } from "@/server/store/db";
 import { storeGlobals } from "@/server/store/globals";
 import { storedMessage, upsertMessages } from "@/server/store/messages";
 import { closeSearchWorker } from "@/server/store/search-worker";
@@ -54,6 +55,67 @@ afterEach(async () => {
 
 describe("group excerpt recovery", () => {
   const bare = (body: string, reply: string) => quote(body, reply).replace("「@Alex:", "「");
+
+  it("only explains an upstream miss and preserves the exact history string across nested detail differences", async () => {
+    const answer = "  Thanks\n\n    <code>  ";
+    const rawText = quote(quote("First", text), answer);
+    const history = { ...response, content: "", text: rawText };
+    const detail = { ...response, content: quote(text, answer) };
+    upstream([history], detail);
+    const result = await lookup();
+    expect(result).toMatchObject({ reason: "plain_text_without_id", rawText });
+    expect(Object.keys(result).sort()).toEqual(["messages", "rawText", "reason"]);
+    expect(await lookup(false)).not.toHaveProperty("reason");
+    expect(await lookup(true, false)).not.toHaveProperty("reason");
+    upstream([], detail);
+    expect(await lookup()).toMatchObject({ rawText });
+  });
+
+  it("separates ambiguous or weak text from successful recovery", async () => {
+    upstream([original, response]);
+    const found = await lookup();
+    expect(found.inferredSourceId).toBe(original.id);
+    expect(found).not.toHaveProperty("reason");
+    upstream([original, row(81, text), response]);
+    expect(await lookup()).toMatchObject({ reason: "plain_text_without_id", rawText: response.content });
+    const weak = row(90, quote("Short…", "Thanks"));
+    upstream([weak], weak);
+    expect(await lookup()).toMatchObject({ rawText: weak.content });
+  });
+
+  it.each([
+    { media_type: 1 }, { fids: ["9"] }, { url_objects: [{}] }, { source_msg: {} },
+    { source_msg_id: "0" }, { group_chat_xinfo: { source_mid: "oops" } },
+    { annotations: { source_msg_id: -1 } }, { recall_status: 1 }, { content: "" },
+    { time: response.time + 1 }, { from_user: { screen_name: "Sam" } },
+    { content: quote(text, "different") }, { content: quote("other", "Thanks") },
+  ])("withholds raw history for conflicting or non-text evidence %j", async change => {
+    const changed = { ...response, ...change };
+    upstream([response], changed);
+    expect(await lookup()).not.toHaveProperty("rawText");
+    upstream([changed], response);
+    expect(await lookup()).not.toHaveProperty("rawText");
+  });
+
+  it("honors a verified outgoing receipt even when both payloads lack an ID", async () => {
+    const own = { ...response, from_uid: session.ownUserId };
+    rememberOutgoingQuote(getDatabase(), session.accountId, key, own.id, "55", session.ownUserId);
+    upstream([own], own);
+    const result = await lookup();
+    expect(result.messages[0].quote?.id).toBe("55");
+    expect(result).not.toHaveProperty("reason");
+  });
+
+  it("never explains a missing detail or a separately persisted relation", async () => {
+    upstream([response], null);
+    expect(await lookup()).not.toHaveProperty("reason");
+    upstream([response], { ...response, source_msg_id: "55" });
+    expect(await lookup()).not.toHaveProperty("reason");
+    upstream([response]);
+    const recovered = await lookup();
+    expect(recovered.messages[0].quote?.id).toBe("55");
+    expect(recovered).not.toHaveProperty("rawText");
+  });
 
   it.each(["@Alex thanks", "@Sam: thanks", "Thanks"])("ignores freely chosen mentions in %s", async words => {
     const reply = { ...response, content: bare(text, words), from_uid: "42" };

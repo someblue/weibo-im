@@ -492,7 +492,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
   const expected = [
     "baseline3 private4 group4 media2 history4 tools4 restore3",
     "live6", "fresh5 dock4 tray4 log3 check4 upgrade4", "entry3 session3 renew4 switch4",
-    "list5 read7 race4 body4 menu4 history5 load4 gap8 logs3 search8 trace4",
+    "list5 read7 race4 body4 menu5 history5 load4 gap8 logs3 search8 trace4",
     "edit6 paste6 undo3 attach4 original4 send5 partial6", "reply3 jump6 fallback4 like4",
     "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 sound6 mute4 local5 cloud6 special8 banner3",
     "export3 exclusions2 merge6 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",

@@ -2785,3 +2785,27 @@ it("serializes different reactions per row and ignores the same pending selectio
   expect(send.mock.calls.map(call => call[4])).toEqual(["good", "点赞"]);
   expect(controller.getSnapshot().conversations["group:101"].messages[0].reactions).toEqual(both);
 });
+
+it("holds read verification across a local recall and a late pre-recall poll", async () => {
+  const key = "group:101";
+  const view = () => controller.getSnapshot().conversations[key];
+  const original = view().messages.at(-1)!;
+  const recalled = { ...original, kind: "recalled" as const, isSelf: true, isRecalled: true, hasRecallArchive: true };
+  const pending = deferred<transport.PollResponse>();
+  vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+  await vi.advanceTimersByTimeAsync(4000);
+  const write = vi.spyOn(transport, "postRecall").mockResolvedValue({ state: "confirmed", message: recalled });
+  await Promise.all([controller.recallMessage("test-account", key, "1013", false),
+    controller.recallMessage("test-account", key, "1013", false)]);
+  expect(write).toHaveBeenCalledOnce();
+  const response = { ok: true as const, accountId: "test-account", conversationKey: key, upstream: upstreamOk } as const;
+  pending.resolve({ ...response, newMessages: [original] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view().messages.at(-1)).toEqual(recalled);
+  await controller.acknowledge();
+  expect(transport.postRead).not.toHaveBeenCalled();
+  vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...response, newMessages: [recalled] });
+  await vi.advanceTimersByTimeAsync(4000);
+  await controller.acknowledge();
+  expect(transport.postRead).toHaveBeenCalledOnce();
+});

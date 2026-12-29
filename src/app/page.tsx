@@ -12,6 +12,7 @@ import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { GroupSettings } from "@/components/im/GroupSettings";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
+import { RestoreOriginal } from "@/components/im/RecallFeedback";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { HistoryDialog } from "@/components/backup/HistoryDialog";
 import { backupRequest } from "@/components/backup/api";
@@ -47,6 +48,8 @@ export default function Home() {
   const [notification, setNotification] = useState<NotificationTarget | null>(null);
   const messageJumpRequest = useRef(0);
   const composer = useRef<ComposerActions>(null);
+  const [emptyDraft, setEmptyDraft] = useState(false);
+  const restoreOriginal = useCallback((text: string) => composer.current?.restore(text), []);
   const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
   const addToast = useCallback((toastData: Omit<HomeToast, "id">) => {
     const generatedId = "toast-" + ++nextToastId.current;
@@ -92,6 +95,7 @@ export default function Home() {
     retryActiveConversationMessages,
     retryContacts,
     sendMessage,
+    recallMessage,
     setLike,
     sessionChanged,
     previewSound,
@@ -252,7 +256,10 @@ export default function Home() {
           />
         }
       >
+        <RestoreOriginal.Provider value={emptyDraft ? restoreOriginal : null}>
         <MessagePane
+          onRecall={recallMessage}
+          recalls={activeState.recalls}
           key={paneKey}
           onReply={replyToMessage}
           onLike={selectedKey?.startsWith("group:") ? setLike : undefined}
@@ -291,8 +298,9 @@ export default function Home() {
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
+        </RestoreOriginal.Provider>
         {accountId && selectedKey && selectedContact && (
-          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+          <MessageComposer onEmptyChange={setEmptyDraft} ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
         )}
       </WorkspacePanels>
 

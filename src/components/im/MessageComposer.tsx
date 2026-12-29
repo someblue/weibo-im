@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref, type DragEvent, type FormEvent } from "react";
+import { useLayoutEffect, useEffect, useId, useImperativeHandle, useRef, useState, type Ref, type DragEvent, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, Send, X } from "lucide-react";
 import { quoteMessage } from "@/domain/im/message-quote";
@@ -31,10 +31,18 @@ interface MessageComposerProps {
   ref?: Ref<ComposerActions>;
   accountId: string;
   conversationKey: string;
+  onEmptyChange: (empty: boolean) => void;
   onSend: (message: SendMessageRequest) => Promise<void>;
 }
 
-export interface ComposerActions { reply(message: WeiboMessage): void }
+export interface ComposerActions {
+  reply(message: WeiboMessage): void;
+  restore(text: string): void;
+}
+
+function emptyDraft(draft: Draft) {
+  return !draft.text && !draft.attachments.length && !draft.quote && !draft.sending;
+}
 
 const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
 const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
@@ -80,7 +88,7 @@ function readEnterMode(): "send" | "newline" {
 }
 
 /** The host keys this component by account. Drafts stay in memory across conversation changes. */
-export function MessageComposer({ ref, accountId, conversationKey, onSend }: MessageComposerProps) {
+export function MessageComposer({ ref, accountId, conversationKey, onSend, onEmptyChange }: MessageComposerProps) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
   const editor = useRef<ComposerEditorHandle>(null);
@@ -103,7 +111,15 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
       ? previous.text.slice(previous.mention.length) : previous.text;
   }
 
+  const empty = emptyDraft(draft);
+  useLayoutEffect(() => onEmptyChange(empty), [empty, onEmptyChange]);
+
   useImperativeHandle(ref, () => ({
+    restore(text) {
+      if (!empty || pending.current.has(conversationKey)) return;
+      flushSync(() => edit(previous => emptyDraft(previous) ? { ...previous, text, error: undefined } : previous));
+      editor.current?.focus(true);
+    },
     reply(message) {
       if (pending.current.has(conversationKey)) return;
       const quote = quoteMessage(message);

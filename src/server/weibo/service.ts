@@ -369,3 +369,42 @@ export async function markConversationRead(
 
   verifyReadSuccess(payload);
 }
+
+/** Only a matching receipt authorizes a local tombstone. Never retry this POST. */
+export async function recallText(cookie: string, key: ConversationKey, mid: string) {
+  const [kind, id] = key.split(":");
+  const gid = kind === "group" ? id : undefined;
+  const path = gid ? "groupchat" : "2/direct_messages";
+  const form = new URLSearchParams({ source: "209678993" });
+  if (gid) {
+    form.set("gid", gid);
+    form.set("mid", mid);
+  } else form.set("id", mid);
+  let ambiguous = false;
+  const payload = await fetchUpstreamJson(`https://api.weibo.com/webim/${path}/recall.json`, cookie, 8000, form,
+    async response => parseMessageJson(await response.text(), () => { ambiguous = true; })) as Record<string, unknown>;
+  if (ambiguous || !payload || typeof payload !== "object") return { state: "pending" } as const;
+  const reason = [payload.error, payload.msg, payload.message, payload.error_msg, payload.errmsg, payload.info]
+    .find(value => typeof value === "string" && value.trim());
+  if (typeof reason === "string" && /只能撤销三分钟之内的消息|无法撤回超过\s*3\s*分钟的消息|recall msg not allowed, over 3 mins/i.test(reason)) {
+    return { state: "expired" } as const;
+  }
+  try {
+    checkBusinessError(payload);
+  } catch (error) {
+    if (error instanceof SessionExpiredError) return { state: "rejected", reason: "登录已失效" } as const;
+    // Never forward arbitrary upstream text (it may echo credentials or request data).
+    const safe = typeof reason === "string" && /^[\u3400-\u9fff，。！、 ]{1,60}$/.test(reason) ? reason : undefined;
+    return { state: "rejected", reason: safe } as const;
+  }
+  const receipt = (gid ? payload.info : payload) as Record<string, unknown> | undefined;
+  if (payload.ok === false || payload.ok === 0 ||
+      (receipt?.mid != null && referenceId(receipt.mid) !== mid) ||
+      (!gid && receipt?.recipient_id != null && referenceId(receipt.recipient_id) !== id) ||
+      (gid && (payload.result !== true || referenceId(receipt?.gid) !== gid)) ||
+      (!gid && (payload.result !== undefined || payload.code !== undefined)) ||
+      referenceId(receipt?.id) !== mid || typeof receipt?.recall_text !== "string" || !receipt.recall_text.trim()) {
+    return { state: "pending" } as const;
+  }
+  return { state: "confirmed", notice: receipt.recall_text } as const;
+}

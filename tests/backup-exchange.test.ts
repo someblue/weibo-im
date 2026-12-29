@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { exportArchive, openStaging, validateArchive } from "@/server/backup/archive";
+import { favoriteList, setFavorite } from "@/server/backup/favorites";
 import { historyPage, offlineResource } from "@/server/backup/history";
 import { mergeArchive } from "@/server/backup/merge";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
@@ -60,6 +61,8 @@ function seed(dir: string) {
     media_type: 5,
     fids: ["901", "902", "903"],
   });
+  setFavorite(account,thread,id(0),true);
+  setFavorite(account,thread,id(1),true);
   db.prepare(
     "update messages set original_json=raw_json,raw_json=?,is_recalled=1,quote_source_id=? where message_id=?",
   ).run(JSON.stringify({ id: id(1), type: 344 }), id(0), id(1));
@@ -109,7 +112,7 @@ it.each(["", "fixture-password"])("exchanges portable snapshots (%s)", async (pa
       mkdirSync(folder, { recursive: true });
       const exported = await exportArchive(zip, session, password, false, op);
       expect(exported).toMatchObject({
-        version: 2,
+        version: 3,
         count: 4,
         coverage: { original: 2, missing: 2 },
         losses: { preview: 1, core: 1, skipped: 1, offline: 2 },
@@ -151,6 +154,9 @@ it.each(["", "fixture-password"])("exchanges portable snapshots (%s)", async (pa
       expect(mergeArchive(stage, m, true, op).added).toBe(4);
       machine("destination");
       expect(mergeArchive(stage, m, true, op).unchanged).toBe(4);
+      expect(favoriteList(account)).toHaveLength(2);
+      expect(favoriteList(account).find(f => f.id === id(1))).toMatchObject({unavailable:"recalled"});
+      expect(JSON.stringify(favoriteList(account))).not.toContain("reply");
       expect(listRanges(account, thread)).toHaveLength(2);
       const list = (query: string) =>
         historyPage(account, { thread, target: null, before: null, query }).items;

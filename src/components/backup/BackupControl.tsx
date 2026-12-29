@@ -234,7 +234,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
               {backup && (
                 <>
                   <p>
-                    {backup.threads} 个会话 · {backup.count} 条消息 · 协议 v{backup.version}
+                    {backup.threads} 个会话 · {backup.count} 条消息 · 收藏 {backup.favorites ?? 0} 条 · 协议 v{backup.version}
                   </p>
                   {mode === "import" && (
                     <p>
@@ -281,6 +281,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
                     新增 {job.summary.added} · 补充 {job.summary.updated} · 重复 {job.summary.unchanged} ·
                     冲突 {job.summary.conflicts}
                   </p>
+                  {!!job.summary.skippedFavorites && <p>无法恢复 {job.summary.skippedFavorites} 条收藏变更（时间异常、消息缺失或冲突），保留本机状态。</p>}
                   {job.summary.examples.map((ex) => (
                     <p key={ex}>{ex}</p>
                   ))}

@@ -74,6 +74,7 @@ test("reconnects to the same export when a status response is lost", async ({ pa
   const jobId = "fixture-export";
   await page.route("**/api/backup", async (route) => {
     const { action, id } = route.request().postDataJSON();
+    if (action === "stars") return route.fulfill({ json: [] });
     actions.push(action);
     if (action === "export") {
       return route.fulfill({ json: { id: jobId, phase: "exporting", label: "正在读取" } });

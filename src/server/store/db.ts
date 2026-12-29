@@ -222,6 +222,23 @@ const MIGRATIONS: Migration[] = [
     `);
   },
   migrateSearchRevisions,
+  (db) => {
+    db.exec(`create table if not exists favorites (
+      account_id text not null, conversation_key text not null, message_id text not null,
+      changed integer not null, active integer not null, sender text not null, sent integer not null,
+      unavailable text, primary key(account_id, conversation_key, message_id)
+    ) without rowid`);
+    if (!db.prepare("select 1 from pragma_table_info('messages') where name='is_recalled'").get()) return;
+    db.exec(`create trigger if not exists favorite_recall after update of is_recalled on messages
+      when new.is_recalled=1 begin
+      update favorites set unavailable='recalled' where account_id=new.account_id
+        and conversation_key=new.conversation_key and message_id=new.message_id;
+    end;
+    create trigger if not exists favorite_deleted after delete on messages begin
+      update favorites set unavailable=coalesce(unavailable,'deleted') where account_id=old.account_id
+        and conversation_key=old.conversation_key and message_id=old.message_id;
+    end;`);
+  },
 ];
 
 export function resolveDatabasePath(): string {

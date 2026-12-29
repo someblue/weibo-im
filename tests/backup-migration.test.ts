@@ -1052,3 +1052,73 @@ describe("backup boundaries", () => {
     }
   });
 });
+
+it.each(["","only-for-test"])("merges favorite changes by time, never revives a cancellation (%s)",async password=>{
+  const {favoriteList,setFavorite}=await import("@/server/backup/favorites");
+  const account=session.accountId;
+  save(a,"important");save(a,"unrelated",{},"uid:999");
+  setFavorite(account,key,a,true);setFavorite("uid:999",key,a,true);
+  const zip=path.join(root,"stars.zip");
+  rememberDirectory(path.join(root,"private-downloads"));
+  writeFileSync(path.join(root,"weibo-im.display-scale"),"140");
+  const backup=await exportArchive(zip,session,password,false,op);
+  expect(backup.favorites).toHaveLength(1);
+  expect(JSON.stringify(backup)).not.toMatch(/private-downloads|display-scale|save-directory|uid:999/);
+  machine("other");
+  const stage=openStaging(":memory:");
+  try{
+    const m=await validateArchive(zip,stage,account,password,op);
+    expect(mergeArchive(stage,m,false,op).skippedFavorites).toBe(0);
+    expect(favoriteList(account)).toEqual([]);
+    mergeArchive(stage,m,true,op);
+    expect(favoriteList(account)).toMatchObject([{text:"important"}]);
+    setFavorite(account,key,a,false);
+    mergeArchive(stage,m,true,op);
+    expect(favoriteList(account)).toEqual([]);
+    const item=m.favorites![0];
+    const cancelled=Number(getDatabase().prepare("select changed from favorites").get()?.changed);
+    item.changed=cancelled;
+    mergeArchive(stage,m,true,op);
+    expect(favoriteList(account)).toEqual([]);
+    item.changed=Date.now()+86400000;
+    expect(mergeArchive(stage,m,false,op).skippedFavorites).toBe(1);
+    mergeArchive(stage,m,true,op);
+    expect(favoriteList(account)).toEqual([]);
+    setFavorite(account,key,a,true);
+    item.changed=Number(getDatabase().prepare("select changed from favorites").get()?.changed);
+    item.active=false;
+    mergeArchive(stage,m,true,op);
+    expect(favoriteList(account)).toEqual([]);
+  }finally{stage.close();}
+});
+
+it("reads a v2 ZIP without changing local favorites",async()=>{
+  const {favoriteList,setFavorite}=await import("@/server/backup/favorites");
+  save(a,"old history");
+  const zip=path.join(root,"old.zip");
+  await exportArchive(zip,session,"",false,op);
+  const reader=new ZipReader(new BlobReader(new Blob([readFileSync(zip)])));
+  const writer=new ZipWriter(new BlobWriter(),{useWebWorkers:false});
+  for(const entry of await reader.getEntries()){
+    if(entry.directory)continue;
+    const blob=await entry.getData(new BlobWriter());
+    if(entry.filename==="manifest.json"){
+      const manifest=JSON.parse(await blob.text());
+      manifest.version=2;
+      delete manifest.favorites;
+      await writer.add(entry.filename,new TextReader(JSON.stringify(manifest)));
+    }else await writer.add(entry.filename,new BlobReader(blob));
+  }
+  await reader.close();
+  writeFileSync(zip,Buffer.from(await (await writer.close()).arrayBuffer()));
+  machine("upgrade");
+  save(b,"keep");
+  setFavorite(session.accountId,key,b,true);
+  const stage=openStaging(":memory:");
+  try{
+    const manifest=await validateArchive(zip,stage,session.accountId,"",op);
+    expect(manifest.version).toBe(2);
+    expect(mergeArchive(stage,manifest,true,op).added).toBe(1);
+    expect(favoriteList(session.accountId)).toMatchObject([{id:b,text:"keep"}]);
+  }finally{stage.close();}
+});

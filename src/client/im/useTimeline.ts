@@ -82,10 +82,10 @@ function readingWindow(rows: WeiboMessage[], changes: Changes, target: WindowTar
 /** The tail remains owned by live sync. A reader can visit another continuous
  * interval without changing that tail, its cursor, or the search corpus. */
 export function useTimeline(accountId: string, key: string | null, live: WeiboMessage[], hasOlder: boolean,
-  reconcileSearchWindow: ReconcileSearchWindow, filter?: BannerFilter, verifyHistoryMoves = false) {
+  reconcileSearchWindow: ReconcileSearchWindow, filter?: BannerFilter, verifyHistoryMoves = false, initialPage?: TimelinePage) {
   const [visitedHead, setVisitedHead] = useState<string | undefined>();
   const latestId = live.length ? getMessageId(live[live.length - 1]) : undefined;
-  const [page, setPage] = useState<TimelinePage | null>(null);
+  const [page, setPage] = useState<TimelinePage | null>(initialPage ?? null);
   const [stack, setStack] = useState<Frame[]>([]);
   // Popping the last frame still leaves unverified cached neighbours. This
   // pane is keyed by account and conversation, including after search closes.

@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberDuration, rememberThumbnail } from "@/client/im/favorite-preview";
 import { Play, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -10,7 +11,8 @@ interface VideoInfo {
   height: number | null;
 }
 
-export function MessageVideo({ fid, posterUrl, fileAction }: {
+export function MessageVideo({ fid, posterUrl, fileAction, cacheKey }: {
+  cacheKey:string;
   fid: string;
   posterUrl?: string;
   fileAction: ReactNode;
@@ -27,12 +29,15 @@ export function MessageVideo({ fid, posterUrl, fileAction }: {
       .then(async response => {
         if (response.ok) {
           const result: VideoInfo = await response.json();
-          if (!request.signal.aborted) setInfo(result);
+          if (!request.signal.aborted) {
+            if (result.duration) rememberDuration(cacheKey,result.duration);
+            setInfo(result);
+          }
         }
       })
       .catch(() => { /* The poster and play button also work without metadata. */ });
     return () => request.abort();
-  }, [src]);
+  }, [src,cacheKey]);
 
   const ratio = info?.width && info.height ? info.width / info.height : null;
   const seconds = info?.duration ? Math.ceil(info.duration) : null;
@@ -43,7 +48,7 @@ export function MessageVideo({ fid, posterUrl, fileAction }: {
         style={ratio ? { width: Math.min(264, 240 * ratio), aspectRatio: ratio } : undefined}>
         {poster && !posterFailed ? (
           // eslint-disable-next-line @next/next/no-img-element -- private poster from the Weibo image proxy
-          <img src={poster} alt="" loading="lazy" onError={() => setPosterFailed(true)}
+          <img src={poster} onLoad={event=>rememberThumbnail(cacheKey,event.currentTarget)} alt="" loading="lazy" onError={() => setPosterFailed(true)}
             className={ratio ? "absolute inset-0 size-full object-contain" : "block max-h-60 max-w-60 object-contain"} />
         ) : !ratio && <span className="block aspect-video w-48" />}
         <span className="absolute inset-0 grid place-items-center">

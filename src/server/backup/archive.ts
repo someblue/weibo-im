@@ -10,6 +10,7 @@ import {
 } from "@zip.js/zip.js";
 import { getDatabase, resolveDatabasePath } from "@/server/store/db";
 import type { ServerSession } from "@/server/weibo/session";
+import { favoriteRecords } from "./favorites";
 import { version } from "../../../package.json";
 import {
   limits,
@@ -94,6 +95,7 @@ export async function exportArchive(
       losses,
       format: FORMAT,
       version: VERSION,
+      favorites: favoriteRecords(db, session.accountId),
       account: session.accountId,
       exportedAt: new Date().toISOString(),
       source: { platform: process.platform, version },
@@ -361,12 +363,15 @@ export async function validateArchive(
       new TextDecoder("utf-8", { fatal: true }).decode(await extract(header, password, op)),
     );
     if (raw?.format !== FORMAT) invalid("不是微博聊天备份");
-    if (raw.version !== VERSION && raw.version !== 1)
-      invalid("不支持此备份协议，当前支持 v1 和 v2，请升级客户端");
+    if (raw.version !== VERSION && raw.version !== 2 && raw.version !== 1)
+      invalid("不支持此备份协议，当前支持 v1、v2 和 v3，请升级客户端");
     const manifest = manifestSchema.parse(raw);
+    if (manifest.version < 3) delete manifest.favorites;
+    else if (!manifest.favorites || new Set(manifest.favorites.map(f => f.key + "/" + f.id)).size !== manifest.favorites.length)
+      invalid("缺少收藏清单或存在重复收藏");
     const losses = emptyLosses();
     const omitted = new Set<string>();
-    if (manifest.version === VERSION && (!manifest.losses || !manifest.omissions))
+    if (manifest.version >= 2 && (!manifest.losses || !manifest.omissions))
       invalid("缺少备份异常摘要");
     for (const item of manifest.omissions ?? []) {
       if (omitted.has(item.key)) invalid("重复的异常记录");
@@ -488,7 +493,7 @@ export async function validateArchive(
       )
     )
       invalid("清单统计或引用不一致");
-    if (manifest.version === VERSION && !isDeepStrictEqual(manifest.losses, losses))
+    if (manifest.version >= 2 && !isDeepStrictEqual(manifest.losses, losses))
       invalid("异常摘要与记录不一致");
     manifest.losses = losses;
     if (manifest.version === 1)

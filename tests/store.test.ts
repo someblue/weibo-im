@@ -24,8 +24,8 @@ import {
   replaceContactsSnapshot,
   resetStoreForTests,
   resolveDatabasePath,
-  searchPreservedText,
-  searchPreservedTextAsync,
+  searchBodyCandidates,
+  searchBodyCandidatesAsync,
   selectMessageWindow,
   storeGlobals,
   updateAgentSession,
@@ -63,14 +63,14 @@ describe("store schema", () => {
     const snapshot = record("101", { rawJson: '{"id":"101","text":"摘要"}', bodyText: "摘要" });
     upsertMessageSnapshot(ACCOUNT, KEY, snapshot, 1);
     expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(true);
-    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(1);
+    expect(searchBodyCandidates(ACCOUNT, "摘要", KEY, 10)).toHaveLength(1);
     getDatabase().prepare("insert into group_banner_filters(account_id,group_id,settings) values(?,?,?)")
       .run(ACCOUNT, "101", JSON.stringify({ enabled: true, keys: ["known:join"] }));
-    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
+    expect(searchBodyCandidates(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
     upsertMessages(ACCOUNT, KEY, [record("101")], 2);
     expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(false);
-    expect(searchPreservedText(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
-    expect(searchPreservedText(ACCOUNT, "message-101", KEY, 10)).toHaveLength(1);
+    expect(searchBodyCandidates(ACCOUNT, "摘要", KEY, 10)).toHaveLength(0);
+    expect(searchBodyCandidates(ACCOUNT, "message-101", KEY, 10)).toHaveLength(1);
     upsertMessageSnapshot(ACCOUNT, KEY, snapshot, 3);
     expect(selectMessageWindow(ACCOUNT, KEY, null, 1)[0].summaryOnly).toBe(false);
   });
@@ -220,7 +220,7 @@ describe("file backed database", () => {
       1700000000
     );
 
-    const hits = await searchPreservedTextAsync(ACCOUNT, "异步搜索专用词", null, 10);
+    const hits = await searchBodyCandidatesAsync(ACCOUNT, "异步搜索专用词", null, 10);
     expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
   });
 
@@ -604,19 +604,19 @@ describe("local search", () => {
     );
     upsertMessages(ACCOUNT, "dm:303", [record("20", { bodyText: "另一个会话的会议纪要" })], 3);
 
-    expect(searchPreservedText(ACCOUNT, "会议纪要", null, 10).map((hit) => hit.messageId)).toEqual([
+    expect(searchBodyCandidates(ACCOUNT, "会议纪要", null, 10).map((hit) => hit.messageId)).toEqual([
       "20",
       "10",
     ]);
-    expect(searchPreservedText(ACCOUNT, "会议纪要", KEY, 10).map((hit) => hit.messageId)).toEqual(["10"]);
+    expect(searchBodyCandidates(ACCOUNT, "会议纪要", KEY, 10).map((hit) => hit.messageId)).toEqual(["10"]);
   });
 
   it("treats LIKE wildcards in the query as literal characters", () => {
     upsertMessages(ACCOUNT, KEY, [record("10", { bodyText: "百分之五十" })], 1);
     upsertMessages(ACCOUNT, KEY, [record("20", { bodyText: "折扣 50% off" })], 1);
 
-    expect(searchPreservedText(ACCOUNT, "%", null, 10).map((hit) => hit.messageId)).toEqual(["20"]);
-    expect(searchPreservedText(ACCOUNT, "_", null, 10)).toHaveLength(0);
+    expect(searchBodyCandidates(ACCOUNT, "%", null, 10).map((hit) => hit.messageId)).toEqual(["20"]);
+    expect(searchBodyCandidates(ACCOUNT, "_", null, 10)).toHaveLength(0);
   });
 });
 

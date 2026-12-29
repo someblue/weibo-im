@@ -2,7 +2,8 @@ import { lookupQuote } from "@/server/im/quote-lookup";
 import { applyBannerFilters, saveBannerFilter } from "@/server/im/banner-filter";
 import { emptyBannerFilter } from "@/domain/im/banner-filter";
 import { normalizeMessage } from "@/server/weibo/normalize";
-import { cachedHistory, traceHistory, archiveGroupPage } from "@/server/im/history";
+import { groupReplyDivider } from "@/domain/im/message-quote";
+import { cachedHistory, traceHistory, archiveGroupPage, toUpsert } from "@/server/im/history";
 import { historyRequest } from "@/server/im/history-queue";
 import fs from "node:fs";
 import os from "node:os";
@@ -378,6 +379,25 @@ describe("latest page read-through", () => {
     expect(result.hasMore).toBe(true);
     expect(countMessages(SESSION.accountId, KEY)).toBe(2);
     expect(upstream.messageCalls().length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("counts only visible body matches across batches, even with tied IDs in other conversations", async () => {
+    const id = "9007199254740993";
+    const save = (key: string, text: string) => upsertMessages(SESSION.accountId, key,
+      [toUpsert({ id, time: 1700000000, text })], 1);
+    const needle = "Budget_50%";
+    save(KEY, "old draft");
+    save(KEY, needle);
+    for (let i = 0; i < 40; i++) {
+      save("group:" + (200 + i), "「" + needle + groupReplyDivider + "other reply");
+    }
+    const params = { query: "budget_50%", conversationKey: null, count: 1 };
+    for (const search of [searchMessages, searchMessagesAsync]) {
+      expect(await search(SESSION, params)).toMatchObject([
+        { conversationKey: KEY, message: { id, text: needle } },
+      ]);
+      expect(await search(SESSION, { ...params, query: "old draft" })).toEqual([]);
+    }
   });
 
   it("keeps group activity visible in history, polls and stored search", async () => {

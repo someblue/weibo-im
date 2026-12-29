@@ -50,8 +50,12 @@ function fallbackFilename(target: URL): string {
 
 /** Prevent a hostile upstream header from choosing a path, an empty name, or a response header. */
 export function safeFilename(contentDisposition: string | null, fallback: string): string {
-  const encoded = contentDisposition?.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
-  const plain = contentDisposition?.match(/filename\s*=\s*(?:"([^"]*)"|([^;\s]*))/i);
+  // Only match complete parameters, never x-filename or text inside another quoted value.
+  const parameters = contentDisposition?.match(/(?:[^;"]|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  const encoded = parameters.find(value => /^\s*filename\*\s*=/i.test(value))
+    ?.match(/^\s*filename\*\s*=\s*UTF-8''(\S+)\s*$/i)?.[1];
+  const plain = parameters.find(value => /^\s*filename\s*=/i.test(value))
+    ?.match(/^\s*filename\s*=\s*(?:"([^"]*)"|([^\s"]*))\s*$/i);
   const decodePercentEncoding = (value: string, maximumPasses: number): string => {
     let decoded = value;
     for (let pass = 0; pass < maximumPasses && /%[0-9a-f]{2}/i.test(decoded); pass += 1) {
@@ -198,7 +202,12 @@ async function openFileResponse(
     response.destroy();
     throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
   }
-  if (contentType === "text/html" || contentType === "application/xhtml+xml") {
+  // A redirect may suggest a name even when the final response is a login or error page.
+  // Only trust an explicit attachment on the same response that supplies the HTML bytes.
+  const isHtml = contentType === "text/html" || contentType === "application/xhtml+xml";
+  const disposition = isHtml ? response.headers["content-disposition"] : contentDisposition;
+  const filename = safeFilename(disposition ?? null, fallback);
+  if (isHtml && (!/^\s*attachment\s*;/i.test(disposition ?? "") || !/\.html?$/i.test(filename))) {
     response.destroy();
     throw new UpstreamProtocolError("Remote response is not a downloadable file");
   }
@@ -215,7 +224,7 @@ async function openFileResponse(
     response,
     byteLength,
     contentType: contentType || "application/octet-stream",
-    filename: safeFilename(contentDisposition, fallback),
+    filename,
   };
 }
 

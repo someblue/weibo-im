@@ -11,6 +11,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
+import { offlineResource } from "@/server/backup/history";
 import {
   revealRecordedAttachment,
   runFileManager,
@@ -106,6 +107,63 @@ describe("desktop save as", () => {
     return { target, selected, defaults };
   }
   const save = (messageId = "9201") => saveRoute(saveRequest({ action: "saveAs", messageId }));
+  const inspect = () => metadataRoute(new NextRequest("http://localhost/api/file?url=" + encodeURIComponent(attachment)));
+
+  it.each([
+    ["a.html", 'attachment; filename="a.html"', "text/html; charset=UTF-8", false],
+    ["报告.HTM", "Attachment; filename*=UTF-8''%E6%8A%A5%E5%91%8A.HTM", "text/html", true],
+    ["b.html", "attachment; filename=b.html", "application/xhtml+xml", false],
+  ] as const)("saves HTML attachment %s byte-for-byte without serving it inline", async (filename, disposition, type, redirect) => {
+    const target = path.join(setup().selected, filename);
+    dialog.mockResolvedValueOnce(target);
+    const bytes = Buffer.from("<p>合成附件</p>\r\n");
+    for (let i = 0; i < 2; i++) {
+      if (redirect) requestMock.mockResolvedValueOnce(new Response(null, {
+        status: 302, headers: { location: "https://wx3.sinaimg.cn/large/file" },
+      }));
+      requestMock.mockResolvedValueOnce(new Response(bytes, { headers: {
+        "content-type": type, "content-disposition": disposition, "content-length": String(bytes.length),
+      } }));
+    }
+    const metadata = await inspect();
+    const saved = await save();
+    expect([metadata.status, saved.status]).toEqual([200, 200]);
+    for (const response of [metadata, saved]) {
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(await response.json()).toMatchObject({ ok: true, file: { filename, byteLength: bytes.length } });
+    }
+    expect(readFileSync(target)).toEqual(bytes);
+    expect(store.getDownloadedFile("9201", attachment)?.filename).toBe(filename);
+  });
+
+  it.each([
+    ["login page", "", false],
+    ["inline", "inline; filename=a.html", false],
+    ["missing name", "attachment", false],
+    ["other file", "attachment; filename=a.pdf", false],
+    ["unrelated parameter", "attachment; x-filename=a.html", false],
+    ["quoted parameter", 'attachment; note="fake; filename=a.html"; filename=a.pdf', false],
+    ["preferred name", "attachment; filename=a.html; filename*=UTF-8''a.pdf", false],
+    ["redirect to login page", "", true],
+  ] as const)("rejects HTML responses for %s even when saving as HTML", async (_, disposition, redirect) => {
+    const target = path.join(setup().selected, "chosen.html");
+    writeFileSync(target, "keep");
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(true);
+    for (let i = 0; i < 2; i++) {
+      if (redirect) requestMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: {
+        location: "https://wx3.sinaimg.cn/large/a.html", "content-disposition": "attachment; filename=a.html",
+      } }));
+      const headers = new Headers({ "content-type": "text/html" });
+      if (disposition) headers.set("content-disposition", disposition);
+      requestMock.mockResolvedValueOnce(new Response("<p>Login required</p>", { headers }));
+    }
+    for (const response of [await inspect(), await save()]) {
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: { code: "PROTOCOL_ERROR" } });
+    }
+    expect(readFileSync(target, "utf8")).toBe("keep");
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+  });
 
   it("rejects stale account metadata, download and reveal before accessing a file", async () => {
     setup();
@@ -292,6 +350,16 @@ describe("desktop save as", () => {
 });
 
 describe("file attachment download boundary", () => {
+  it("serves offline HTML bytes only as a sandboxed binary attachment", () => {
+    const digest = "a".repeat(64);
+    store.getDatabase().prepare("insert into backup_blobs values(?,?,?)").run("uid:9001", digest, Buffer.from("<p>file</p>"));
+    const { headers } = offlineResource("uid:9001", digest);
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    expect(headers.get("content-disposition")).toBe("attachment");
+    expect(headers.get("x-content-type-options")).toBe("nosniff");
+    expect(headers.get("content-security-policy")).toContain("sandbox");
+  });
+
   it("accepts only the authenticated attachment endpoint and its public Sina CDN redirect", () => {
     expect(validateFileUrl(attachment).category).toBe("authenticated-file");
     expect(validateFileRedirectUrl("https://wx3.sinaimg.cn/large/archive.rar").category).toBe("public-file");

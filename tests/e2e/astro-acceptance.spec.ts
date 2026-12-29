@@ -78,6 +78,7 @@ test("READ-05 verified: old acknowledgement leaves a new arrival unread until se
   await page.route("**/api/weibo/read", async route => {
     if (route.request().postDataJSON().id !== "101") return route.fallback();
     attempts += 1;
+    expect(route.request().postDataJSON().latestId).toBe(attempts === 1 ? "1003" : "1004");
     await (attempts === 1 ? initial.promise : following.promise);
     await route.fulfill({ json: { ok: true, accountId: "test-account", conversationKey: "group:101" } });
   });

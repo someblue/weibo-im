@@ -16,7 +16,7 @@ import {
   normalizeMessage,
   quoteSourceId,
 } from "@/server/weibo/normalize";
-import { parseMessageContent } from "@/domain/im/message-content";
+import { getMessageBodyText, parseMessageContent } from "@/domain/im/message-content";
 import { classifyMessage } from "@/domain/im/message-kind";
 import { fetchRawContacts } from "@/server/weibo/service";
 import { UpstreamProtocolError } from "@/server/weibo/errors";
@@ -53,8 +53,8 @@ import {
   replaceContactsSnapshot,
   runInTransaction,
   upsertMessageSnapshot,
-  searchPreservedText,
-  searchPreservedTextAsync,
+  searchBodyCandidates,
+  searchBodyCandidatesAsync,
   selectMessageWindow,
   storeGlobals,
   tryMessageOrdFromId,
@@ -744,41 +744,45 @@ export interface SearchMessagesParams {
   count: number;
 }
 
-function visibleSearchHits(rows: StoredMessageHit[], ownUserId?: string): SearchHit[] {
+// Match SQLite LIKE's ASCII case folding without interpreting wildcards.
+function foldSearchText(text: string) {
+  return text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+}
+
+function localSearch(session: ServerSession, { query, conversationKey, count }: SearchMessagesParams) {
+  adoptCookieNamespaces(session.accountId);
   const hits: SearchHit[] = [];
-  for (const row of rows) {
-    const message = visibleMessage(row, ownUserId);
-    if (message) hits.push({ conversationKey: row.conversationKey as ConversationKey, message });
-  }
-  return hits;
+  const needle = foldSearchText(query);
+  const batchSize = Math.max(32, count);
+  let before: StoredMessageHit | undefined;
+  return {
+    hits,
+    args: () => [session.accountId, query, conversationKey, batchSize, before] as const,
+    accept(rows: StoredMessageHit[]) {
+      for (const row of rows) {
+        const message = visibleMessage(row, session.ownUserId);
+        if (!message || !foldSearchText(getMessageBodyText(message)).includes(needle)) continue;
+        hits.push({ conversationKey: row.conversationKey as ConversationKey, message });
+        if (hits.length === count) return true;
+      }
+      before = rows.at(-1);
+      return rows.length < batchSize;
+    },
+  };
 }
 
 /** Local-only substring search; it never touches upstream (ADR-0003 HTTP table). */
-export function searchMessages(
-  session: ServerSession,
-  params: SearchMessagesParams
-): SearchHit[] {
-  adoptCookieNamespaces(session.accountId);
-  const hits = searchPreservedText(
-    session.accountId,
-    params.query,
-    params.conversationKey,
-    params.count
-  );
-  return visibleSearchHits(hits, session.ownUserId);
+export function searchMessages(session: ServerSession, params: SearchMessagesParams): SearchHit[] {
+  const search = localSearch(session, params);
+  while (true) {
+    if (search.accept(searchBodyCandidates(...search.args()))) return search.hits;
+  }
 }
 
 /** API variant that keeps large file-backed SQLite scans off the Node event loop. */
-export async function searchMessagesAsync(
-  session: ServerSession,
-  params: SearchMessagesParams
-): Promise<SearchHit[]> {
-  adoptCookieNamespaces(session.accountId);
-  const hits = await searchPreservedTextAsync(
-    session.accountId,
-    params.query,
-    params.conversationKey,
-    params.count
-  );
-  return visibleSearchHits(hits, session.ownUserId);
+export async function searchMessagesAsync(session: ServerSession, params: SearchMessagesParams): Promise<SearchHit[]> {
+  const search = localSearch(session, params);
+  while (true) {
+    if (search.accept(await searchBodyCandidatesAsync(...search.args()))) return search.hits;
+  }
 }

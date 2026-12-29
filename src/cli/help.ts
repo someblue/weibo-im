@@ -148,7 +148,10 @@ ${EXIT_STATUS}
 export const SEARCH_USAGE = "Usage: weibo-im search <query> [--key <group:id|dm:id>] [--count N]";
 
 export const SEARCH_HELP = `Substring search over the history the app has already stored locally. This never
-reaches Weibo, so it only finds messages that were fetched at some point.
+reaches Weibo. Search matches the current local message body shown in the results.
+After an edit, only the updated text matches. For recalled messages, search uses
+the body saved before recall, if available. The table may shorten long messages.
+Use --json for the full text and the recalled flag.
 
 ${SEARCH_USAGE}
 

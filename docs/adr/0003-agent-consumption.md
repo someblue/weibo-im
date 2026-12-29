@@ -159,7 +159,7 @@ contacts():
 | `GET /api/weibo/messages?id&isGroup&maxMid&count` | 读穿历史；参数不变；新增 `ok`、`upstream`，删除 `source` |
 | `GET /api/weibo/poll?activeId&isGroup&sinceTime` | 保留给 UI，内部即 latest page 读穿；`sinceTime` 仅校验、不参与过滤 |
 | `POST /api/weibo/read` | 保留给 UI；删除 `Origin` 校验 |
-| `GET /api/weibo/search?q&key&count` | 本地子串搜索（`LIKE`，只查 `preserved_text`），不访问上游 |
+| `GET /api/weibo/search?q&key&count` | 本地子串搜索（#111 起按当前展示正文匹配，更正后查新文，撤回后查留存正文，D5 留存规则不变），不访问上游 |
 | `GET /api/avatar?url` | 不变 |
 | `GET /api/desktop/health` | 不变，去 token；响应不带 `ok` |
 | `GET /api/agent/agents?refresh=1` | 探测结果，缓存按 agent id + adapter version |

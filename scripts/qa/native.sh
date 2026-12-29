@@ -9,8 +9,8 @@ offline=false
 for flag in "$@"; do
   case "$flag" in
     --offline) args=--offline; offline=true ;;
-    --pair|--build-only|--hold) ;;
-    *) echo 'usage: bash scripts/qa/native.sh [--pair] [--offline] [--build-only|--hold]' >&2; exit 2 ;;
+    --pair|--build-only|--hold|--foreground) ;;
+    *) echo 'usage: bash scripts/qa/native.sh [--pair] [--offline] [--build-only|--hold|--foreground]' >&2; exit 2 ;;
   esac
 done
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -22,6 +22,8 @@ qa="$PWD/scripts/qa"
 work=$(mktemp -d "${TMPDIR:-/tmp}/im-native.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
 trap 'rm -r -- "$work"' EXIT
+rustc --edition=2021 --test "$qa/foreground.rs" -o "$work/foreground-test"
+"$work/foreground-test" >&2
 free=$(df -Pk "$work" | awk 'END {print $4}')
 echo "available KiB: $free" >&2
 (( free >= 16777216 )) || { echo 'Need 16 GiB available for a cold build' >&2; exit 2; }

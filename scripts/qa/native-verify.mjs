@@ -105,6 +105,26 @@ async function waitReady(s) {
   throw Error("Hidden page not ready");
 }
 
+// Keep the stdin pipe private to this parent. Never activate from redirected input.
+export async function foregroundCheck(terminal, closed, show) {
+  if (!terminal.isTTY) return false;
+  const input = createInterface({ input: terminal, terminal: false });
+  const stop = Promise.race([once(input, "close"), closed]);
+  let timeout;
+  try {
+    const [line] = await Promise.race([once(input, "line"), stop]);
+    if (line !== "show") return false;
+    show();
+    console.error("Press Enter to stop. Window closes after 120 seconds.");
+    await Promise.race([once(input, "line"), stop,
+      new Promise(resolve => { timeout = setTimeout(resolve, 120000); })]);
+    return true;
+  } finally {
+    clearTimeout(timeout);
+    input.close();
+  }
+}
+
 export async function verify(slots, revision, hold = false) {
   const evidence = [];
   try {
@@ -141,6 +161,15 @@ export async function verify(slots, revision, hold = false) {
       assert.notEqual(a.identifier, b.identifier);
       rejectCross(a, b);
       for (const result of evidence) result.crossTargetRefused = true;
+    }
+    if (slots[0].foreground) {
+      const s = slots[0];
+      console.error(revision, s.name, s.data, s.port, "After foreground handoff type show, otherwise Enter to stop.");
+      evidence[0].windowShown = await foregroundCheck(process.stdin, s.child.closed, () => {
+        checkOwner(s);
+        s.child.stdin.write("show\n");
+      });
+      if (evidence[0].windowShown) assert.match(s.child.messages, /QA window shown/);
     }
     if (hold) {
       console.error("Hidden QA ready", revision, slots.map(s => s.port), "Press Enter to stop.");

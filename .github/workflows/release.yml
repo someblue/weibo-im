@@ -62,7 +62,7 @@ jobs:
     name: Mac ${{ matrix.arch }}
     needs: [plan, version]
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - runner: macos-15
@@ -93,6 +93,14 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           test "$(node -p process.arch)" = "${{ matrix.node_arch }}"
+      - name: Cache release Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          prefix-key: desktop-release-v1-${{ matrix.runner }}-${{ matrix.arch }}
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium webkit
       - run: pnpm tauri:build

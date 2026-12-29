@@ -621,3 +621,62 @@ test("a quote inside a visited interval returns through each reading position", 
   await expect(page.getByTestId("message-501")).toBeInViewport();
   await expect(back).toHaveCount(0);
 });
+
+test("a chained quote stays in expanded history after latest, polling and re-entry", async ({ page }) => {
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    ...msg(i + 1, `row [${i + 1}]`),
+    quote: i > 0 && i < 4 ? { id: String(i), text: `row [${i}]`, sender: "Alex" } : undefined,
+  }));
+  const [first, target, middle, fourth] = rows;
+  const { saveMessages } = await setupDeterministicMocks(page, {
+    messagesMap: { "101": { ...envelope, messages: rows.slice(4), hasMore: true, nextCursor: "5" } },
+    historyMessagesMap: { "101": { ...envelope, messages: [first, middle, fourth], hasMore: false, nextCursor: "1" } },
+  });
+  const probes: string[] = [];
+  await page.route("**/api/weibo/quote-record?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    probes.push(params.get("messageId") + ":" + params.get("upstream"));
+    const messages = params.get("upstream") === "true" ? [target] : [];
+    saveMessages(envelope.conversationKey, messages);
+    return route.fulfill({ json: { ...envelope, ok: true, messages } });
+  });
+  await page.route("**/api/weibo/timeline?*", route => route.fulfill({ json: {
+    ...envelope, ok: true, page: { messages: rows, older: null, newer: null },
+  } }));
+
+  const top = () => page.getByRole("log").evaluate(element => { element.scrollTop = 0; });
+  const follow = async (id: number) => {
+    await page.getByTestId("message-" + id).getByTitle("定位原消息").click();
+    const source = page.getByTestId("message-" + (id - 1));
+    await expect(source).toBeInViewport();
+    await expect(source.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  };
+  const checkHistory = async () => {
+    await top();
+    await expect(page.getByTestId("message-1")).toBeInViewport();
+    await expect.poll(() => page.getByTestId(/^message-\d+$/).evaluateAll(elements =>
+      elements.map(element => element.getAttribute("data-testid")))).toEqual(rows.map(row => "message-" + row.id));
+  };
+  await page.goto("/");
+  await expect(page.getByTestId("message-24")).toBeInViewport();
+  await top();
+  await expect(page.getByTestId("message-1")).toBeAttached();
+  await expect(page.getByTestId("message-2")).toHaveCount(0);
+  await follow(4);
+  await follow(3);
+  await page.getByRole("button", { name: "回到最新" }).click();
+  await expect(page.getByTestId("message-24")).toBeInViewport();
+  await checkHistory();
+  await page.waitForResponse("**/api/weibo/poll?*");
+  await checkHistory();
+  await page.getByTestId("conversation-group-202").click();
+  await expect(page.getByTestId("message-24")).toHaveCount(0);
+  await page.getByTestId("conversation-group-101").click();
+  await expect(page.getByTestId("message-24")).toBeInViewport();
+  await checkHistory();
+  await follow(3);
+  expect(probes).toEqual(["2:false", "2:true"]);
+  await page.getByTestId("message-search-toggle").click();
+  await page.getByTestId("message-search-input").fill(target.content);
+  await expect(page.getByTestId("message-search-result")).toHaveAttribute("data-message-id", target.id);
+});

@@ -257,15 +257,16 @@ test("Checks and Backup exchange accept release metadata but never a mixed depen
   }
 });
 
-test("the three workflow filters cover every spec once and isolate PERF-01", () => {
+test("the four workflow filters cover every spec once and isolate PERF-01", () => {
   const yaml = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const script = yaml.split("      - name: Playwright ")[1].split("        run: |\n")[1].split("\n      # Keep")[0];
-  const filters = [1, 2, 3].map(shard => {
+  const filters = [1, 2, 3, 4].map(shard => {
     const args = execFileSync("bash", ["--norc", "-ec", 'pnpm() { printf "%s\\n" "$@"; }\n' + script], {
       env: { PATH: process.env.PATH, SHARD: String(shard) }, encoding: "utf8",
     }).trim().split("\n");
     const [command, files, ...options] = args;
     assert.equal(command, "test:e2e");
+    if (shard === 1) assert.equal(options.shift(), "--fully-parallel");
     assert.deepEqual(options, ["--grep-invert", "PERF-01:"]);
     return new RegExp(files, "i");
   });
@@ -274,6 +275,7 @@ test("the three workflow filters cover every spec once and isolate PERF-01", () 
   for (const file of specs) assert.equal(owners(file).length, 1, file);
   assert.deepEqual(owners("local-search.spec.ts"), [1]);
   assert.deepEqual(owners("quote-jump.spec.ts"), [2]);
-  assert.deepEqual(owners("new/subdir/example.spec.ts"), [3]);
+  assert.deepEqual(owners("agent-panel.spec.ts"), [3]);
+  assert.deepEqual(owners("new/subdir/example.spec.ts"), [4]);
   assert.match(yaml, /name: Isolated PERF-01\s+if: matrix.shard == 3\s+run: pnpm test:e2e --grep 'PERF-01:' --workers=1/);
 });

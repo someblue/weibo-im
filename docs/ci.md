@@ -13,9 +13,9 @@
 `checks-scope` 用[应用规则](../scripts/ci/checks-scope.mjs)核对同仓 PR 的原始差异和实际合并树。main push 逐段查第一父链。改名看两端，删除也查，无法确定就跑全量。两条路径都跑 CI、回归目录单测和发布说明校验。
 
 - **轻量**仅限 `docs/**`、`CHANGELOG.md`、`scripts/release/**`、`tests/desktop_promotion.py` 和纯版本调整的组合。`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 只允许替换 weibo-im 自身的三段数字版本，仍须通过版本一致性校验。`static` 跑离线发布单测，`E2E exempt` 明示豁免，无需安装前端依赖或浏览器。
-- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，功能用例分三片，每片两个 worker，按文件并发，同一 spec 内顺序执行。按 [#147 实测](https://github.com/someblue/weibo-im/actions/runs/52507048829) 将耗时长的文件分开，让它们尽早启动。第 1 片跑 history-pagination、local-search、notification-toast 和 original-image，第 2 片跑 agent-panel、quote-jump 和 weibo-im-p0，第 3 片接收其余文件（包括新增文件）。三片都排除 `PERF-01:`。第 3 片功能用例结束后，在同一 runner 上单独用一个 worker 跑 PERF-01，避免其他浏览器进程争抢 CPU。万条消息搜索仍须低于 2000 ms。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
+- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动四个独立 Ubuntu runner，每片两个 worker。根据 [#147](https://github.com/someblue/weibo-im/actions/runs/52507048829) 和 [三片预演](https://github.com/someblue/weibo-im/actions/runs/52521119305) 的耗时，搜索与翻页分开跑。第 1 片跑 local-search 和 notification-toast，用 `--fully-parallel` 让两个 worker 分担各自使用独立页面的用例。其余片按文件并发，同一 spec 内顺序执行。第 2 片跑 history-pagination、quote-jump 和 viewer-keyboard，第 3 片跑 agent-panel、file-download、group-notifications 和 weibo-im-p0，第 4 片接收其余文件（包括新增文件）。四片都排除 `PERF-01:`。第 3 片功能用例结束后，在同一 runner 上单独用一个 worker 跑 PERF-01，避免其他浏览器进程争抢 CPU。万条消息搜索仍须低于 2000 ms。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
 
-本地默认单 worker。在同一工作区复验时设置 `export CI=true`，依次设置 `SHARD=1`、`SHARD=2`、`SHARD=3`，每次执行 [Checks](../.github/workflows/ci.yml) 的 Playwright 步骤脚本，最后运行 `CI=true pnpm test:e2e --grep 'PERF-01:' --workers=1`。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。调整分片时给四条测试命令追加 `--list --reporter=list`，合并用例明细并排序，与未过滤的全量清单逐行比较，保留重复项以便发现重跑。
+本地默认单 worker。在同一工作区复验时设置 `export CI=true`，依次设置 `SHARD=1`、`SHARD=2`、`SHARD=3`、`SHARD=4`，每次执行 [Checks](../.github/workflows/ci.yml) 的 Playwright 步骤脚本，最后运行 `CI=true pnpm test:e2e --grep 'PERF-01:' --workers=1`。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起多个服务。调整分片时给五条测试命令追加 `--list --reporter=list`，合并用例明细并排序，与未过滤的全量清单逐行比较，保留重复项以便发现重跑。
 
 ## 合入顺序
 
@@ -69,7 +69,7 @@ node "$ENTRY" export "$BATCH" "$PLAN"
 
 ## Manager 如何核实互通
 
-[证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。检查名、作业 ID、实际平台和成功步骤必须齐全。Checks 按受测 SHA 核对静态步骤和三片执行记录，轻量则核对离线单测、豁免标记并重算差异。备份范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。收尾复读同头所有事件的运行索引，并按开放 PR 的每个头复读完整检查集。手动打包等额外检查的编号、应用、suite、名称、状态或结论变化时放弃本轮。
+[证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。检查名、作业 ID、实际平台和成功步骤必须齐全。Checks 按受测 SHA 核对静态步骤和四片执行记录，轻量则核对离线单测、豁免标记并重算差异。备份范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。收尾复读同头所有事件的运行索引，并按开放 PR 的每个头复读完整检查集。手动打包等额外检查的编号、应用、suite、名称、状态或结论变化时放弃本轮。
 
 核证使用本地 Git 中实际受测版本的两份工作流，文件内容必须与已审 Git blob 对应。工作流有改动须审过实际命令再同步更新核证依据。五作业历史仅限切换前主干 `ade329c3` 及其第一父链上使用同一已审旧版工作流的 push，不能用于开放 PR 或后续主干。核实轻量沿用时也逐跳复核应用。缺少实际合并对象或本地历史时重新取得可信对象并对账，不凭同名步骤放行。
 

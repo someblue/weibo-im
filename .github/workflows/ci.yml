@@ -102,8 +102,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.checks-scope.outputs.mode == 'light' && '[0]' || '[1,2,3]') }}
-    name: ${{ matrix.shard == 0 && 'E2E exempt' || format('E2E {0}/3', matrix.shard) }}
+        shard: ${{ fromJSON(needs.checks-scope.outputs.mode == 'light' && '[0]' || '[1,2,3,4]') }}
+    name: ${{ matrix.shard == 0 && 'E2E exempt' || format('E2E {0}/4', matrix.shard) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -131,21 +131,24 @@ jobs:
       - name: Install Chromium and system dependencies
         if: matrix.shard != 0
         run: pnpm exec playwright install --with-deps --only-shell chromium
-      - name: Playwright ${{ matrix.shard }}/3
+      - name: Playwright ${{ matrix.shard }}/4
         if: matrix.shard != 0
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          # Keep long specs on separate workers from the start. New files default to shard 3.
-          first='/tests/e2e/(history-pagination|local-search|notification-toast|original-image)\.spec\.ts$'
-          second='/tests/e2e/(agent-panel|quote-jump|weibo-im-p0)\.spec\.ts$'
+          # Split the long, page-isolated search cases across both workers. New files default to shard 4.
+          first='/tests/e2e/(local-search|notification-toast)\.spec\.ts$'
+          second='/tests/e2e/(history-pagination|quote-jump|viewer-keyboard)\.spec\.ts$'
+          third='/tests/e2e/(agent-panel|file-download|group-notifications|weibo-im-p0)\.spec\.ts$'
+          parallel=()
           case "$SHARD" in
-            1) files="$first" ;;
+            1) files="$first"; parallel=(--fully-parallel) ;;
             2) files="$second" ;;
-            3) files="^(?!.*($first|$second))" ;;
+            3) files="$third" ;;
+            4) files="^(?!.*($first|$second|$third))" ;;
             *) exit 1 ;;
           esac
-          pnpm test:e2e "$files" --grep-invert 'PERF-01:'
+          pnpm test:e2e "$files" "${parallel[@]}" --grep-invert 'PERF-01:'
       # Keep the timed search off the other Chromium worker's CPU budget.
       - name: Isolated PERF-01
         if: matrix.shard == 3

@@ -143,7 +143,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| notify.system | ab | ui:SettingsModal native:send_desktop_notification native:record_notification_diagnostic host:notification_delivery host:notification_diagnostics test:desktop-notifications +test:controller +test:history-upgrade +api:weibo/poll | 保持现状，失焦和关闭主窗时 B 各发 T，恢复后核本机提醒。另用 desktop-notifications 对照授权分支 | 对照 拒绝有说明，允许仅投递一次；按现有权限核通知与声音，可观察时核中心实际条数；后台实收；恢复无重复 | 现状、实收及可核的中心与声音结果，未能观察的效果单列 |
+| notify.system | ab | ui:SettingsModal native:send_desktop_notification native:record_notification_diagnostic native:take_notification_click host:notification_delivery host:notification_click host:notification_mac host:notification_diagnostics test:desktop-notifications +test:controller +test:history-upgrade +api:weibo/poll | 保持现状，失焦和关闭主窗时 B 各发 T，恢复后核本机提醒。同会话连发两条，切到其他会话后点击较早通知。另用 desktop-notifications 对照授权分支 | 对照 拒绝有说明，允许仅投递一次；按现有权限核通知与声音，可观察时核中心实际条数；后台实收；恢复无重复；点击唤起主窗并高亮较早消息，测试通知不跳转 | 现状、实收、定位及可核的中心与声音结果，未能观察的效果单列 |
 | notify.sound | mac/ab | host:message_sound native:message_sound_page native:message_sound | Mac 标准端冷启不试播，B 发首条并继续发 T。隔离件控制迟滞、坏音、撤回、切号、关声、重载和退出，恢复后重试 | 实收首条且提醒符合现状，应响且可听时首响一次；对照 声音慢或失败不拖正文、提醒与后续轮询；遮挡时不读；对照 声音命令仅授权正式 Mac 主窗的固定回环地址；对照 失效待播取消；对照 旧声回收不影响有余量的新声 | 冷启首条与后续时序，听感不可核单列未验，另存隔离负例及恢复结果 |
 | notify.mute | ab | ui:NotificationToast test:e2e/notification-toast | B 发普通消息和群标记，核本机当前静音策略。另用隔离输入切换免打扰、缩窄、滚动和关闭提醒 | 普通消息仍可读；本人不自提醒；对照 静音不报，允许时最新提醒和关闭按钮可见；对照 数值提及标识保留 | 当前实收、未读及隔离提醒结果 |
 | notify.local | ab | ui:DesktopReminderEditor ui:MemberPicker api:weibo/group-members test:group-notifications | 只读核 G 本机规则和重开状态。隔离件分轮选取、移除成员，切换静音、关键词和提及开关 | 对照 清空例外后普通消息静音；对照 仅指定成员和关键词命中提醒；对照 其他群及 B 不变；重开后本机原规则与开关保留；对照 提及按独立开关判定 | 本机初值回读、隔离命中和未命中次数 |

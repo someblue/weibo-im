@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { linkSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { access, open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,7 +16,7 @@ import {
   revealRecordedAttachment,
   runFileManager,
 } from "@/server/file-download/download-records";
-import { MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
+import { MAX_FILE_BYTES, safeFilename, suggestedFilename } from "@/server/file-download/service";
 import { decodeAttachment } from "@/server/file-download/raw-response";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
 import { fileIdentity } from "@/server/file-download/file-identity";
@@ -42,7 +42,7 @@ vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...fs, open: vi.fn(fs.open) };
+  return { ...fs, open: vi.fn(fs.open), access: vi.fn(fs.access) };
 });
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -101,6 +101,7 @@ afterEach(() => {
 describe("desktop save as", () => {
   function setup() {
     vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    vi.stubEnv("WEIBO_IM_DATA_DIR", temporaryDownloadDirectory());
     const selected = temporaryDownloadDirectory();
     const defaults = temporaryDownloadDirectory();
     const target = path.join(selected, "chosen (1) & \u4e00.mp4");
@@ -108,6 +109,99 @@ describe("desktop save as", () => {
   }
   const save = (messageId = "9201") => saveRoute(saveRequest({ action: "saveAs", messageId }));
   const inspect = () => metadataRoute(new NextRequest("http://localhost/api/file?url=" + encodeURIComponent(attachment)));
+
+  it("shares only confirmed choices across accounts and restarts, falling back without forgetting", async () => {
+    const { target, defaults, selected } = setup();
+    const next = temporaryDownloadDirectory();
+    vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", undefined);
+    vi.stubEnv("WEIBO_DESKTOP_DOWNLOAD_DIR", defaults);
+    const second = path.join(next, "next.txt");
+    dialog.mockResolvedValueOnce(target);
+    requestMock.mockResolvedValueOnce(new Response("video"));
+    expect((await save()).ok).toBe(true);
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", defaults);
+    store.resetStoreForTests();
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "9002");
+    dialog.mockResolvedValueOnce(null);
+    await save("other");
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", selected);
+    writeFileSync(second, "keep");
+    dialog.mockResolvedValueOnce(second).mockResolvedValueOnce(false);
+    expect(await (await save("other")).json()).toMatchObject({ download: { status: "cancelled" } });
+    expect(readFileSync(second, "utf8")).toBe("keep");
+    dialog.mockResolvedValueOnce(second).mockResolvedValueOnce(true);
+    requestMock.mockResolvedValueOnce(new Response("bad", { status: 502 }));
+    expect((await save("other")).ok).toBe(false);
+    dialog.mockResolvedValueOnce(path.join(next, "new.txt"));
+    requestMock.mockResolvedValueOnce(new Response("document"));
+    expect((await save("other")).ok).toBe(true);
+    expect(dialog.mock.calls.filter(([mode]) => mode === "choose").map(call => call[2]))
+      .toEqual([defaults, selected, selected, selected, selected]);
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "9001");
+    dialog.mockResolvedValue(null);
+    vi.mocked(access).mockRejectedValueOnce(Object.assign(new Error(), { code: "EACCES" }));
+    await save();
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", defaults);
+    await save();
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", next);
+    rmSync(next, { recursive: true });
+    await save();
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", defaults);
+  });
+
+  it("does not remember a destination when download registration fails", async () => {
+    const { target, defaults } = setup();
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(null);
+    requestMock.mockResolvedValueOnce(new Response("complete"));
+    vi.spyOn(store, "confirmDownload").mockImplementationOnce(() => { throw new Error("busy"); });
+    expect(await (await save()).json()).toMatchObject({ error: { code: "FILE_TARGET_RECORD_ERROR" } });
+    expect(readFileSync(target, "utf8")).toBe("complete");
+    await save();
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", defaults);
+  });
+
+  it("never exposes partial new files and cleans up a failed stage", async () => {
+    const { target, selected, defaults } = setup();
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(null);
+    requestMock.mockResolvedValueOnce(new Response("document"));
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let visible: string[] = [];
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const handle = await fs.open(...args);
+      handle.writeFile = async () => {
+        await handle.write("half");
+        visible = readdirSync(selected);
+        throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      };
+      return handle;
+    });
+    expect(await (await save()).json()).toMatchObject({ error: { code: "FILE_TARGET_FULL" } });
+    expect(visible).toEqual([expect.stringMatching(/^Weibo-Recovery-/)]);
+    expect(readdirSync(selected)).toEqual([]);
+    await save();
+    expect(dialog).toHaveBeenLastCalledWith("choose", "attachment", defaults);
+  });
+
+  it.each([null, 7])("reports received bytes only to this active attachment (length %s)", async total => {
+    const { target } = setup();
+    dialog.mockResolvedValueOnce(target);
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    requestMock.mockResolvedValueOnce(new Response(stream.readable, {
+      headers: total ? { "content-length": String(total) } : {},
+    }));
+    const progress = async (messageId = "9201") => (await (await metadataRoute(new NextRequest(
+      "http://localhost/api/file?" + new URLSearchParams({ url: attachment, messageId, progressOnly: "1" }),
+    ))).json()).progress;
+    const pending = save();
+    await writer.write(Buffer.from("abc"));
+    await vi.waitFor(async () => expect(await progress()).toEqual({ phase: "receiving", received: 3, total }));
+    expect(await progress("elsewhere")).toBeNull();
+    await writer.write(Buffer.from("defg"));
+    await writer.close();
+    expect((await pending).ok).toBe(true);
+    expect(await progress()).toBeNull();
+  });
 
   it.each([
     ["a.html", 'attachment; filename="a.html"', "text/html; charset=UTF-8", false],
@@ -192,7 +286,7 @@ describe("desktop save as", () => {
     for (const attempt of [request, saveRequest()]) {
       expect(await (await saveRoute(attempt)).json()).toEqual({ ok: true, download: { status: "cancelled" } });
     }
-    expect(dialog.mock.calls).toEqual([["choose", ".._escape.txt"], ["choose", "attachment"], ["replace", target]]);
+    expect(dialog.mock.calls).toEqual([["choose", ".._escape.txt", defaults], ["choose", "attachment", defaults], ["replace", target]]);
     expect(requestMock).not.toHaveBeenCalled();
     expect(store.getDownloadedFile("9201", attachment)).toBeNull();
     expect(readFileSync(target, "utf8")).toBe("keep");
@@ -904,6 +998,14 @@ describe("file attachment download boundary", () => {
       expect((await response.json()).error.code).toBe("INVALID_PARAMS");
     }
     expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the extension on shortened names and avoids system names", () => {
+    expect(suggestedFilename("山间:日落.mp4 ")).toBe("山间_日落.mp4");
+    expect(suggestedFilename("con.txt")).toBe("附件.txt");
+    const name = safeFilename('attachment; filename="' + "山".repeat(250) + '.pdf"', "fallback");
+    expect(name.endsWith(".pdf")).toBe(true);
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(180);
   });
 
   it("never trusts a path or control character from Content-Disposition", () => {

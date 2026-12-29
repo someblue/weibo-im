@@ -4,8 +4,9 @@ import path from "node:path";
 import { replaceDownloadedFile } from "@/server/store/downloads";
 import { WeiboApiError } from "@/server/weibo/errors";
 import { fileIdentity } from "./file-identity";
+import { initialDirectory } from "./save-directory";
 import { saveDialog } from "./save-dialog";
-import type { DownloadedFile, SavedFile } from "./service";
+import { suggestedFilename, type DownloadedFile, type SavedFile } from "./service";
 
 function changed(): never {
   throw new WeiboApiError("Destination changed", 409, "FILE_TARGET_CHANGED");
@@ -30,15 +31,10 @@ function matches(before: BigIntStats, after: BigIntStats | null) {
     before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }
 
-function suggestion(name: string) {
-  const safe = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, "_").trim().replace(/[. ]+$/, "");
-  return safe && safe.length <= 180 && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe) ? safe : "attachment";
-}
-
-async function writeNew(target: string, bytes: Uint8Array, onCreate?: (opened: BigIntStats) => void) {
+async function writeNew(target: string, bytes: Uint8Array, onCreate: (opened: BigIntStats) => void) {
   const handle = await open(target, "wx", 0o600);
   try {
-    onCreate?.(regularFile(await handle.stat({ bigint: true })));
+    onCreate(regularFile(await handle.stat({ bigint: true })));
     await handle.writeFile(bytes);
     await handle.sync();
     const done = regularFile(await handle.stat({ bigint: true }));
@@ -55,20 +51,27 @@ async function removePrivate(file: string, expected: BigIntStats) {
   if (fileIdentity(await lstat(file, { bigint: true })) === fileIdentity(expected)) await unlink(file);
 }
 
-async function replaceFile(target: string, previous: BigIntStats, bytes: Uint8Array) {
+async function publishFile(target: string, previous: BigIntStats | null, bytes: Uint8Array, directory: string) {
   const folder = await mkdtemp(path.join(path.dirname(target), "Weibo-Recovery-"));
   const staged = path.join(folder, "download");
   const held = path.join(folder, "previous");
   let created: BigIntStats | undefined;
   try {
     const written = await writeNew(staged, bytes, opened => { created = opened; });
+    if (fileIdentity(await stat(path.dirname(target), { bigint: true })) !== directory) changed();
     // Check hard-link support before moving anything. Publishing with link
     // fails if a different file arrives in the gap, unlike rename-over.
-    const probe = path.join(folder, "probe");
-    await link(staged, probe);
-    await removePrivate(probe, written);
+    if (previous) {
+      const probe = path.join(folder, "probe");
+      await link(staged, probe);
+      await removePrivate(probe, written);
+    }
     const source = await currentFile(staged);
     if (!source || fileIdentity(source) !== fileIdentity(written) || source.size !== written.size) changed();
+    if (!previous) {
+      await link(staged, target);
+      return written;
+    }
     if (!matches(previous, await currentFile(target))) changed();
     await rename(target, held);
     try {
@@ -104,7 +107,7 @@ export async function saveAs(
   suggested: string,
   acquire: () => Promise<DownloadedFile>,
 ): Promise<{ saved: SavedFile; contentType: string } | null> {
-  const target = await saveDialog("choose", suggestion(suggested));
+  const target = await saveDialog("choose", suggestedFilename(suggested), await initialDirectory());
   if (target === null) return null;
   if (typeof target !== "string" || !path.isAbsolute(target) || !path.basename(target)) changed();
   if (process.platform === "win32" && (!/^[a-z]:\\/i.test(target) || target.slice(2).includes(":"))) changed();
@@ -119,7 +122,7 @@ export async function saveAs(
     if (previous && await saveDialog("replace", target) !== true) return null;
     const file = await acquire();
     if (await parent() !== directory) changed();
-    const done = previous ? await replaceFile(target, previous, file.bytes) : await writeNew(target, file.bytes);
+    const done = await publishFile(target, previous, file.bytes, directory);
     const current = await currentFile(target);
     if (!current || fileIdentity(done) !== fileIdentity(current) || current.size !== done.size ||
         await parent() !== directory) changed();
@@ -129,6 +132,15 @@ export async function saveAs(
     };
   } catch (error) {
     if (error instanceof WeiboApiError) throw error;
+    switch ((error as NodeJS.ErrnoException).code) {
+      case "EEXIST": changed();
+      case "ENOSPC":
+      case "EDQUOT":
+        throw new WeiboApiError("Insufficient space", 500, "FILE_TARGET_FULL");
+      case "EACCES":
+      case "EROFS":
+        throw new WeiboApiError("Cannot write here", 500, "FILE_TARGET_DENIED");
+    }
     throw new WeiboApiError("Cannot save selected file", 500, "FILE_TARGET_ERROR");
   }
 }

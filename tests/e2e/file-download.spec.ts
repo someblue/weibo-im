@@ -40,12 +40,15 @@ for (const video of [false, true]) {
     } });
     await page.route("**/api/video?*", route => route.fulfill({ status: 204 }));
     const actions: string[] = [];
+    const finish = Promise.withResolvers<void>();
+    let progress: object = { phase: "receiving", received: 3, total: video ? 7 : null };
     const saved = {
       file: { filename: "chosen.mp4", byteLength: 7, selected: true }, download: { status: "saved" },
     };
     await page.route("**/api/file*", async (route, request) => {
       if (request.method() === "GET") {
         expect(new URL(request.url()).searchParams.get("accountId")).toBe(SYNTHETIC_ACCOUNT_ID);
+        if (new URL(request.url()).searchParams.has("progressOnly")) return route.fulfill({ json: { progress } });
         return route.fulfill({ json: actions.length >= 3 ? saved : { file: video ? null : { filename: "source.txt" } } });
       }
       const body = request.postDataJSON();
@@ -55,6 +58,7 @@ for (const video of [false, true]) {
       expect(body.suggestedName).toBe(video ? "video.mp4" : "source.txt");
       if (actions.length === 1) return route.fulfill({ json: { download: { status: "cancelled" } } });
       if (actions.length === 2) return route.fulfill({ status: 409, json: { error: { code: "FILE_TARGET_CHANGED" } } });
+      await finish.promise;
       return route.fulfill({ json: saved });
     });
     await page.goto("/");
@@ -66,10 +70,17 @@ for (const video of [false, true]) {
     expect(actions).toEqual([]);
     await button.click();
     await expect.poll(() => actions.length).toBe(1);
+    await expect(page.getByText("已取消，本次没有保存")).toBeVisible();
     await expect(button).toBeEnabled();
     await button.click();
     await expect(page.getByText("\u4fdd\u5b58\u4f4d\u7f6e\u6216\u6587\u4ef6\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9")).toBeVisible();
     await button.click();
+    await expect(page.getByText(video ? "已下载 3 B / 7 B（42%）" : "已下载 3 B", { exact: true })).toBeVisible();
+    await expect(button).toBeDisabled();
+    progress = { phase: "saving" };
+    await expect(page.getByText("正在保存…")).toBeVisible();
+    finish.resolve();
+    await expect(page.getByText("已保存 · 7 B")).toBeVisible();
     if (video) await page.getByTitle("\u5728\u6587\u4ef6\u7ba1\u7406\u5668\u4e2d\u663e\u793a chosen.mp4").click();
     else {
       const chip = page.locator('[data-slot="message-file"]');

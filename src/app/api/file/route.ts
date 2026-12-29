@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import {
   downloadAs,
+  downloadProgress,
   downloadRecordedAttachment,
   findValidDownload,
   revealRecordedAttachment,
@@ -59,6 +60,9 @@ export async function GET(request: NextRequest) {
     const messageId = request.nextUrl.searchParams.get("messageId");
     if (messageId) {
       const identity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
+      if (request.nextUrl.searchParams.get("progressOnly") === "1") {
+        return jsonResponse({ ok: true, progress: downloadProgress(identity) });
+      }
       const saved = await findValidDownload(identity);
       fileSession(accountId);
       if (saved) {

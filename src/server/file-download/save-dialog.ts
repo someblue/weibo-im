@@ -29,6 +29,9 @@ function run() {
   const panel = $.NSSavePanel.savePanel;
   panel.canCreateDirectories = true;
   panel.extensionHidden = false;
+  const directory = env.objectForKey("WEIBO_DIALOG_DIRECTORY");
+  if (ObjC.unwrap(directory)) panel.directoryURL = $.NSURL.fileURLWithPath(directory);
+  else panel.message = "下载文件夹不可用，请选择其他位置";
   panel.nameFieldStringValue = name;
   return JSON.stringify(Number(panel.runModal) === 1 ? ObjC.unwrap(panel.URL.path) : null);
 }
@@ -48,6 +51,11 @@ if ($env:WEIBO_DIALOG_MODE -eq 'replace') {
     $dialog.AddExtension = $false
     $dialog.OverwritePrompt = $false
     $dialog.DereferenceLinks = $false
+    if ($env:WEIBO_DIALOG_DIRECTORY) {
+      $dialog.InitialDirectory = $env:WEIBO_DIALOG_DIRECTORY
+    } else {
+      $dialog.Title = '下载文件夹不可用，请选择其他位置'
+    }
     $dialog.FileName = $env:WEIBO_DIALOG_VALUE
     if ($dialog.ShowDialog() -eq 'OK') {
       ConvertTo-Json -Compress -InputObject $dialog.FileName
@@ -56,8 +64,8 @@ if ($env:WEIBO_DIALOG_MODE -eq 'replace') {
 }
 `;
 
-export async function saveDialog(mode: "choose" | "replace", value: string): Promise<string | null | boolean> {
-  const env = { NODE_ENV: process.env.NODE_ENV, WEIBO_DIALOG_MODE: mode, WEIBO_DIALOG_VALUE: value };
+export async function saveDialog(mode: "choose" | "replace", value: string, directory?: string): Promise<string | null | boolean> {
+  const env = { NODE_ENV: process.env.NODE_ENV, WEIBO_DIALOG_MODE: mode, WEIBO_DIALOG_VALUE: value, WEIBO_DIALOG_DIRECTORY: directory };
   try {
     let output: string;
     if (process.platform === "darwin") {

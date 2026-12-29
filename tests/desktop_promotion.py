@@ -416,28 +416,47 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual([r["producer"]["attempt"] for r in gh.parse(api.final["manifest.json"])["packages"].values()],
                          [3, 2, 2, 2])
 
-    def test_exact_scoped_tag_cannot_fall_back(self):
+    def test_scoped_version_and_policy(self):
         req = self.api.payload
-        plain = req["acceptance"]["regression"]
-        scoped = dict(plain, result="scoped", unverified=3, scope=deepcopy(SCOPE))
-        for tag in ("v0.4.4", "v0.4.4-rc.1", "v0.4.5"):
+        review = req["acceptance"]
+        plain = review["regression"]
+        legacy = dict(plain, result="scoped", unverified=3, scope=SCOPE)
+        local = dict(legacy, scope=dict(SCOPE, policy="local-mac-arm64-scoped"))
+        for tag, allowed in (
+            ("v0.4.3", (plain,)), ("v0.3.99-rc.1", (plain,)),
+            ("v0.4.4", (legacy, local)), ("v0.4.4-rc.1", (plain, local)),
+            ("v0.4.5", (plain, local)), ("v0.4.10-beta.2", (plain, local)),
+            ("v0.10.0", (plain, local)), ("v1.0.0-rc.1", (plain, local)),
+        ):
             req["ticket"]["tag"] = tag
-            for regression in (plain, scoped):
-                req["acceptance"]["regression"] = regression
-                if (tag == "v0.4.4") == (regression is scoped):
-                    control.evidence(req)
-                else:
-                    with self.assertRaises(ValueError):
-                        control.approval(self.api.context, req)
-        req["ticket"]["tag"] = "v0.4.4"
+            for regression in (plain, legacy, local):
+                with self.subTest(tag=tag, scope=regression.get("scope")):
+                    review["regression"] = regression
+                    if regression in allowed:
+                        control.evidence(req)
+                    else:
+                        with self.assertRaises(ValueError):
+                            control.approval(self.api.context, req)
+
+    def test_scoped_review_rejects_incomplete_or_dependent_evidence(self):
+        req = self.api.payload
+        req["ticket"]["tag"] = "v0.4.5"
+        plain = req["acceptance"]["regression"]
+        scope = dict(SCOPE, policy="local-mac-arm64-scoped")
+        scoped = dict(plain, result="scoped", unverified=3, scope=scope)
+        for invalid in (dict(plain, unverified=1), dict(plain, result="scoped", unverified=1)):
+            req["acceptance"]["regression"] = invalid
+            with self.assertRaises(ValueError):
+                control.evidence(req)
         for diff in (dict(result="pass"), dict(kind="integration"), dict(unverified=0),
                      dict(unverified=True), dict(unverified=1.5), dict(extra=True), dict(scope=None),
                      dict(actor=req["acceptance"]["audit"]["actor"]),
-                     *(dict(scope=dict(SCOPE, **changes)) for changes in (
+                     dict(proof=req["window"]["proof"]), dict(unverified=-1),
+                     *(dict(scope=dict(scope, **changes)) for changes in (
                          dict(policy="v0.4.4-win-local-v1"), dict(applicableUnverified=False),
-                         dict(applicableUnverified=1), dict(extra=0), dict(risk=SCOPE["plan"]),
+                         dict(applicableUnverified=1), dict(extra=0), dict(risk=scope["plan"]), dict(plan=req["window"]["proof"]),
                          dict(decision="0"*64), dict(plan=plain["proof"]), dict(risk="F"*64), dict(plan=None))),
-                     dict(scope={k:v for k,v in SCOPE.items() if k != "risk"})):
+                     *(dict(scope={k:v for k,v in scope.items() if k != missing}) for missing in scope)):
             req["acceptance"]["regression"] = dict(scoped, **diff)
             with self.subTest(diff=diff), self.assertRaises(ValueError):
                 control.evidence(req)
@@ -469,9 +488,14 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(len(api.writes), 10)
 
     def test_scoped_handoff_needs_both_fresh_private_checks(self):
-        req = self.api.payload
+        for tag, policy in (("v0.4.4", SCOPE["policy"]), ("v0.4.5-rc.1", "local-mac-arm64-scoped")):
+            with self.subTest(tag=tag):
+                self.check_scoped_handoff(tag, policy)
+
+    def check_scoped_handoff(self, tag, policy):
+        req = deepcopy(self.api.payload)
         ticket, review = req["ticket"], req["acceptance"]
-        ticket["tag"] = "v0.4.4"
+        ticket["tag"] = tag
         qa = review["regression"]
         env = dict(PATH=os.environ["PATH"], CANDIDATE=SHA, ROUND=review["round"], ACTOR=qa["actor"],
                    EXPIRES=utc(1), NODE_OPTIONS="never-forward")
@@ -487,7 +511,7 @@ class Rehearsal(unittest.TestCase):
             source = dict(SOURCE, tag=ticket["tag"])
             env["MANIFEST_SHA256"] = ticket["manifest"] = review["manifest"] = save("IM_QA_MANIFEST", dict(source=source))
             save("IM_QA_TICKET", ticket)
-            scope = dict(SCOPE, decision=save("IM_QA_DECISION_044", "decision"), risk=save("IM_QA_RISK_044", "risk"))
+            scope = dict(SCOPE, policy=policy, decision=save("IM_QA_DECISION_044", "decision"), risk=save("IM_QA_RISK_044", "risk"))
             plan = dict(policy=scope["policy"], decision=scope["decision"], risk=scope["risk"],
                         candidate=SHA, tag=ticket["tag"], actor=qa["actor"], round=review["round"],
                         manifest=ticket["manifest"], until=utc(2), scope=dict(full=True),
@@ -521,6 +545,14 @@ class Rehearsal(unittest.TestCase):
                 qa["unverified"] += 1
                 env["EXPECTED_REVIEW_SHA256"] = save("EXPECTED_REVIEW", fragment)
                 with self.assertRaisesRegex(ValueError, "card count"):
+                    control.scoped_handoff(req, env)
+
+                qa["unverified"] -= 1
+                plan["tag"] = "v0.4.6"
+                scope["plan"] = env["IM_QA_SCOPE_044_SHA256"] = save("IM_QA_SCOPE_044", plan)
+                env["IM_QA_CHECKS_044_SHA256"] = save("IM_QA_CHECKS_044", dict(plan=scope["plan"]))
+                env["EXPECTED_REVIEW_SHA256"] = save("EXPECTED_REVIEW", fragment)
+                with self.assertRaisesRegex(ValueError, "scope plan"):
                     control.scoped_handoff(req, env)
 
     def test_plan_read_only_and_exact_run(self):

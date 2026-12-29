@@ -15,8 +15,16 @@ from github import REPO, REPO_ID, encode, parse, require
 PROMOTE = ".github/workflows/promote.yml"
 APPROVAL = "/git/ref/heads/desktop-authorizations"
 SHA = r"[a-f0-9]{40}"
-SCOPED_TAG = "v0.4.4"
-SCOPED_POLICY = "v0.4.4-mac-arm64-v2"
+LEGACY_TAG = "v0.4.4"
+LEGACY_POLICY = "v0.4.4-mac-arm64-v2"
+SCOPED_POLICY = "local-mac-arm64-scoped"
+
+
+def scoped_policy(tag, policy):
+    # check_ticket validated the tag. Candidates use their target release version.
+    version = tuple(map(int, tag[1:].partition("-")[0].split(".")))
+    return (version >= (0, 4, 4) and policy == SCOPED_POLICY or
+            tag == LEGACY_TAG and policy == LEGACY_POLICY)
 
 
 def checkout_policy(api, sha):
@@ -174,7 +182,7 @@ def evidence(payload):
     fields = {"candidate", "kind", "result", "actor", "proof", "unverified"}
     for name, kind in (("audit", "integration"), ("regression", "real")):
         item = review[name]
-        scoped = ticket["tag"] == SCOPED_TAG and name == "regression"
+        scoped = name == "regression" and (ticket["tag"] == LEGACY_TAG or item.get("result") == "scoped")
         require(set(item) == (fields | {"scope"} if scoped else fields) and
                 item["candidate"] == ticket["sha"] and item["kind"] == kind and
                 re.fullmatch(HEX, item["actor"]) and re.fullmatch(HEX, item["proof"]), "incomplete review")
@@ -182,7 +190,8 @@ def evidence(payload):
             scope = item["scope"]
             require(item["result"] == "scoped" and number(item["unverified"]) and isinstance(scope, dict) and
                     set(scope) == {"policy", "applicableUnverified", "decision", "risk", "plan"} and
-                    scope["policy"] == SCOPED_POLICY and type(scope["applicableUnverified"]) is int and
+                    scoped_policy(ticket["tag"], scope["policy"]) and
+                    type(scope["applicableUnverified"]) is int and
                     scope["applicableUnverified"] == 0, "wrong regression scope")
             pins = [scope[k] for k in ("decision", "risk", "plan")]
             used = {review["round"], ticket["manifest"], ticket["zip"], review["decision"], window["proof"],
@@ -226,7 +235,8 @@ def scoped_handoff(payload, env):
     evidence(payload)
     ticket, review = payload["ticket"], payload["acceptance"]
     directory = Path(env["IM_QA_REVIEW_DIR"])
-    require(ticket["tag"] == SCOPED_TAG and directory.is_absolute() and directory.is_dir(), "missing scoped QA round")
+    require(review["regression"]["result"] == "scoped" and directory.is_absolute() and directory.is_dir(),
+            "missing scoped QA round")
     deadline({"expires": env["EXPIRES"]})
     qa = review["regression"]
     scope = qa["scope"]
@@ -253,7 +263,7 @@ def scoped_handoff(payload, env):
     require(scope["plan"] == env["IM_QA_SCOPE_044_SHA256"] == checks["plan"] and
             all(plan[k] == scope[k] for k in ("policy", "decision", "risk")) and
             all(plan[k] == review[k] for k in ("candidate", "round", "manifest")) and
-            plan["tag"] == SCOPED_TAG and plan["actor"] == qa["actor"] and
+            plan["tag"] == ticket["tag"] and plan["actor"] == qa["actor"] and
             plan["scope"]["full"] is True and timestamp(env["EXPIRES"]) <= timestamp(plan["until"]),
             "wrong or expiring scope plan")
     for key in ("decision", "risk"):

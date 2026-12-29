@@ -24,6 +24,7 @@ WINDOWS = ".github/workflows/windows.yml"
 WORKFLOW_ID = 437099190
 OWNER_ID = 5562124
 BUNDLE = "desktop-candidate"
+UPLOAD_LAG_SECONDS = 5
 KEY_HASH = "d2408c5cba30b5797f8abf32fa64ab57f04a5771ff855c31d697e206c42ade4f"
 TARGETS = {
     "macos-release-arm64": ("darwin-aarch64", "darwin-arm64", "macOS-arm64", "Mac arm64"),
@@ -109,6 +110,10 @@ def inventory(api, source, sealed, *, building=False):
     run_id, sha, attempt = source["run"], source["main"], source["attempt"]
     path = f"/actions/runs/{run_id}"
     run = api.get(path)
+    allowed = {("completed", "success")} if sealed else {("in_progress", None)}
+    if building and not sealed:
+        # A sibling can still be queued. start_producer checks this job is running.
+        allowed.add(("queued", None))
     require(run["id"] == run_id and run["run_attempt"] == attempt and
             run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID and
             run["repository"]["full_name"] == REPO and
@@ -116,7 +121,7 @@ def inventory(api, source, sealed, *, building=False):
             run["head_branch"] == "main" and
             run["head_sha"] == sha and run["event"] == "workflow_dispatch" and
             run["path"] == WORKFLOW and run["workflow_id"] == WORKFLOW_ID and
-            (run["status"], run["conclusion"]) == (("completed", "success") if sealed else ("in_progress", None)),
+            (run["status"], run["conclusion"]) in allowed,
             "wrong source run")
     refs = run["referenced_workflows"]
     require(len(refs) == 1 and refs[0]["sha"] == sha and refs[0]["ref"] == "refs/heads/main"
@@ -219,7 +224,9 @@ def producer(api, source, item, job_name, attempt):
                 timestamp(check["completed_at"]) <= timestamp(step["started_at"]), "missing upload check")
         receipt = completed_step(job, f"Sealed {item['id']} {item['digest'][7:]}")
         require(timestamp(step["completed_at"]) <= timestamp(receipt["started_at"]), "invalid upload receipt")
-    require(timestamp(step["started_at"]) <= timestamp(item["created_at"]) <= timestamp(step["completed_at"]),
+    # GitHub can timestamp the artifact just after the runner reports upload completion.
+    require(timestamp(step["started_at"]) <= timestamp(item["created_at"]) <=
+            timestamp(step["completed_at"]) + UPLOAD_LAG_SECONDS,
             "artifact outside successful upload")
     return {"job": number(job["id"]), "name": job_name, "attempt": attempt}
 

@@ -195,13 +195,19 @@ function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
   vi.stubGlobal("document", { visibilityState: "visible" });
   const source: {
     head: number; preview: number; unread?: number | string; read?: number | string;
-    delayContacts?: boolean; filterHead?: number;
+    delayContacts?: boolean; filterHead?: number; omit?: number; recall?: number; otherGroup?: boolean;
   } = { head: 1, preview: 1, unread: 0, read: 1 };
   const reads = vi.fn();
   const alerts: number[] = [];
   const history = [1, 2, 3, 4, 5, 6].map(n => ({ ...row(n), gid: group.id, sender_id: 202,
     ...(n === mentionAt ? { group_chat_xinfo: { at: 1 } } : {}) }));
-  vi.stubGlobal("fetch", async (input: string) => {
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (input === "/api/weibo/timeline" || input === "/api/weibo/search") {
+      const route = input === "/api/weibo/timeline" ? timelineWindow : localRevision;
+      return route(new NextRequest("http://localhost" + input, {
+        method: "POST", headers: { host: "localhost", origin: "http://localhost" }, body: String(init?.body),
+      }));
+    }
     if (input.startsWith("/api/weibo/contacts")) {
       if (source.delayContacts) await new Promise(resolve => setTimeout(resolve, 20));
       return contactsRoute();
@@ -215,9 +221,13 @@ function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
     if (input.includes("contacts.json")) return Response.json({ contacts: [
       { user: { id: group.id, type: 2, name: "group" }, message: history[source.preview - 1],
         unread_count: reads.mock.calls.length ? 0 : source.unread },
+      ...(source.otherGroup ? [{ user: { id: "902", type: 2, name: "other" },
+        message: { ...row(1), gid: "902", sender_id: 202 }, unread_count: 0 }] : []),
     ] });
+    if (new URL(input).searchParams.get("id") === "902") return Response.json({ messages: [] });
     const head = new URL(input).searchParams.get("count") === "50" ? source.filterHead ?? source.head : source.head;
-    return Response.json({ messages: history.slice(0, head).reverse(), last_read_mid: source.read });
+    return Response.json({ messages: history.slice(0, head).filter(m => Number(m.id) !== source.omit)
+      .map(m => Number(m.id) === source.recall ? { ...m, type: 344, recall_status: 1, content: "撤回" } : m).reverse(), last_read_mid: source.read });
   });
   const controller = new ImController({
     settings: { soundEnabled: false, desktopNotification: false, doNotDisturb: false, notifyOnMentionOnly },
@@ -225,6 +235,93 @@ function groupStream(mentionAt: number, notifyOnMentionOnly = false) {
   });
   return { source, reads, alerts, controller, contact: () => controller.getSnapshot().contacts[0] };
 }
+
+it.each([
+  { read: 4, recall: 2, expected: [] },
+  { read: 4, recall: undefined, expected: [] },
+  { read: undefined, recall: undefined, expected: [2] },
+  { read: 1, recall: undefined, expected: [2] },
+])("fills a group history hole against the current read boundary ($read, recall $recall)", async ({ read, recall, expected }) => {
+  const { source, reads, alerts, controller, contact } = groupStream(2);
+  try {
+    Object.assign(source, { head: 4, preview: 4, omit: 2, read: 4 });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ids = () => controller.getSnapshot().conversations[key].messages.map(m => m.id);
+    expect(ids()).toEqual(["1", "3", "4"]);
+    Object.assign(source, { omit: undefined, read, recall });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(ids()).toEqual(["1", "2", "3", "4"]);
+    expect(contact().unread_count).toBe(expected.length);
+    expect(alerts).toEqual(expected);
+    if (!expected.length) {
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+    }
+    source.head = 5;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(alerts).toEqual([...expected, 5]);
+    expect(contact().unread_count).toBe(expected.length + 1);
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { switchGroup: false, mention: 5 },
+  { switchGroup: true, mention: 5 },
+  { switchGroup: true, mention: 6 },
+  { switchGroup: true, mention: 5, refreshed: 2 },
+  { switchGroup: true, mention: 5, refreshed: 1 },
+])("retires only the recalled group preview (switch $switchGroup, mention $mention, refresh $refreshed)",
+  async ({ switchGroup, mention, refreshed }) => {
+    const { source, reads, alerts, controller, contact } = groupStream(mention);
+    try {
+      source.otherGroup = true;
+      controller.start();
+      await vi.advanceTimersByTimeAsync(8000);
+      Object.assign(source, { head: 4, preview: 5, unread: 1, read: 4 });
+      await vi.advanceTimersByTimeAsync(12000);
+      Object.assign(source, { preview: 6, unread: 2 });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(contact()).toMatchObject({ unread_count: 2, hasMention: true });
+      if (switchGroup) {
+        for (const target of ["group:902", key]) {
+          const loading = controller.selectConversation(target);
+          await vi.advanceTimersByTimeAsync(500);
+          await loading;
+          expect(controller.getSnapshot().selectedKey).toBe(target);
+          expect(controller.getSnapshot().conversations[target].error).toBeNull();
+          if (target !== key && refreshed) {
+            source.unread = refreshed;
+            await vi.advanceTimersByTimeAsync(3000); // Let the contact cache expire before refreshing.
+            await controller.refreshContacts();
+          }
+        }
+      }
+      expect(contact()).toMatchObject({ unread_count: refreshed ?? 2, hasMention: refreshed !== 1 });
+      Object.assign(source, { head: 5, recall: 5 });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(controller.getSnapshot().conversations[key].messages.at(-1)).toMatchObject({
+        id: "5", kind: "recalled", hasRecallArchive: true, content: "body-5",
+      });
+      expect(contact()).toMatchObject({ unread_count: 1, hasMention: mention === 6 });
+      await controller.acknowledge();
+      expect(reads).not.toHaveBeenCalled();
+      source.head = 6;
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(contact()).toMatchObject({ unread_count: 1, hasMention: mention === 6 });
+      expect(alerts).toEqual([5, 6]);
+      await controller.acknowledge();
+      expect(reads).toHaveBeenCalledOnce();
+      expect(contact()).toMatchObject({ unread_count: 0, hasMention: false });
+    } finally {
+      controller.stop();
+      vi.useRealTimers();
+    }
+  }
+);
 
 it.each([
   { boundary: 4, unread: 1, expected: [5] },

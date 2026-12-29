@@ -256,6 +256,7 @@ for (const recovered of [false, true]) {
       await expect(page.getByTestId("message-80")).toHaveCount(0);
     }
     expect(probes).toEqual(["80:false", "80:true"]);
+    await expect(page.getByText("查看原因")).toHaveCount(0);
   });
 }
 
@@ -403,6 +404,7 @@ test("an unresolved excerpt does not auto-select a local match", async ({ page }
   await page.getByTestId("message-501").getByRole("button", { name: /original/ }).click();
   await expect(page.getByText("无法定位原消息")).toBeVisible();
   expect(probes).toEqual(["501:false", "501:true"]);
+  await expect(page.getByText("查看原因")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator('[data-slot="message-bubble"].ring-highlight')).toHaveCount(0);
 });
@@ -435,9 +437,11 @@ test("missing relation can be recovered after a retry and a cancelled request ca
   await expect(page.locator(".ring-highlight")).toHaveCount(0);
   await button.click();
   await expect(bubble.getByText("聊天记录加载失败")).toBeVisible();
+  await expect(page.getByText("查看原因")).toHaveCount(0);
   await bubble.getByRole("button", { name: "重试" }).click();
   await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
   await expect(page.getByTestId("message-92").locator('[data-slot="message-bubble"]')).not.toHaveClass(/ring-highlight/);
+  await expect(page.getByText("查看原因")).toHaveCount(0);
 });
 
 test("keyboard navigation to the latest notice skips its copy error", async ({ page }) => {
@@ -498,9 +502,13 @@ for (const action of ["move focus", "cancel", "switch conversations"] as const) 
     let finished!: () => void;
     const settled = new Promise<void>(resolve => { finished = resolve; });
     await page.route("**/api/weibo/quote-record?*", async route => {
+      if (new URL(route.request().url()).searchParams.get("upstream") === "false") {
+        return route.fulfill({ json: { ...envelope, ok: true, messages: [old] } });
+      }
       await pending;
       try {
-        await route.fulfill({ json: { ...envelope, ok: true, messages: [reply] } });
+        await route.fulfill({ json: { ...envelope, ok: true,
+          ...(action === "move focus" ? { messages: [reply] } : { messages: [old], ...explanation, rawText: "「original」\n- - - - - - - - - - - - - - -\nreply" }) } });
       } finally {
         finished();
       }
@@ -522,6 +530,7 @@ for (const action of ["move focus", "cancel", "switch conversations"] as const) 
     await search.focus();
     resume();
     await settled;
+    await expect(page.getByText("查看原因")).toHaveCount(0);
     if (action === "move focus") {
       await expect(page.getByTestId("message-80").locator(".ring-highlight")).toBeVisible();
     } else {
@@ -559,6 +568,7 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   await expect(page.getByTestId("message-79")).toBeVisible();
   await expect(page.getByTestId("message-81")).toBeVisible();
   await expect(page.getByTestId("message-200")).toHaveCount(0);
+  await expect(page.getByText("查看原因")).toHaveCount(0);
   await page.getByRole("log").evaluate(el => {
     el.scrollTop = 0;
     el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -240 }));
@@ -680,3 +690,111 @@ test("a chained quote stays in expanded history after latest, polling and re-ent
   await page.getByTestId("message-search-input").fill(target.content);
   await expect(page.getByTestId("message-search-result")).toHaveAttribute("data-message-id", target.id);
 });
+
+const excerpt = "original\n\n    " + "x".repeat(3000) + "  ";
+const plain = { ...reply, quote: { sender: "Alex", text: excerpt } };
+const rawText = "「@Alex:" + excerpt + "」\n- - - - - - - - - - - - - - -\nreply";
+const explanation = { reason: "plain_text_without_id", rawText };
+
+async function setupPlainQuote(page: Page, scale: number) {
+  await page.setViewportSize({ width: 840, height: 560 });
+  await page.addInitScript(percent => {
+    localStorage.setItem("weibo-im.display-scale", String(percent));
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (text: string) => sessionStorage.setItem("copied", text),
+    } });
+  }, scale);
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, hasMore: false, nextCursor: null,
+    messages: [...Array.from({ length: 16 }, (_, i) => msg(450 + i, "Earlier " + i)), plain, msg(502, "Next")],
+  } } });
+  await page.route("**/api/weibo/quote-record?*", route => route.fulfill({ json: {
+    ...envelope, ok: true, messages: [plain],
+    ...(new URL(route.request().url()).searchParams.get("upstream") === "true" ? explanation : {}),
+  } }));
+  await page.goto("/");
+  const row = page.getByTestId("message-501");
+  const quote = row.getByTitle("定位原消息");
+  await expect(quote).toBeVisible();
+  await expect(row.getByText("无法定位原消息")).toHaveCount(0);
+  await expect(row.getByText("查看原因")).toHaveCount(0);
+  await quote.click();
+  await expect(row.getByText("无法定位原消息")).toBeVisible();
+  return row;
+}
+
+for (const scale of [90, 100, 115, 140]) {
+  test(`plain quote reason preserves position and raw text at ${scale}%`, async ({ page }) => {
+    const row = await setupPlainQuote(page, scale);
+    expect(await page.evaluate(() => document.documentElement.style.fontSize)).toBe(scale + "%");
+    const trigger = row.getByRole("button", { name: "查看原因" });
+    await trigger.scrollIntoViewIfNeeded();
+    const position = () => row.evaluate(el => [el.getBoundingClientRect().top, el.closest('[role="log"]')!.scrollTop]);
+    const start = await position();
+    const dialog = page.getByRole("dialog", { name: "为什么无法定位原消息" });
+    const close = dialog.getByRole("button", { name: "关闭", exact: true });
+    for (const action of ["Escape", "button", "cross", "backdrop"]) {
+      await trigger.press(action === "Escape" ? "Enter" : "Space");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("这条回复的引用内容只是普通文字，没有附上原消息的编号。桌面端可以还原引用样式，但无法确定它对应哪条消息。");
+      await expect(dialog).toBeInViewport({ ratio: 1 });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      const block = dialog.locator("pre");
+      expect(await block.textContent()).toBe(rawText);
+      expect(await block.evaluate(el => el.clientWidth >= el.scrollWidth && el.clientHeight > 0 &&
+        el.clientHeight < el.scrollHeight)).toBe(true);
+      if (action === "Escape") {
+        const copy = dialog.getByRole("button", { name: "复制" });
+        await copy.focus();
+        await page.keyboard.press("Shift+Tab");
+        await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(copy).toBeFocused();
+        await copy.click();
+        await expect(dialog.getByText("已复制")).toBeVisible();
+        expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(rawText);
+        const rect = (await block.boundingBox())!;
+        await page.mouse.move(rect.x + 24, rect.y + 20);
+        await page.mouse.down();
+        await page.mouse.move(10, rect.y + 30, { steps: 4 });
+        await page.mouse.up();
+        await expect(dialog).toBeVisible();
+        await block.press("End");
+        await expect.poll(() => block.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+        await page.keyboard.press("Escape");
+      } else if (action === "button") await close.click();
+      else if (action === "cross") await dialog.getByRole("button", { name: "Close" }).click();
+      else await page.mouse.click(10, 10);
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      expect(await position()).toEqual(start);
+    }
+    await row.getByRole("button", { name: "关闭" }).click();
+    await expect(trigger).toHaveCount(0);
+    await expect(row.getByText("无法定位原消息")).toHaveCount(0);
+  });
+}
+
+for (const change of ["relation", "recall", "edit"]) {
+  test(`plain quote reason closes on poll ${change}`, async ({ page }) => {
+    const row = await setupPlainQuote(page, 100);
+    await row.getByText("查看原因").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const updated = change === "relation" ? { ...plain, quote: { ...plain.quote, id: "80" } }
+      : change === "recall" ? { ...plain, isRecalled: true, kind: "recalled" }
+      : { ...plain, content: "changed", text: "changed" };
+    let messages: unknown[] = [msg(503, "Arrival")];
+    await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+      ...envelope, ok: true, upstream: SYNTHETIC_CONTACTS_RESPONSE.upstream, newMessages: messages,
+    } }));
+    const start = (await row.boundingBox())!.y;
+    await expect(page.getByTestId("message-503")).toBeAttached({ timeout: 15000 });
+    await expect(dialog).toBeVisible();
+    expect((await row.boundingBox())!.y).toBe(start);
+    messages = [updated, ...messages];
+    await expect(dialog).toHaveCount(0, { timeout: 15000 });
+    await expect(row.getByText("查看原因")).toHaveCount(0);
+    await expect(row.getByText("无法定位原消息")).toHaveCount(0);
+  });
+}

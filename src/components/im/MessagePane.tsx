@@ -312,6 +312,7 @@ export const MessagePane = React.memo(function MessagePane({
   useLayoutEffect(() => releaseDestination, [releaseDestination]);
   const pendingScrollTargetRef = useRef<PendingScrollTarget | null>(null);
   const pinnedToBottomRef = useRef(true);
+  const quoteReasonOpen = useRef(false);
   const positionedConversationRef = useRef<string | null>(null);
   const historyAdjustmentRef = useRef<{
     anchorId: string;
@@ -606,6 +607,8 @@ export const MessagePane = React.memo(function MessagePane({
   }, [captureReadingAnchor, loadingHistory, searchExtending, writeScrollTop, releaseDestination]);
 
   const setPinnedToBottom = useCallback((next: boolean, reason: string) => {
+    // A scroll event queued before the modal opened must not re-enable auto-follow.
+    if (next && quoteReasonOpen.current) return;
     const previous = pinnedToBottomRef.current;
     pinnedToBottomRef.current = next;
     recordHistoryScrollDiagnostic("pinned-update", { reason, previous, next });
@@ -1234,15 +1237,29 @@ export const MessagePane = React.memo(function MessagePane({
     setRenderWindowState({ conversationKey, endMessageId: null });
     setReveal({ scope, id, reason: "quote", focus: source ? { destination: "message", source, signal } : undefined });
   }, [scope, conversationKey]);
-  const quote = useQuoteLookup(async (reply, signal, upstream) => {
+  const quote = useQuoteLookup(messages, async (reply, signal, upstream) => {
     const origin = getMessageId(reply);
     const row = document.getElementById(messageDomId(origin));
     const container = streamContainerRef.current;
     const offset = row && container ? row.getBoundingClientRect().top - container.getBoundingClientRect().top : undefined;
     const id = await locateQuote(reply, signal, upstream, page?.messages);
-    if (!id || signal.aborted) return null;
+    if (signal.aborted) return null;
+    if (typeof id !== "string") return id;
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
+
+  useLayoutEffect(() => {
+    if (!quote.feedback?.explanation) quoteReasonOpen.current = false;
+  }, [quote.feedback]);
+
+  function onQuoteReasonChange(open: boolean) {
+    quoteReasonOpen.current = open;
+    const container = streamContainerRef.current;
+    if (!container) return;
+    if (open) advanceScrollIntent("quote-reason");
+    setPinnedToBottom(!open && renderedWindow.end === messages.length &&
+      container.scrollHeight - container.scrollTop - container.clientHeight <= 1, "quote-reason");
+  }
 
   const showReadingWindow = useCallback((endMessageId: string | null, target: typeof reveal) => {
     releaseDestination();
@@ -1782,7 +1799,8 @@ export const MessagePane = React.memo(function MessagePane({
                 onLike={onLike}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
-                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={source => quote.open(messageItem, source)} />
+                  ? <QuoteFeedback phase={quote.feedback.phase} explanation={quote.feedback.explanation}
+                    onOpenChange={onQuoteReasonChange} cancel={quote.cancel} retry={source => quote.open(messageItem, source)} />
                   : undefined}
                 knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}

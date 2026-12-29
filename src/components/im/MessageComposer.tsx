@@ -36,6 +36,7 @@ interface MessageComposerProps {
 }
 
 export interface ComposerActions {
+  restoreCaret(): void;
   reply(message: WeiboMessage): void;
   restore(text: string): void;
 }
@@ -92,6 +93,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend, onEmp
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
   const editor = useRef<ComposerEditorHandle>(null);
+  const carets = useRef(new Map<string, number>());
   const images = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const pending = useRef(new Set<string>());
@@ -115,6 +117,10 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend, onEmp
   useLayoutEffect(() => onEmptyChange(empty), [empty, onEmptyChange]);
 
   useImperativeHandle(ref, () => ({
+    restoreCaret() {
+      const offset = carets.current.get(conversationKey);
+      if (offset !== undefined && draft.text) editor.current?.restoreCaret(offset);
+    },
     restore(text) {
       if (!empty || pending.current.has(conversationKey)) return;
       flushSync(() => edit(previous => emptyDraft(previous) ? { ...previous, text, error: undefined } : previous));
@@ -258,7 +264,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend, onEmp
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}
         {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending} onRemove={removeAttachment} />}
-        <ComposerEditor accountId={accountId} groupId={conversationKey.startsWith("group:") ? conversationKey.slice(6) : undefined}
+        <ComposerEditor onCaret={offset => carets.current.set(conversationKey,offset)} accountId={accountId} groupId={conversationKey.startsWith("group:") ? conversationKey.slice(6) : undefined}
           ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
           enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />

@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberThumbnail } from "@/client/im/favorite-preview";
 import { OfflineFiles } from "@/components/backup/OfflineFiles";
 import { offlineResourceUrl } from "@/components/backup/api";
 import React from "react";
@@ -436,12 +437,13 @@ function FileSegment({
   );
 }
 
-function VisibleMessageImage({ originalUrl, previewUrl }: { originalUrl: string; previewUrl: string }) {
+function VisibleMessageImage({ originalUrl, previewUrl, cacheKey }: { cacheKey:string; originalUrl: string; previewUrl: string }) {
   const [rendition, setRendition] = React.useState<"original" | "preview" | "failed">("original");
   if (rendition === "failed") return <span role="status" className="flex h-full items-center justify-center text-xs text-muted-foreground">图片加载失败，点击预览重试</span>;
   return <>
     {/* eslint-disable-next-line @next/next/no-img-element -- authenticated message image */}
     <img src={rendition === "original" ? originalUrl : previewUrl} alt="消息图片" loading="lazy" decoding="async" fetchPriority="low"
+      onLoad={e=>rememberThumbnail(cacheKey,e.currentTarget)}
       onError={() => setRendition(rendition === "original" && previewUrl !== originalUrl ? "preview" : "failed")}
       className="h-full w-full cursor-zoom-in object-contain transition-transform hover:scale-101" />
     {rendition === "preview" && <span className="absolute bottom-0 inset-x-0 bg-background/90 text-xs">原图加载失败，显示预览图</span>}
@@ -453,6 +455,7 @@ function MessageImage({ source, messageId, onOpen }: {
 }) {
   const accountId = React.useContext(MessageImageAccount);
   const { ref, visible } = useVisibleImage(React.useContext(MessageImagesVisible));
+  const cacheKey = React.useContext(DownloadScope) + "/" + messageId;
   const original = originalImageSource(source);
   const actions = useImageActions(original);
   const originalUrl = messageImageUrl(original, accountId);
@@ -464,7 +467,7 @@ function MessageImage({ source, messageId, onOpen }: {
         <Button type="button" variant="ghost" data-slot="message-image" onClick={() => onOpen(messageId)}
           title="点击放大预览" className="mt-1.5 h-auto w-48 max-w-full flex-col items-stretch gap-0 overflow-hidden rounded-xl border border-border bg-secondary p-0 shadow-2xs hover:bg-secondary">
           <span ref={ref} className="relative block aspect-4/3 w-full overflow-hidden bg-muted">
-            {visible && <VisibleMessageImage key={originalUrl + "|" + previewUrl} originalUrl={originalUrl} previewUrl={previewUrl} />}
+            {visible && <VisibleMessageImage cacheKey={cacheKey} key={originalUrl + "|" + previewUrl} originalUrl={originalUrl} previewUrl={previewUrl} />}
           </span>
         </Button>
       } />
@@ -538,7 +541,7 @@ export function MessageSegments({
         const hasMedia = segment.kind !== "link-card" || !!segment.imageUrl;
         const slot = hasMedia ? mediaSlot++ : -1;
         const offline = offlineFiles?.find(file => file.slot === slot);
-        if (offline && segment.kind !== "link-card") return <OfflineFiles key={segmentIndex} files={[offline]} />;
+        if (offline && segment.kind !== "link-card") return <TextActionMenu key={segmentIndex} trigger={<div><OfflineFiles files={[offline]} /></div>} />;
         if (segment.kind === "image") {
           const identity = segment.source.kind === "pid" ? segment.source.pid : segment.source.url;
           return <MessageImage key={`${segmentIndex}-${identity}`} source={segment.source} messageId={messageId} onOpen={onOpenImage} />;
@@ -547,23 +550,22 @@ export function MessageSegments({
         if (segment.kind === "video") {
           const url = weiboFileUrl(segment.fid);
           const downloadKey = JSON.stringify([scope, messageId, url]);
-          return <MessageVideo key={downloadKey} fid={segment.fid} posterUrl={segment.posterUrl}
+          return <TextActionMenu key={downloadKey} trigger={<div><MessageVideo cacheKey={scope+"/"+messageId} fid={segment.fid} posterUrl={segment.posterUrl}
             fileAction={<FileSegment kind="file" compact label="视频" url={url} messageId={messageId}
-              downloadKey={downloadKey} query="" />} />;
+              downloadKey={downloadKey} query="" />} /></div>} />;
         }
 
         if (segment.kind === "file") {
           const preceding = segments[segmentIndex - 1];
           const downloadKey = JSON.stringify([scope, messageId, segment.url]);
           return (
-            <FileSegment
-              key={`${segmentIndex}-${downloadKey}`}
+            <TextActionMenu key={`${segmentIndex}-${downloadKey}`} trigger={<div><FileSegment
               downloadKey={downloadKey}
               {...segment}
               caption={preceding?.kind === "text" && preceding.text === segment.label ? preceding : undefined}
               query={query}
               messageId={messageId}
-            />
+            /></div>} />
           );
         }
 

@@ -68,7 +68,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| inbox.list | ab | ui:ConversationList ui:WeiboAvatar ui:WorkspacePanels ui:FullscreenPage ui:DisplaySettings api:weibo/contacts test:controller test:display-scale test:e2e/display-scale | B 发 T，A 在全部、未读、群聊、私信间筛选，搜昵称、摘要和无结果词再清空，右键打开。拖动两侧分栏，1080×720 与 840×560 重开。隔离样本在 840×560 和 1280×900 点设置五项、滚动、逐档调整，开合助手、搜索和返回，重载后恢复默认 | 顺序、头像、时间、摘要、@ 标记和未读对应 B；空态可退；窄窗控件可用；恢复布局；对照 目录高亮联动，四档共用且记忆，返回保留读位与草稿，发送和关闭搜索可点 | 列表对照、四档字号与栏宽、前后读位及可点击性 |
+| inbox.list | ab | ui:ConversationList ui:WeiboAvatar ui:WorkspacePanels ui:Favorites test:e2e/favorites ui:FullscreenPage ui:DisplaySettings api:weibo/contacts test:controller test:display-scale test:e2e/display-scale | B 发 T，A 在全部、未读、群聊、私信间筛选，搜昵称、摘要和无结果词再清空，右键打开。拖动两侧分栏，1080×720 与 840×560 重开。隔离样本在 840×560 和 1280×900 点设置五项、滚动、逐档调整，开合助手、搜索和返回，重载后恢复默认。右键收藏，点星标按词和类型找回，跨会话定位后从顶部返回，取消并撤销 | 顺序、头像、时间、摘要、@ 标记和未读对应 B；空态可退；窄窗控件可用；恢复布局；对照 目录高亮联动，四档共用且记忆，返回保留读位与草稿，发送和关闭搜索可点；收藏仅自己可见，定位准确，顶部返回保留条件与行位置，最终返回保留原会话草稿 | 列表对照、四档字号与栏宽、前后读位及可点击性 |
 | inbox.read | ab | ui:MessagePane api:weibo/read api:weibo/poll test:im-read-through test:group-read-persistence test:e2e/weibo-im-p0 +test:e2e/history-pagination +test:controller +test:history-upgrade | 按手册「遮挡与已读」在 D、G 核现有会话底部、文字菜单和末条离屏，只读核双方回执。隔离件在旧位置手动标已读，离线确认未发出后恢复重试一次，重开核本端 | 打开分界与计数一致；后台、遮挡或离屏时零次自动确认；最后一层撤去且末条可见后自动确认恰一次，菜单撤后也不漏；切换不串读；对照 手动失败可见，恢复重试后本端重开一致；B 消息无重复；对照 短、长布局下缓存回退或新页未交付不代读 | 前后台及重开计数、各层撤除与末条可见顺序、确认目标和次数、重试状态 |
 | inbox.race | ab | test:e2e/astro-acceptance +api:weibo/read +test:controller +test:history-upgrade +api:weibo/poll | 分别留 D、G 未读，A 从 D 切到 G，B 按序发两条不同 T，切回对照。另在离线控制器延后旧确认并交付同秒新消息 | 切换后 G 内容和读位正确；未显示不代读；两条实收均保留一次；对照 迟到确认不清新未读，同秒不同消息不合并 | 切换顺序、未读和迟到对照 |
 | inbox.body | ab | ui:MessageBubble ui:MessageInlineText ui:MessageSegments ui:message-presentation api:avatar test:domain-im test:message-kind test:message-presentation test:message-emoticon test:time-format test:emoticon-image-proxy test:e2e/message-classification test:e2e/message-density | 核 B 的授权正文、表情、头像和 @。另用跨天媒体附文、撤回、可展开公告和未知类型样本 | 收发方向、时间、昵称、换行和类型准确；无重复占位词；对照 已知撤回状态明确，公告可展开收起；对照 未知项不阻断其他行 | 类型逐项对照和窄窗溢出结果 |
@@ -160,11 +160,11 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| backup.export | transfer | ui:BackupControl ui:api api:backup test:backup-exchange test:e2e/backup-export | S 实际导出明文和加密两包，R 独立核收。隔离件核本地媒体、在线补齐、取消、中断恢复和失败重试 | v2 两包分别核来源与接收摘要一致；范围、原件、缩略图、缺失和损失原因与样本一致；对照 取消或失败不冒充完成，恢复后可重试 | 两包摘要、各自进度和缺件结果 |
+| backup.export | transfer | ui:BackupControl ui:api api:backup test:backup-exchange test:e2e/backup-export | S 实际导出明文和加密两包，R 独立核收。隔离件核本地媒体、在线补齐、取消、中断恢复和失败重试 | v3 两包分别核来源与接收摘要一致；范围、原件、缩略图、缺失和损失原因与样本一致；对照 取消或失败不冒充完成，恢复后可重试 | 两包摘要、各自进度和缺件结果 |
 | backup.exclusions | transfer | +test:file-download +test:backup-migration | S 的一次下载未确认，另一次保存后用测试副本同名替换；关闭在线补齐导出，同机 R 离线核查 | 未确认和已被替换的内容不会当作原件进入包；S 原有有效文件未误删 | 源文件摘要、目标清单与缺失数 |
-| backup.merge | transfer | test:backup-migration | 同机 R 用异号、错密码和损坏包预览，再用正确 v1/v2 预览取消后合并，重复导入，冲突选跳过 | 未确认无写入；非法包拒绝；可恢复损失列明；新增、补充、重复、冲突与 S 对得上；冲突保留本地；重复不增 | 合并前后分项和源计数 |
+| backup.merge | transfer | test:backup-migration | 同机 R 用异号、错密码和损坏包预览，再用正确 v1/v2/v3 预览取消后合并，重复导入，冲突选跳过 | 未确认无写入；非法包拒绝；可恢复损失列明；新增、补充、重复、冲突与 S 对得上；冲突保留本地；重复不增；对照 同账号收藏随包恢复，撤回只留状态，旧包不复活取消项，目录与字号偏好不迁移 | 合并前后分项和源计数 |
 | backup.offline | transfer | ui:HistoryDialog ui:OfflineFiles | R 在隔离离线环境进本地历史，所有及指定会话搜词、翻页、查看上下文、定位引用、返回最新，查看图片并保存附件和缩略图 | 与 S 可恢复部分一致；撤回、仅摘要、仅缩略图有区分；离线打开无额外请求依赖 | 消息序号、原件摘要和缩略图标志 |
-| backup.upgrade | transfer | test:history-upgrade | 沿用 install.upgrade 在原登录核旧包手动升级至新版和旧包回位。另用合成旧库实跑迁移、明密自恢复、离线读和受控补缺 | 标准端升级与回位后身份、获准记录和有效附件保留，兼容旧版可读最新库；隔离迁移与两路恢复保留可恢复的 D/G、文件和撤回状态，局部损坏不阻断全页；可取缺口补齐；对照 过期资源不伪报成功 | 原登录升级及回位实见、合成旧库版本与迁移结果、明密两路各自落库数和缺口分列 |
+| backup.upgrade | transfer | test:history-upgrade | 沿用 install.upgrade 在原登录核旧包手动升级至新版和旧包回位。另用合成 v17、v18 旧库实跑 v19 迁移、明密自恢复、离线读和受控补缺 | 标准端升级与回位后身份、获准记录和有效附件保留，兼容旧版可读最新库；隔离迁移与两路恢复保留可恢复的 D/G、文件和撤回状态，局部损坏不阻断全页；可取缺口补齐；对照 过期资源不伪报成功 | 原登录升级及回位实见、合成旧库版本与迁移结果、明密两路各自落库数和缺口分列 |
 
 ## cli 本机命令行
 

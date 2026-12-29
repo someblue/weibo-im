@@ -277,7 +277,7 @@ export function validateService(e, meta, row) {
   check(e && Object.keys(e).length === serviceFields.length && serviceFields.every(k => Object.hasOwn(e, k)) &&
     e.run === meta.id && e.revision === meta.revision && e.version === meta.version && typeof e.node === "string" &&
     e.platform === native(row.platform) && buildId(e.buildId) && /^v\d+\.\d+\.\d+$/.test(e.node) &&
-    Number(e.node.slice(1).split(".")[0]) >= 22 && e.schema === 18 &&
+    Number(e.node.slice(1).split(".")[0]) >= 22 && e.schema === 19 &&
     Array.isArray(e.ports) && e.ports.length === 2 && e.ports.every(validPort) && e.ports[0] !== e.ports[1] &&
     e.whoami === "exit 4 SESSION_MISSING" && e.concurrentOwners === 2 &&
     serviceFlags.every(key => e[key] === true), row.key + " 服务证据缺失或不符");

@@ -65,7 +65,7 @@ node "$ENTRY" export "$BATCH" "$PLAN"
 4. 迁移、导出及自恢复逐项成功后，双方仅交换各自的 `darwin/` 或 `win32/` 下的 `plain.zip`、`encrypted.zip`、`export.json`。在对端批次目录按原层级落地，核对双方独立传递的摘要。不要传 `run-*` 或绝对路径。两端分别执行 `node "$ENTRY" import "$BATCH" "$PLAN"`，将 Windows 的 `win32/import.json` 传回 Mac。由 Windows 负责人独立核对原始结果和处理器报告，单独给出 import 最后一行的确认摘要 `WIN`。
 5. 在 Mac 执行 `node "$ENTRY" verify "$BATCH" "$WIN"`，回到可信管理仓库，以 `IM_BACKUP_EVIDENCE="$ROOT" node scripts/delivery.mjs once` 重新对账。复核期间保持使用同一私有证据目录。只信任经过双方核对并由操作人保管的原件。摘要用于发现错件、混批和改动；它不证明递交人身份，不能防止有权重写全部原件的人伪造结果。
 
-每次验收核对所有源文件的 Git blob、精确文件清单和树，按主机、实际架构、批次及明密两份包的摘要绑定消费结果。每路使用单独的 Vitest 进程和新目录。[迁移](../tests/backup-migration.test.ts) 38 例须含 7-Zip，四向[交换](../tests/backup-exchange.test.ts)各两例，逐项核对用例名称与成功状态。Windows 上 Node 可能返回 `os.machine() = unknown`，保留原值并核对 Node arm64、系统 ARM64 和独立的操作系统架构证据。套件变化时先审用例及其名称摘要。失败或过期时先撤下对应批次并保留失败证据，重新取证用新空目录，禁止拼接新旧成功项。
+每次验收核对所有源文件的 Git blob、精确文件清单和树，按主机、实际架构、批次及明密两份包的摘要绑定消费结果。每路使用单独的 Vitest 进程和新目录。[迁移](../tests/backup-migration.test.ts) 42 例须含 7-Zip 和 4 项收藏回归，四向[交换](../tests/backup-exchange.test.ts)各两例，逐项核对用例名称与成功状态。Windows 上 Node 可能返回 `os.machine() = unknown`，保留原值并核对 Node arm64、系统 ARM64 和独立的操作系统架构证据。套件变化时先审用例及其名称摘要。失败或过期时先撤下对应批次并保留失败证据，重新取证用新空目录，禁止拼接新旧成功项。
 
 ## Manager 如何核实互通
 

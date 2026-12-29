@@ -161,7 +161,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
               <DialogTitle>{mode === "export" ? "导出聊天备份" : "导入聊天备份"}</DialogTitle>
               <DialogDescription>
                 当前账号 {account.slice(4)} ·{" "}
-                {mode === "export" ? "ZIP 文件将保存到下载文件夹。" : "选择同账号的 ZIP 文件，预览后合并。"}
+                {mode === "export" ? "聊天记录和收藏将一起保存到下载文件夹中的 ZIP 文件。" : "选择同账号的 ZIP 文件，预览后合并。"}
               </DialogDescription>
             </DialogHeader>
             {!pending && !failure && job?.phase !== "done" && job?.phase !== "preview" && (
@@ -234,7 +234,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
               {backup && (
                 <>
                   <p>
-                    {backup.threads} 个会话 · {backup.count} 条消息 · 协议 v{backup.version}
+                    {backup.threads} 个会话 · {backup.count} 条消息 · 收藏 {backup.favorites ?? 0} 条 · 协议 v{backup.version}
                   </p>
                   {mode === "import" && (
                     <p>
@@ -281,6 +281,7 @@ export function BackupControl({ account, onMerging }: { account: string; onMergi
                     新增 {job.summary.added} · 补充 {job.summary.updated} · 重复 {job.summary.unchanged} ·
                     冲突 {job.summary.conflicts}
                   </p>
+                  {!!job.summary.skippedFavorites && <p>无法恢复 {job.summary.skippedFavorites} 条收藏变更（时间异常、消息缺失或冲突），保留本机状态。</p>}
                   {job.summary.examples.map((ex) => (
                     <p key={ex}>{ex}</p>
                   ))}

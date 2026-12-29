@@ -6,6 +6,7 @@ import { columns, portableAddress, readRecord, recordQuote, scanRows } from "./s
 import { isDeepStrictEqual } from "node:util";
 import type { ChatRecord, Manifest } from "./protocol";
 import type { Operation } from "./archive";
+import { mergeFavorites } from "./favorites";
 import { mediaSegments, storedMedia } from "./media";
 
 export interface MergeSummary {
@@ -14,6 +15,7 @@ export interface MergeSummary {
   unchanged: number;
   conflicts: number;
   examples: string[];
+  skippedFavorites?: number;
 }
 
 function sender(r: ChatRecord) {
@@ -322,6 +324,9 @@ export function mergeArchive(
         );
       if (write && changedReceipt && incomingReceipt)
         restoreReceipt.run(account, key, incoming.id, incomingReceipt, ownId);
+    }
+    if (manifest.favorites?.length) {
+      result.skippedFavorites = mergeFavorites(db, stage, manifest, write);
     }
     if (write) {
       const omit = db.prepare("insert or ignore into backup_omissions values(?,?,?)");

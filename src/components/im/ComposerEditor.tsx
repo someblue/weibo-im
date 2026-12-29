@@ -118,11 +118,13 @@ function insertDraftText(source: string, mode: "text" | "caption" = "text") {
 
 export interface ComposerEditorHandle {
   focus(atEnd?: boolean): void;
+  restoreCaret(offset: number): void;
   insertEmotion(token: string): void;
 }
 
-export function ComposerEditor({ ref, accountId, groupId, value, readOnly, shortcut, enterMode, onChange, onFiles, onWeiboImage }: {
+export function ComposerEditor({ ref, onCaret, accountId, groupId, value, readOnly, shortcut, enterMode, onChange, onFiles, onWeiboImage }: {
   ref: Ref<ComposerEditorHandle>;
+  onCaret: (offset:number) => void;
   accountId: string;
   groupId?: string;
   value: string;
@@ -207,6 +209,25 @@ export function ComposerEditor({ ref, accountId, groupId, value, readOnly, short
   }, []);
 
   useImperativeHandle(ref, () => ({
+    restoreCaret(offset) {
+      const editor = host.current;
+      if (!editor) return;
+      editor.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      // draftFragment recreates flat text, emoticon images and line breaks.
+      for (const [index, node] of Array.from(editor.childNodes).entries()) {
+        const text = node.nodeType === Node.TEXT_NODE;
+        const length = text ? node.textContent!.length : node instanceof HTMLImageElement ? node.alt.length : 1;
+        if (offset <= length) {
+          if (text) selection?.collapse(node, offset);
+          else selection?.collapse(editor, index + Number(offset > 0));
+          return;
+        }
+        offset -= length;
+      }
+      selection?.selectAllChildren(editor);
+      selection?.collapseToEnd();
+    },
     focus(atEnd) {
       const editor = host.current;
       if (!editor) return;
@@ -252,6 +273,8 @@ export function ComposerEditor({ ref, accountId, groupId, value, readOnly, short
         }}
         onBlur={event => {
           close();
+          const caret = caretText(event.currentTarget);
+          if (caret) onCaret(caret.left.length);
           const range = selectionWithin(event.currentTarget);
           if (range) bookmark.current = range.cloneRange();
         }}

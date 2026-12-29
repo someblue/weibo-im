@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
 import { TextActionMenu } from "./TextActionMenu";
 import { ContextMenu } from "@base-ui/react/context-menu";
-import { menuItemStyle } from "./MessageActionMenu";
+import { Star } from "lucide-react";
+import { FavoriteAction, menuItemStyle } from "./MessageActionMenu";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
 import type { ReactToMessage } from "@/domain/im/group-reactions";
 import type { MessageKind } from "@/domain/im/message-kind";
@@ -118,6 +119,9 @@ export const MessageNotice = React.memo(function MessageNotice({
 
 interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
+  saved?: boolean;
+  conversationKey:string;
+  changeFavorite?: (key:string,id:string,active:boolean)=>void;
   onLike?: ReactToMessage;
   onRecall: (id: string, refresh: boolean) => void;
   recallStatus?: RecallStatus;
@@ -132,7 +136,7 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
-  recallStatus, onRecall, onReply, onLike, onOpenQuote, quoteFeedback,
+  recallStatus, onRecall, saved, conversationKey, changeFavorite, onReply, onLike, onOpenQuote, quoteFeedback,
   message,
   knownMentionNames,
   presentation,
@@ -152,7 +156,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         className="my-2 flex justify-center">
         <div className={cn("max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-xs text-notice-foreground",
           isFlashed && "bg-highlight text-highlight-foreground")}>
-          {label}
+          {label}{saved && <span className="ml-2 text-primary">★ 已收藏</span>}
         </div>
       </div>
     );
@@ -222,6 +226,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   );
 
   return (
+    <FavoriteAction value={changeFavorite && (!recalled || saved) ? {saved:!!saved, toggle:()=>changeFavorite(conversationKey,getMessageId(message),!saved)}:null}>
     <div
       data-testid={presentation.testId}
       data-message-kind={presentation.kind}
@@ -252,9 +257,10 @@ export const MessageBubble = React.memo(function MessageBubble({
       )}
 
       <div className="flex min-w-0 flex-col">
-        {!isSelf && !isGroupContinued && (
+        {(saved || (!isSelf && !isGroupContinued)) && (
           <div className="mb-0.5 flex items-center gap-1.5 px-1">
-            <span title={senderName} className="truncate text-xs font-semibold text-foreground">{senderName}</span>
+            <span title={senderName} className="truncate text-xs font-semibold text-foreground">{isSelf ? "我" : senderName}</span>
+            {saved && <span className="flex shrink-0 items-center gap-1 text-xs text-primary"><Star className="size-3 fill-current"/>已收藏</span>}
           </div>
         )}
 
@@ -288,8 +294,10 @@ export const MessageBubble = React.memo(function MessageBubble({
         {onLike && <ReactionPicker actions={actions} />}
       </div>}
     </div>
+    </FavoriteAction>
   );
 }, (previous, next) =>
+  previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&
   previous.onRecall === next.onRecall && previous.recallStatus === next.recallStatus &&
   previous.message === next.message && previous.quoteFeedback === next.quoteFeedback &&
   previous.onReply === next.onReply && previous.onLike === next.onLike && previous.onOpenQuote === next.onOpenQuote &&

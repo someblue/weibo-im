@@ -112,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(18);
+    expect(latestSchemaVersion()).toBe(19);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -443,6 +443,7 @@ describe("recall reclassification migration", () => {
   function replayRepairMigration(): void {
     getDatabase().exec("drop trigger verify_quote_receipt_insert; drop trigger verify_quote_receipt_update");
     getDatabase().exec("drop trigger consume_pending_quote");
+    getDatabase().exec("drop trigger favorite_deleted; drop trigger favorite_recall");
     getDatabase().exec(`drop trigger search_revision_insert; drop trigger search_revision_update;
       drop trigger search_revision_delete; drop table search_revisions`);
     getDatabase().exec("alter table messages drop column summary_only");
@@ -661,4 +662,89 @@ describe("agent session index", () => {
     expect(getAgentSession("session-1")).toBeNull();
     expect(listAgentSessions()).toEqual([]);
   });
+});
+
+describe("local favorites", () => {
+  it.each([17, 18])(
+    "upgrades v%i and replays without dropping history, ranges, stars or search revisions",
+    async (version) => {
+      const { setFavorite, favoriteList } = await import("@/server/backup/favorites");
+      const db = getDatabase();
+      upsertMessages(ACCOUNT, KEY, [record("91"), record("92")], 100);
+      mergeRange(ACCOUNT, KEY, range("91", "92"));
+      db.exec("drop trigger favorite_deleted; drop trigger favorite_recall; drop table favorites");
+      if (version === 17)
+        db.exec(
+          "drop trigger search_revision_insert;drop trigger search_revision_update;drop trigger search_revision_delete;drop table search_revisions",
+        );
+      const migrate = () => {
+        db.exec("update schema_version set version=" + version);
+        storeGlobals().migrationVersion = version;
+        expect(currentSchemaVersion()).toBe(19);
+      };
+      migrate();
+      setFavorite(ACCOUNT, KEY, "91", true);
+      migrate();
+      expect(countMessages(ACCOUNT, KEY)).toBe(2);
+      expect(listRanges(ACCOUNT, KEY)).toEqual([range("91", "92")]);
+      expect(favoriteList(ACCOUNT)).toMatchObject([{ id: "91", text: "message-91" }]);
+      expect(db.prepare("select * from search_revisions").all()).toHaveLength(version === 17 ? 0 : 1);
+    },
+  );
+
+  it("isolates identical IDs, suppresses recalled content and hides the quoted preview", async () => {
+    const { setFavorite, favoriteList } = await import("@/server/backup/favorites");
+    for (const owner of [ACCOUNT, "uid:8"]) {
+      upsertMessages(
+        owner,
+        KEY,
+        [
+          record("11"),
+          record("12", {
+            quoteSourceId: "11",
+            rawJson: JSON.stringify({ id: "12", source_msg: { mid: "11", text: "message-11" } }),
+          }),
+        ],
+        100,
+      );
+      setFavorite(owner, KEY, "11", true);
+      setFavorite(owner, KEY, "11", true);
+      setFavorite(owner, KEY, "12", true);
+    }
+    upsertMessages(
+      ACCOUNT,
+      KEY,
+      [record("11", { isRecalled: true, bodyText: null, rawJson: '{"id":"11","type":344}' })],
+      200,
+    );
+    const list = favoriteList(ACCOUNT);
+    expect(list).toHaveLength(2);
+    expect(list.find((f) => f.id === "11")).toMatchObject({ unavailable: "recalled", sent: 11 });
+    expect(JSON.stringify(list)).not.toContain("message-11");
+    expect(JSON.stringify(favoriteList("uid:8"))).toContain("message-11");
+    getDatabase().prepare("delete from messages where account_id=? and message_id='12'").run(ACCOUNT);
+    expect(favoriteList(ACCOUNT).find((f) => f.id === "12")).toMatchObject({ unavailable: "deleted" });
+    setFavorite(ACCOUNT, KEY, "12", false);
+    expect(favoriteList(ACCOUNT)).toHaveLength(1);
+    expect(favoriteList("uid:8")).toHaveLength(2);
+  });
+});
+
+it("keeps a deleted quoted source out of reply text, preview and search even when only the reply is starred", async () => {
+  const { favoriteList, setFavorite } = await import("@/server/backup/favorites");
+  const { groupReplyDivider } = await import("@/domain/im/message-quote");
+  const text = "「@A: secret" + groupReplyDivider + "confirmed";
+  upsertMessages(
+    ACCOUNT,
+    KEY,
+    [
+      record("88"),
+      record("89", { bodyText: text, quoteSourceId: "88", rawJson: JSON.stringify({ id: "89", text }) }),
+    ],
+    100,
+  );
+  setFavorite(ACCOUNT, KEY, "89", true);
+  expect(favoriteList(ACCOUNT)).toMatchObject([{ kind: "引用", text: "confirmed", summary: "secret" }]);
+  getDatabase().prepare("delete from messages where account_id=? and message_id='88'").run(ACCOUNT);
+  expect(JSON.stringify(favoriteList(ACCOUNT))).not.toContain("secret");
 });

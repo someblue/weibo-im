@@ -139,3 +139,34 @@ test("own summaries, local placeholders and quoted replies have no recall action
     await page.keyboard.press("Escape");
   }
 });
+
+test("收藏自己的消息后撤回，收藏列表只留状态且原文不能搜到", async ({ page }) => {
+  let starred = false;
+  let recalled = false;
+  await page.route("**/api/backup", route => {
+    const { action, active } = route.request().postDataJSON();
+    if (action === "favorite") starred = active;
+    const key = "group:101", id = "9007199254740993";
+    const state = recalled ? { unavailable: "recalled" } : { text: "三点见 [微笑]", kind: "文本" };
+    return route.fulfill({ json: action === "stars" ? (starred ? [key + "/" + id] : []) :
+      action === "favorites" ? (starred ? [{ key, id, sender: "我", name: "测试群", sent: 100, ...state }] : []) : {} });
+  });
+  const { row, open, menu, confirmed } = await openChat(page, true);
+  await page.route("**/api/weibo/recall", route => {
+    recalled = true;
+    return route.fulfill({ json: confirmed });
+  });
+  await open();
+  await page.getByRole("menuitem", { name: "收藏", exact: true }).click();
+  await expect(row.getByText("已收藏")).toBeVisible();
+  await open();
+  await menu.click();
+  await expect(row.getByText("已撤回")).toBeVisible();
+  await page.getByRole("button", { name: "收藏消息", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "收藏消息" });
+  await expect(dialog).toContainText("原消息已撤回");
+  await expect(dialog).not.toContainText("三点见");
+  await expect(dialog).not.toContainText("定位原消息");
+  await dialog.getByLabel("搜索收藏").fill("三点见");
+  await expect(dialog).toContainText("没有匹配的收藏");
+});

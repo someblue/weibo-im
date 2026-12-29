@@ -10,10 +10,12 @@ import { backupRequest } from "./api";
 export function HistoryDialog({
   account,
   close,
-  initial,
+  initial, bar, end,
 }: {
   account: string;
   close(): void;
+  bar?: React.ReactNode;
+  end?: () => void;
   initial?: { key: string; id: string };
 }) {
   const [threads, setThreads] = useState<{ key: string; name: string }[]>([]);
@@ -70,11 +72,13 @@ export function HistoryDialog({
           <DialogTitle>本地历史</DialogTitle>
           <DialogDescription>浏览和搜索已导入的会话。</DialogDescription>
         </DialogHeader>
+        {bar && <div className="sticky top-0 z-10">{bar}</div>}
         <select
           aria-label="历史会话"
           className="w-full rounded border p-2"
           value={thread}
           onChange={(e) => {
+            end?.();
             setThread(e.target.value);
             setTarget("");
             setOffset("0");
@@ -102,6 +106,7 @@ export function HistoryDialog({
           <Button
             variant="outline"
             onClick={() => {
+              end?.();
               setTarget("");
               setOffset("0");
             }}
@@ -112,7 +117,7 @@ export function HistoryDialog({
         {error && <p role="alert">{error}</p>}
         {page && !page.items.length && <p className="text-sm text-muted-foreground">没有匹配的本地消息</p>}
         {page?.items.map((m) => (
-          <article key={m.key + "/" + m.id} className="rounded border p-3 text-sm">
+          <article key={m.key + "/" + m.id} className={target===m.id ? "rounded border border-primary bg-highlight p-3 text-sm" : "rounded border p-3 text-sm"}>
             <header className="text-xs text-muted-foreground">
               {threads.find((t) => t.key === m.key)?.name || m.key} · {m.sender} ·{" "}
               {new Date(m.time * 1000).toLocaleString()}

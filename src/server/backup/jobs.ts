@@ -60,6 +60,7 @@ export function status(job: Job) {
       source: m.source,
       exportedAt: m.exportedAt,
       count: m.count,
+      favorites: m.favorites?.filter(item => item.active).length ?? 0,
       threads: m.conversations.length,
       coverage: m.coverage,
       losses: m.losses,

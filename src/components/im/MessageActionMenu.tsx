@@ -2,14 +2,17 @@
 
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { flushSync } from "react-dom";
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 export const menuItemStyle = "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50";
+
+export const FavoriteAction = createContext<{saved:boolean; toggle():void} | null>(null);
 
 export function MessageActionMenu({ trigger, triggerProps, label, onOpenChange, children }: {
   trigger: ReactElement; label: string; onOpenChange?: (open: boolean) => void; children: ReactNode;
   triggerProps?: Pick<ContextMenu.Trigger.Props, "tabIndex" | "onMouseDownCapture" | "onContextMenuCapture" | "onTouchStartCapture">;
 }) {
+  const favorite = useContext(FavoriteAction);
   const [open, setOpen] = useState(false);
   const popup = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
@@ -51,6 +54,7 @@ export function MessageActionMenu({ trigger, triggerProps, label, onOpenChange, 
           ? focusTarget.current : triggerRef.current?.isConnected ? triggerRef.current : undefined}
           className="max-h-[var(--available-height)] min-w-32 max-w-[calc(100vw-8px)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg">
           {children}
+          {favorite && <ContextMenu.Item className={menuItemStyle} onClick={favorite.toggle}>{favorite.saved ? "取消收藏" : "收藏"}</ContextMenu.Item>}
         </ContextMenu.Popup>
       </ContextMenu.Positioner>
     </ContextMenu.Portal>

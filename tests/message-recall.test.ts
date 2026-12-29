@@ -109,3 +109,55 @@ it("never offers local placeholders, foreign messages or unarchived notices", ()
   }
   expect(editableOriginal({ ...own, kind: "recalled", hasRecallArchive: false })).toBeUndefined();
 });
+
+it.each(["", "fixture-password"])("keeps a confirmed recall redacted in favorites through ZIP restore (%s)", async password => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { favoriteList, setFavorite } = await import("@/server/backup/favorites");
+  const { exportArchive, openStaging, validateArchive } = await import("@/server/backup/archive");
+  const { mergeArchive } = await import("@/server/backup/merge");
+  const root = mkdtempSync(join(tmpdir(), "recall-favorites-"));
+  const zip = join(root, "favorites.zip");
+  const stage = openStaging(":memory:");
+  const op = { signal: new AbortController().signal, check() {}, progress() {} };
+  const session = { accountId: account, ownUserId: "9001", cookie: "synthetic" };
+  const expectHidden = () => {
+    const list = favoriteList(account);
+    expect(list).toHaveLength(2);
+    for (const row of list) {
+      expect(row).toMatchObject({ id: mid, sender: "9001", sent: 100, unavailable: "recalled" });
+      expect(row).not.toHaveProperty("text");
+      expect(row).not.toHaveProperty("preview");
+    }
+    expect(JSON.stringify(list)).not.toContain(original.text);
+  };
+  try {
+    vi.stubEnv("WEIBO_IM_DB", join(root, "source.sqlite"));
+    resetStoreForTests();
+    for (const key of ["group:101", "dm:303"]) {
+      save(key);
+      setFavorite(account, key, mid, true);
+      expect(favoriteList(account).find(item => item.key === key)).toMatchObject({ text: original.text });
+      const info = { id: mid, recall_text: notice };
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json(key === "dm:303" ? info :
+        { result: true, info: { ...info, gid: "101" } }));
+      expect(await (await request(key)).json()).toMatchObject({ state: "confirmed" });
+    }
+    expectHidden();
+    await exportArchive(zip, session, password, false, op);
+    vi.stubEnv("WEIBO_IM_DB", join(root, "destination.sqlite"));
+    resetStoreForTests();
+    const manifest = await validateArchive(zip, stage, account, password, op);
+    expect(mergeArchive(stage, manifest, false, op)).toMatchObject({ added: 2, skippedFavorites: 0 });
+    expect(favoriteList(account)).toEqual([]);
+    mergeArchive(stage, manifest, true, op);
+    expectHidden();
+    expect(visibleMessage(storedMessage(account, "dm:303", mid)!, "9001")).toMatchObject({ kind: "recalled", content: original.text });
+  } finally {
+    stage.close();
+    vi.stubEnv("WEIBO_IM_DB", ":memory:");
+    resetStoreForTests();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

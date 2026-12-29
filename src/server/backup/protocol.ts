@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const FORMAT = "weibo-im-history";
-export const VERSION = 2;
+export const VERSION = 3;
 export const limits = {
   entries: 100_000,
   archive: 16 * 1024 ** 3,
@@ -208,9 +208,16 @@ export const pageSchema = z.object({
   conversation: keySchema,
   messages: z.array(recordSchema).max(limits.messagesPerPage),
 });
+export const favoriteSchema = z.object({
+  key: keySchema, id, changed: number, active: z.boolean(),
+  sender: z.string().max(4096), sent: nonnegative, hideQuote: z.boolean(),
+  unavailable: z.enum(["recalled", "deleted"]).nullable(),
+});
+export type FavoriteRecord = z.infer<typeof favoriteSchema>;
 export const manifestSchema = z.object({
   format: z.literal(FORMAT),
-  version: z.union([z.literal(1), z.literal(VERSION)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(VERSION)]),
+  favorites: z.array(favoriteSchema).optional(),
   losses: lossesSchema.optional(),
   omissions: z
     .array(z.object({ key: digest, reason: z.enum(["skipped", "threads", "metadata"]) }))

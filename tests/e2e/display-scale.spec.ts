@@ -11,7 +11,7 @@ test("one settings entry, five linked anchors and the session-only DND indicator
   await page.goto("/");
   await expect(page.getByTestId("message-1003")).toBeVisible();
   const identity = page.getByTestId("account-identity");
-  await expect(identity.locator("..").getByRole("button")).toHaveCount(1);
+  await expect(identity.locator("..").getByRole("button")).toHaveCount(2);
   await settings(page).click();
   await page.keyboard.press("Control+f");
   await expect(page.getByTestId("message-search")).toHaveCount(0);

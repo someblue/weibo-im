@@ -218,6 +218,11 @@ interface MessagePaneProps {
   readBlockedReason: string | null;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
+  favoritePage?: {id:string; page:import("@/client/im/transport").TimelinePage};
+  favoriteBar?: React.ReactNode;
+  endFavorite?: () => void;
+  stars?: Set<string>;
+  changeFavorite?: (key:string,id:string,active:boolean)=>void;
   onMessageJump?: () => void;
   currentUser?: CurrentUserSummary | null;
   /** A search-driven backward extension is paging right now (`ConversationViewState`). */
@@ -256,14 +261,14 @@ export const MessagePane = React.memo(function MessagePane({
   readBlockedReason,
   onRetryMessages,
   jumpToMessageId,
-  onMessageJump,
+  onMessageJump, favoritePage, favoriteBar, endFavorite, stars, changeFavorite,
   currentUser,
   searchExtending = false,
   searchExtendError = null,
   onExtendHistory,
 }: MessagePaneProps) {
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
-  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves);
+  const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves, favoritePage?.page);
   const { page, extend, visit, moveWindow } = timeline;
   const error = latestError ?? (page ? null : historyError);
   const recall = useCallback((id: string, refresh: boolean) => {
@@ -294,11 +299,13 @@ export const MessagePane = React.memo(function MessagePane({
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery,
-    JSON.stringify(filter ?? null));
+  const filterKey = JSON.stringify(filter ?? null);
+  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery, filterKey);
   const { setCursor, refresh: refreshSearch } = search;
   const searchJump = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => searchJump.current?.abort(), [search.page?.revision]);
+  // A background revision can change a neighbour while a jump is in flight.
+  // visit rechecks the window and the selected text before it commits.
+  useLayoutEffect(() => () => searchJump.current?.abort(), [scope, filterKey]);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
@@ -1211,11 +1218,16 @@ export const MessagePane = React.memo(function MessagePane({
   };
 
   const handleScrollToBottom = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (favoriteBar && (loading || latestError)) {
+      if (!loading) onRetryMessages();
+      return;
+    }
     if (!page && !timeline.returnLabel && messages.length === 0) return;
     const source = event.currentTarget;
     quote.cancel();
     if (timeline.verifyMoves && !await timeline.back("latest")) return;
     timeline.latest();
+    endFavorite?.();
     advanceScrollIntent("explicit-bottom");
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
@@ -1339,6 +1351,16 @@ export const MessagePane = React.memo(function MessagePane({
     });
   }, [scope, quote, visit, search.page, renderedWindow.messages, refreshSearch, historyEndId,
     renderEndMessageId, showReadingWindow]);
+
+  const openedFavorite = useRef(false);
+  useLayoutEffect(() => {
+    if (favoritePage && !openedFavorite.current) {
+      openedFavorite.current = true;
+      positionedConversationRef.current = conversationKey;
+      setPinnedToBottom(false, "favorite");
+      setReveal({ scope, id: favoritePage.id, reason: "favorite" });
+    }
+  }, [favoritePage, conversationKey, scope, setPinnedToBottom]);
 
   useLayoutEffect(() => {
     if (!reveal || reveal.scope !== scope || positionedReveal.current === reveal) return;
@@ -1583,6 +1605,7 @@ export const MessagePane = React.memo(function MessagePane({
           )}
         </div>
       </header>
+      {favoriteBar}
 
       {readHint && (hasUnread || readError) && (
         <div id={readHintId} role="status" className="border-b bg-muted px-4 py-2 text-sm text-muted-foreground">
@@ -1810,6 +1833,9 @@ export const MessagePane = React.memo(function MessagePane({
             const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
             const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
               <MessageBubble
+                saved={stars?.has(conversationKey + "/" + messageIdentifier)}
+                changeFavorite={changeFavorite}
+                conversationKey={conversationKey}
                 onReply={onReply}
                 onLike={onLike}
                 onRecall={recall}
@@ -1863,6 +1889,8 @@ export const MessagePane = React.memo(function MessagePane({
                   {choice && <ContextMenu.Item className={menuItemStyle} onClick={() => settings.current?.toggleBanner(choice)}>
                     {filter?.keys.includes(choice.key) ? "恢复显示" : "在本群隐藏"}{choice.kind === "known" ? choice.label : "这种横幅…"}
                   </ContextMenu.Item>}
+                  {stars?.has(conversationKey+"/"+messageIdentifier) && changeFavorite &&
+                    <ContextMenu.Item className={menuItemStyle} onClick={()=>changeFavorite(conversationKey,messageIdentifier,false)}>取消收藏</ContextMenu.Item>}
                 </TextActionMenu> : row}
               </React.Fragment>
             );

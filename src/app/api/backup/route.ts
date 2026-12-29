@@ -11,7 +11,9 @@ import {
   startImport,
   status,
 } from "@/server/backup/jobs";
-import { limits } from "@/server/backup/protocol";
+import { favoriteList, favoriteRecords, setFavorite } from "@/server/backup/favorites";
+import { getDatabase } from "@/server/store/db";
+import { id, keySchema, limits } from "@/server/backup/protocol";
 import { historyPage, historyThreads, offlineResource, saveResource } from "@/server/backup/history";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +25,9 @@ const command = z.discriminatedUnion("action", [
   ...(["status", "commit", "cancel"] as const).map((action) =>
     z.object({ action: z.literal(action), id: z.uuid() }),
   ),
+  z.object({ action: z.literal("favorites") }),
+  z.object({ action: z.literal("stars") }),
+  z.object({ action: z.literal("favorite"), key: keySchema, id, active: z.boolean() }),
   z.object({ action: z.literal("threads") }),
   z.object({ action: z.literal("save"), digest: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({
@@ -87,6 +92,19 @@ export async function POST(request: Request) {
         break;
       case "save":
         result = await saveResource(account, cmd.digest);
+        break;
+      case "favorite":
+        requireAccount(account);
+        setFavorite(account, cmd.key, cmd.id, cmd.active);
+        result = {ok:true};
+        break;
+      case "stars":
+        requireAccount(account);
+        result = favoriteRecords(getDatabase(),account,true).map(({key,id}) => key + "/" + id);
+        break;
+      case "favorites":
+        requireAccount(account);
+        result = favoriteList(account);
         break;
       case "threads":
         result = historyThreads(account);

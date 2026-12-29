@@ -86,7 +86,7 @@ function begin(root, tested, app, backup, until) {
 // Count and identify the full reviewed suites, including the optional 7zz case.
 // New cases require updating this expectation after checking the actual titles.
 const cases = {
-  migration: [38, "3e2bfaae21d8c0804a990a7e400152a8effc8152a05f022b748ae582bc8d7029"],
+  migration: [42, "131d13e202f92205369efe0ca4c906753a9af1624f1b58e411dada48b43ef346"],
   exchange: [2, "fb0b1d3197e9e37d04a4484192c3b9611839077615068795ee3caaf8692d03c6"],
 };
 export function summary(result, suite) {

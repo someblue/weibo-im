@@ -14,6 +14,7 @@ import {
   LogIn,
   RefreshCw,
   Search,
+  Star,
   SlidersHorizontal,
   Users,
   X,
@@ -58,6 +59,7 @@ interface ConversationListProps {
   searchQuery: string;
   onSearchChange: (nextQuery: string) => void;
   globalDnd: boolean;
+  onFavorites: () => void;
   onOpenSettings: () => void;
   currentUser: AccountProfileResponse["profile"] | null;
   contactsLoading?: boolean;
@@ -281,6 +283,7 @@ export const ConversationList = React.memo(function ConversationList({
   searchQuery,
   onSearchChange,
   globalDnd,
+  onFavorites,
   onOpenSettings,
   currentUser,
   contactsLoading = false,
@@ -335,6 +338,7 @@ export const ConversationList = React.memo(function ConversationList({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <IconAction label="收藏消息" onClick={onFavorites}><Star className="size-4" /></IconAction>
           <IconAction label={`通知与系统偏好设置，全局免打扰已${globalDnd ? "开启" : "关闭"}，在消息通知中调整`} onClick={onOpenSettings}>
             <SlidersHorizontal className="size-3.5" />
           </IconAction>

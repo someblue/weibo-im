@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { lightDiff, lightPR, lightPush } from "./backup-scope.mjs";
+import { checksDiff } from "./checks-scope.mjs";
 import { proof } from "./local-exchange.mjs";
 
 // Repository workflow IDs, not display names. Re-registration requires review.
@@ -16,7 +17,7 @@ const ubuntu = "ubuntu-latest";
 
 // A PR can retain every job/step name while changing what the steps do.
 // Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
-const approved = { ci: "e047749b618a964f7aa549d0126cd6fa6518e5cf",
+const approved = { ci: "7050489fe92242f00631ea092804196fa203d00f",
   "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
 const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
 function trustedWorkflow(name, tested, legacy) {
@@ -178,6 +179,27 @@ function anchor(row) {
     sha(local.tree) && /^[a-f0-9]{64}$/.test(local.digest) && local.until > Date.now();
 }
 
+function checksSteps(jobs, run, tested, pr, main) {
+  const app = jobs.get("app"), scope = jobs.get("checks-scope"), unit = jobs.get("static");
+  if (![...jobs.values()].every(j => on(j, ubuntu) && executed(j, run)) ||
+      !completed(app, "Check " + tested) || !app.steps.every(passed) ||
+      !completed(unit, "CI and regression tests") || !completed(unit, "Validate release notes")) return false;
+  const markers = scope?.steps?.filter(s => s.name?.startsWith("Classify "));
+  if (markers?.length !== 1 || !passed(markers[0])) return false;
+  const before = markers[0].name.split(" ")[1];
+  if (!sha(before) || markers[0].name !== "Classify " + before + " " + tested) return false;
+  if (jobs.has("E2E exempt")) {
+    if (jobs.size !== 4 || !completed(jobs.get("E2E exempt"), "Exempt browser tests") ||
+        !completed(unit, "Offline release tests")) return false;
+    // Recompute the exemption independently, including the tested merge tree.
+    if (!pr) return lightPush(before, tested, checksDiff);
+    return before === main && pr.head.repo.id === pr.base.repo.id &&
+      lightPR(main, pr.head.sha, checksDiff) && lightPR(main, tested, checksDiff);
+  }
+  return jobs.size === 6 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
+    [1, 2, 3].every(n => completed(jobs.get("E2E " + n + "/3"), "Playwright " + n + "/3"));
+}
+
 function readJobs(api, r, checks, diverged) {
   const page = api(`/actions/runs/${r.id}/attempts/${r.run_attempt}/jobs?per_page=100`);
   const jobs = page.jobs;
@@ -237,9 +259,7 @@ export function evidence(api, project, main) {
     if ((legacy && pr) || !trustedWorkflow(workflow, row.merge ?? head, legacy)) return row;
     row.jobs = [...jobs.values()].map(j => j.id).sort((a, b) => a - b);
     if (workflow === "ci") {
-      const job = jobs.get("app");
-      row.ok = jobs.size === 1 && on(job, ubuntu) && executed(job, r) && job.steps.every(passed) &&
-        ["Check " + (row.merge ?? head), "Run pnpm test", "Run pnpm test:e2e"].every(s => completed(job, s));
+      row.ok = checksSteps(jobs, r, row.merge ?? head, pr, main);
     } else {
       const result = exchangeSteps(jobs, row.merge ?? head, r);
       if (result && (!pr || result.before === pr.base.sha)) Object.assign(row, result, { ok: true });
@@ -327,7 +347,8 @@ export function verifiedCI(ci, head) {
         ![...fields, "merge"].every(key => sha(app[key]) && app[key] === backup[key]) ||
         new Set([head, app.merge, app.recordedBase, app.verifiedBase]).size !== 4 ||
         backup.local.tree !== app.mergeTree || !ci.every(r => Array.isArray(r.jobs) && r.jobs.every(positive)) ||
-        app.jobs.length !== 1 || backup.jobs.length !== 3 || new Set([...app.jobs, ...backup.jobs]).size !== 4) return false;
+        ![4, 6].includes(app.jobs.length) || backup.jobs.length !== 3 ||
+        new Set([...app.jobs, ...backup.jobs]).size !== app.jobs.length + backup.jobs.length) return false;
   }
   const chain = [backup, ...(backup.inherited ?? [])];
   return chain.every((r, i) => r.workflow === "backup-exchange" && valid(r) &&

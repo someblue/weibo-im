@@ -10,7 +10,8 @@ export default defineConfig({
     timeout: 5000,
   },
   fullyParallel: false,
-  workers: 1,
+  // CI shards have independent runners. Keep each spec together on its worker.
+  workers: process.env.CI ? 2 : 1,
   reporter: [
     ["list"],
     ["html", { open: "never", outputFolder: "test-results/html-report" }],

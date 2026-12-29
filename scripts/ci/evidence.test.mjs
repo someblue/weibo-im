@@ -62,7 +62,7 @@ function fixture(t, overlap = false) {
   let main = tip;
   const runs = [], checks = [], prs = [];
   const jobs = new Map();
-  function run(head, mode, before, pr) {
+  function run(head, mode, before, pr, light = false) {
     const id = ++serial, app = mode === "app";
     const r = { id, ...green, run_attempt: 1, run_started_at: timing.started_at, updated_at: timing.completed_at,
       head_sha: head, head_commit: { id: head }, head_branch: pr?.head.ref ?? "main",
@@ -90,7 +90,15 @@ function fixture(t, overlap = false) {
       job("windows", windows, produce), job("mac", "macos-latest", [...produce, consume[1], "Verify Mac download", consume[0]]),
       job("restore-windows", windows, [consume[0]]), job("windows-self", windows, [consume[1]]),
     ];
-    jobs.set(id, app ? [job("app", ubuntu, ["Check " + (pr?.merge_commit_sha ?? head), "Run pnpm test", "Run pnpm test:e2e"])] : [
+    const tested = pr?.merge_commit_sha ?? head;
+    jobs.set(id, app ? [
+      job("app", ubuntu, ["Check " + tested, "Complete job"]),
+      job("checks-scope", ubuntu, ["Classify " + (before ?? base) + " " + tested]),
+      job("static", ubuntu, ["CI and regression tests", "Validate release notes",
+        ...(light ? ["Offline release tests"] : ["Typecheck", "Run pnpm lint", "Run pnpm test"])]),
+      ...(light ? [job("E2E exempt", ubuntu, ["Exempt browser tests"])] :
+        [1, 2, 3].map(n => job("E2E " + n + "/3", ubuntu, ["Playwright " + n + "/3"]))),
+    ] : [
       job("scope", ubuntu, ["Scope " + before + " " + (pr?.merge_commit_sha ?? head)]), ...native,
     ]);
     return r;
@@ -185,18 +193,20 @@ test("reject missing history, workflow substitution and partial or mixed-directi
 test("a green light PR is bound to its original head, merge, app, suite and current full base", t => {
   const { tip, middle, run, commit, git, prs, checks, read, anchor, jobs } = fixture(t);
   git("switch", "-qc", "docs");
-  const head = commit("README.md");
+  const head = commit("CHANGELOG.md");
   git("switch", "-q", "main");
   git("merge", "--no-ff", "-qm", "merge", head);
   const pr = { number: 7, state: "open", merged_at: null, merge_commit_sha: git("rev-parse", "HEAD"),
     head: { sha: head, repo: repository, ref: "docs" }, base: { sha: tip, ref: "main", repo: repository } };
   prs.push(pr);
-  const app = run(head, "app", tip, structuredClone(pr));
+  const app = run(head, "app", tip, structuredClone(pr), true);
   const exchange = run(head, "docs", tip, structuredClone(pr));
   const ok = () => verifiedCI(read().followup[0].ci, head);
   assert.equal(ok(), true);
   for (const [obj, key, value] of [
     [jobs.get(app.id)[0].steps[0], "name", "Check " + head],
+    [jobs.get(app.id)[2].steps[2], "conclusion", "skipped"],
+    [jobs.get(app.id)[3].steps[0], "conclusion", "skipped"],
     [checks[0].app, "id", 999], [checks[1].check_suite, "id", 888],
     [pr.base, "sha", middle], [pr, "merge_commit_sha", head],
     [exchange.pull_requests[0].base, "sha", middle], [exchange.pull_requests[0].head, "sha", tip],
@@ -323,7 +333,8 @@ test("a local PR needs the tested merge with both current parents, matching suit
     [pr.base, "sha", head], [pr, "merge_commit_sha", head], [pr.head, "repo", { id: 99 }],
     [checks[0].app, "id", 99], [checks[2].check_suite, "id", 99], [prod, "steps", prod.steps.slice(1)],
     [jobs.get(app.id)[0], "runner_id", 0], [prod, "created_at", "2026-01-01T00:02:00Z"], [consumer, "runner_id", 0],
-    [jobs.get(app.id)[0].steps[1], "conclusion", "skipped"], [jobs.get(app.id)[0], "steps", jobs.get(app.id)[0].steps.slice(0, 1)],
+    [jobs.get(app.id)[0].steps[1], "conclusion", "skipped"], [jobs.get(app.id)[2], "steps", jobs.get(app.id)[2].steps.slice(0, 1)],
+    [jobs.get(app.id)[4].steps[0], "conclusion", "skipped"], [jobs.get(app.id)[3], "name", "E2E 2/3"],
     [prod, "steps", [...prod.steps, { ...step("Post"), conclusion: "failure" }]],
     [prod.steps[0], "started_at", "2026-01-01T00:00:00Z"], [backup, "updated_at", timing.started_at],
     [consumer, "steps", consumer.steps.slice(1)], [consumer, "steps", consumer.steps.slice(0, 1)],

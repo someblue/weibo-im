@@ -112,7 +112,7 @@ Mac 日常验收负责定向场景，发行工作区负责冻结候选的整批�
 
 ### 桌面验收的输入边界
 
-日常优先用隔离 Mac。[Windows 现场旧记录](testing/windows-arm64.md)只供追溯。Windows 只在获准独占的完整桌面上用 Computer Use 操作和取证。禁用融合模式、单应用模式、Parallels 控制命令、模拟按键和注入控制接口。需要 x64 证据时，在相应平台的原生 x64 环境另验，ARM64 或仿真结果不能代替。使用 [Mac 单一私聊工具](testing/macos-rc.md)或 [Windows 无账号自检](testing/windows-native-qa.md)时，按各自手册核对固定产品提交和原树，隔离变体只证明所测范围。个人 Mac 不接公开仓库的自托管 runner。
+日常优先用隔离 Mac，仅在[验收范围](testing/README.md#验收范围)要求时启用 Windows。Windows 产品 UI 只在获准独占的完整桌面上用 Computer Use 操作和取证。禁用融合模式、单应用模式，禁止用 Parallels 控制命令、模拟按键或注入接口操控产品。环境与进程准备、只读诊断及故障恢复见[本机虚拟机验收](testing/windows-acceptance.md#本机虚拟机验收)。[Windows 现场旧记录](testing/windows-arm64.md)只供追溯。需要 x64 证据时，在相应平台的原生 x64 环境另验，ARM64 或仿真结果不能代替。使用 [Mac 单一私聊工具](testing/macos-rc.md)或 [Windows 无账号自检](testing/windows-native-qa.md)时，按各自手册核对固定产品提交和原树，隔离变体只证明所测范围。个人 Mac 不接公开仓库的自托管 runner。
 
 默认用户会在同一台机器上继续工作。验收不得移动用户的系统光标、抢占前台焦点、向全局发送按键或擅自覆盖系统剪贴板。屏幕已解锁、用户同意测试、开发者独占工作区，均不构成独占输入授权。
 

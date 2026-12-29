@@ -54,7 +54,7 @@ jobs:
       - &light
         name: Exempt Windows exchange
         if: needs.scope.outputs.mode == 'light'
-        run: echo "No native backup test required for these paths."
+        run: echo "Light scope confirmed. Windows migration, export and restore are exempt." | tee -a "$GITHUB_STEP_SUMMARY"
       - &checkout
         if: needs.scope.outputs.mode != 'light'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

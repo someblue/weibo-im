@@ -97,8 +97,8 @@ function fixture(t, overlap = false) {
       job("static", ubuntu, ["CI and regression tests", "Validate release notes",
         ...(light ? ["Offline release tests"] : ["Typecheck", "Run pnpm lint", "Run pnpm test"])]),
       ...(light ? [job("E2E exempt", ubuntu, ["Exempt browser tests"])] :
-        [1, 2, 3].map(n => job("E2E " + n + "/3", ubuntu,
-          ["Playwright " + n + "/3", ...(n === 3 ? ["Isolated PERF-01"] : [])]))),
+        [1, 2, 3, 4].map(n => job("E2E " + n + "/4", ubuntu,
+          ["Playwright " + n + "/4", ...(n === 3 ? ["Isolated PERF-01"] : [])]))),
       job("windows-lib", ubuntu, ["Exempt Windows library tests"]),
     ] : [
       job("scope", ubuntu, ["Scope " + before + " " + (pr?.merge_commit_sha ?? head)]), ...native,
@@ -336,8 +336,9 @@ test("a local PR needs the tested merge with both current parents, matching suit
     [checks[0].app, "id", 99], [checks.find(c => c.name === "windows").check_suite, "id", 99], [prod, "steps", prod.steps.slice(1)],
     [jobs.get(app.id)[0], "runner_id", 0], [prod, "created_at", "2026-01-01T00:02:00Z"], [consumer, "runner_id", 0],
     [jobs.get(app.id)[0].steps[1], "conclusion", "skipped"], [jobs.get(app.id)[2], "steps", jobs.get(app.id)[2].steps.slice(0, 1)],
+    [jobs.get(app.id)[6].steps[0], "conclusion", "skipped"],
     [jobs.get(app.id)[5].steps[1], "conclusion", "skipped"],
-    [jobs.get(app.id)[4].steps[0], "conclusion", "skipped"], [jobs.get(app.id)[3], "name", "E2E 2/3"],
+    [jobs.get(app.id)[4].steps[0], "conclusion", "skipped"], [jobs.get(app.id)[3], "name", "E2E 2/4"],
     [prod, "steps", [...prod.steps, { ...step("Post"), conclusion: "failure" }]],
     [prod.steps[0], "started_at", "2026-01-01T00:00:00Z"], [backup, "updated_at", timing.started_at],
     [consumer, "steps", consumer.steps.slice(1)], [consumer, "steps", consumer.steps.slice(0, 1)],

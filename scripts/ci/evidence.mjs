@@ -17,8 +17,8 @@ const ubuntu = "ubuntu-latest";
 
 // A PR can retain every job/step name while changing what the steps do.
 // Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
-const approved = { ci: "955ce944f2c6d1ffeef57ed45a3f34d71107da59",
-  "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
+const approved = { ci: "d7d984433f70ab68adace5fc8994861dfb772ca2",
+  "backup-exchange": "ac276ada0fe3e623632820702b2f51ff93600ffd" };
 const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
 function git(...args) {
   return execFileSync("git", args, {
@@ -207,9 +207,9 @@ function checksSteps(jobs, run, tested, pr, main) {
     return before === main && pr.head.repo.id === pr.base.repo.id &&
       lightPR(main, pr.head.sha, checksDiff) && lightPR(main, tested, checksDiff);
   }
-  return jobs.size === 7 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
-    [1, 2, 3].every(n => completed(jobs.get("E2E " + n + "/3"), "Playwright " + n + "/3")) &&
-    completed(jobs.get("E2E 3/3"), "Isolated PERF-01");
+  return jobs.size === 8 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
+    [1, 2, 3, 4].every(n => completed(jobs.get("E2E " + n + "/4"), "Playwright " + n + "/4")) &&
+    completed(jobs.get("E2E 3/4"), "Isolated PERF-01");
 }
 
 function readJobs(api, r, checks, diverged) {
@@ -359,7 +359,7 @@ export function verifiedCI(ci, head) {
         ![...fields, "merge"].every(key => sha(app[key]) && app[key] === backup[key]) ||
         new Set([head, app.merge, app.recordedBase, app.verifiedBase]).size !== 4 ||
         backup.local.tree !== app.mergeTree || !ci.every(r => Array.isArray(r.jobs) && r.jobs.every(positive)) ||
-        ![5, 7].includes(app.jobs.length) || backup.jobs.length !== 3 ||
+        ![5, 8].includes(app.jobs.length) || backup.jobs.length !== 3 ||
         new Set([...app.jobs, ...backup.jobs]).size !== app.jobs.length + backup.jobs.length) return false;
   }
   const chain = [backup, ...(backup.inherited ?? [])];

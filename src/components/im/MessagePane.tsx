@@ -148,8 +148,9 @@ interface PendingScrollTarget extends ScrollTarget {
 
 interface BackfillAnchorProps {
   revision: number;
-  latestId: string | null;
-  capture: (sameLatest: boolean) => ScrollTarget | null;
+  messages: WeiboMessage[];
+  capture: (arrival: boolean) => ScrollTarget | null;
+  onArrival: () => void;
   restore: (target: ScrollTarget) => void;
 }
 
@@ -157,11 +158,18 @@ interface BackfillAnchorProps {
 // preceding input event. Read the old DOM immediately before React mutates it.
 class BackfillAnchor extends React.Component<BackfillAnchorProps> {
   getSnapshotBeforeUpdate(previous: BackfillAnchorProps) {
-    if (this.props.revision <= previous.revision) return null;
-    return this.props.capture(this.props.latestId === previous.latestId);
+    const latest = this.props.messages.at(-1);
+    const latestId = latest && getMessageId(latest);
+    // Removing the old tail can expose an existing row. Only a new tail is an arrival.
+    const arrival = !!latestId && latest !== previous.messages.at(-1) &&
+      !previous.messages.some(row => getMessageId(row) === latestId);
+    const target = this.props.revision > previous.revision ? this.props.capture(arrival) : null;
+    return { target, arrival };
   }
 
-  componentDidUpdate(_previous: BackfillAnchorProps, _state: unknown, target: ScrollTarget | null) {
+  componentDidUpdate(_previous: BackfillAnchorProps, _state: unknown,
+    { target, arrival }: { target: ScrollTarget | null; arrival: boolean }) {
+    if (arrival) this.props.onArrival();
     if (target) this.props.restore(target);
   }
 
@@ -267,7 +275,6 @@ export const MessagePane = React.memo(function MessagePane({
   const positionedReveal = useRef<typeof reveal>(null);
   const revealId = reveal?.scope === scope ? reveal.id : undefined;
   const messages = useMemo(() => timelineMessages(history, filter, revealId), [filter, history, revealId]);
-  const latestId = messages.length ? getMessageId(messages[messages.length - 1]) : null;
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -296,7 +303,7 @@ export const MessagePane = React.memo(function MessagePane({
   const flashTimerRef = useRef<number | null>(null);
   // A navigation may remount images and cards whose size settles after paint.
   // Only that explicit destination owns the viewport, until the next user input.
-  const destination = useRef<{ observer: ResizeObserver; anchor: HTMLElement | null; followAfterId?: string } | null>(null);
+  const destination = useRef<{ observer: ResizeObserver; anchor: HTMLElement | null; followOnArrival?: boolean } | null>(null);
   const releaseDestination = useCallback(() => {
     destination.current?.observer.disconnect();
     destination.current = null;
@@ -696,11 +703,11 @@ export const MessagePane = React.memo(function MessagePane({
     setWindowEnd,
   ]);
 
-  const captureBackfill = (sameLatest: boolean): ScrollTarget | null => {
+  const captureBackfill = (arrival: boolean): ScrollTarget | null => {
     const container = streamContainerRef.current;
     if (!container || pendingScrollTargetRef.current || historyPrepended ||
         historyAdjustmentRef.current?.source === "window") return null;
-    if (!sameLatest && destination.current?.followAfterId) return null;
+    if (arrival && destination.current?.followOnArrival) return null;
     const bounds = container.getBoundingClientRect();
     // A sibling insertion moves the destination without resizing it. Keep the
     // chosen bubble at its actual offset, without replaying focus or the flash.
@@ -712,7 +719,7 @@ export const MessagePane = React.memo(function MessagePane({
       }
     }
     // Near the bottom, follow arrivals but preserve the reader for older rows alone.
-    if (pinnedToBottomRef.current && (!sameLatest ||
+    if (pinnedToBottomRef.current && (arrival ||
         container.scrollHeight - container.clientHeight - container.scrollTop <= 1)) return null;
     let first: ScrollTarget | null = null;
     for (const row of container.querySelectorAll<HTMLElement>("[data-message-kind]")) {
@@ -726,12 +733,18 @@ export const MessagePane = React.memo(function MessagePane({
     return first;
   };
 
+  const followBackfillArrival = () => {
+    if (!destination.current?.followOnArrival) return;
+    releaseDestination();
+    setPinnedToBottom(true, "arrival-after-backfill");
+  };
+
   const restoreBackfill = (target: ScrollTarget) => {
-    // Carry the original tail through consecutive batches until input releases the anchor.
-    const followAfterId = pinnedToBottomRef.current ? latestId : destination.current?.followAfterId;
+    // Carry the near-bottom preference until input releases the anchor.
+    const followOnArrival = pinnedToBottomRef.current || destination.current?.followOnArrival;
     if (applyScrollTarget(target)) {
-      if (followAfterId && destination.current) {
-        destination.current.followAfterId = followAfterId;
+      if (followOnArrival && destination.current) {
+        destination.current.followOnArrival = true;
         setPinnedToBottom(false, "poll-backfill");
       }
       return;
@@ -816,11 +829,6 @@ export const MessagePane = React.memo(function MessagePane({
     // The old viewport can still dispatch a scroll event while React
     // commits a new destination. Only one intent may choose this window.
     if (page || (reveal && positionedReveal.current !== reveal)) return;
-    const followAfterId = destination.current?.followAfterId;
-    if (followAfterId && followAfterId !== latestId) {
-      releaseDestination();
-      setPinnedToBottom(true, "arrival-after-backfill");
-    }
     const shouldFollow = (pinnedToBottomRef.current || messages.length <= MESSAGE_RENDER_WINDOW_SIZE) &&
       messages.length > 0;
     recordHistoryScrollDiagnostic("follow-bottom-effect", {
@@ -837,7 +845,7 @@ export const MessagePane = React.memo(function MessagePane({
         }
       }
     }
-  }, [page, reveal, conversationKey, messages, latestId, pollGap, renderedWindow.end, recordHistoryScrollDiagnostic, releaseDestination, setPinnedToBottom, setWindowEnd, writeScrollTop]);
+  }, [page, reveal, conversationKey, messages, pollGap, renderedWindow.end, recordHistoryScrollDiagnostic, setWindowEnd, writeScrollTop]);
 
   // Exactly one pre-paint compensation per committed prepend/window change. No timer,
   // ResizeObserver, forced repaint or multi-frame scroll writes participate in ownership.
@@ -1664,7 +1672,7 @@ export const MessagePane = React.memo(function MessagePane({
           // this ref and the element that actually scrolls.
           className="flex-1 overflow-y-auto p-4 select-text sm:p-6"
         >
-          {!page && !loading && <BackfillAnchor revision={backfillRevision} latestId={latestId}
+          {!page && !loading && <BackfillAnchor revision={backfillRevision} messages={messages} onArrival={followBackfillArrival}
             capture={captureBackfill} restore={restoreBackfill} />}
           <div className="flex h-9 items-start justify-center text-xs text-muted-foreground" role="status">
             {loadingHistory && showLoadingHistory && !page ? "正在加载更早消息…"

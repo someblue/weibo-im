@@ -1,4 +1,6 @@
-# 群聊里选人提及 · [#64](https://github.com/someblue/weibo-im/issues/64) 提案
+# 群聊里选人提及 · [#64](https://github.com/someblue/weibo-im/issues/64) 历史提案
+
+> 已由[最终产品定义](../../group-mentions.md)取代。下方旧图和重名限制仅作历史记录。
 
 群聊手填昵称容易点错人，建议输入 `@` 后在光标处选人，**请决定在收件端验证通过后，先开放群内昵称唯一的成员（推荐），还是等同名也能准确定向再一起开放。**
 

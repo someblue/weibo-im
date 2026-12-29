@@ -1,4 +1,4 @@
-import { navigateQuote } from "./quote-navigation";
+import { navigateQuote, type QuoteResult } from "./quote-navigation";
 import { WeiboContact, WeiboMessage, WeiboReaction, IMSettings } from "@/types/im";
 import type { PollGap, UpstreamStatus } from "@/types/api";
 import {
@@ -990,7 +990,7 @@ export class ImController {
       : "unavailable";
   };
 
-  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]): Promise<string | null> => {
+  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]): Promise<QuoteResult> => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!key || !accountId) return null;
     const generation = this.generation;

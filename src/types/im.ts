@@ -49,6 +49,11 @@ export interface WeiboUrlObject {
 
 export type GroupNotice = "特别提醒" | "红包通知" | "空降通知";
 
+export interface QuoteFailureReason {
+  reason: "plain_text_without_id";
+  rawText: string;
+}
+
 export interface MessageQuote {
   id?: string;
   sender: string;

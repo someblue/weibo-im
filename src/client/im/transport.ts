@@ -1,4 +1,4 @@
-import { WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
+import { type QuoteFailureReason, WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
   ConversationSearchCursor,
@@ -9,6 +9,7 @@ import type {
   ReadResponse,
   UpstreamStatus,
 } from "@/types/api";
+import { splitGroupReply } from "@/domain/im/message-quote";
 import { SEARCH_RESULT_LIMIT } from "@/domain/im/search";
 import { makeConversationKey } from "@/domain/im/conversation";
 import type { UploadKind } from "@/domain/im/upload";
@@ -282,7 +283,9 @@ export async function fetchTimeline(accountId: string, conversationKey: string, 
 }
 
 export async function fetchQuoteRecord(accountId: string, conversationKey: string, messageId: string,
-  upstream: boolean, resolveReply: boolean, signal: AbortSignal): Promise<{ messages: WeiboMessage[]; inferredSourceId?: string }> {
+  upstream: boolean, resolveReply: boolean, signal: AbortSignal): Promise<{
+    messages: WeiboMessage[]; inferredSourceId?: string; explanation?: QuoteFailureReason;
+  }> {
   const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream), resolveReply: String(resolveReply) });
   const response = await fetch("/api/weibo/quote-record?" + query, { signal });
   if (!response.ok) {
@@ -296,6 +299,15 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
   if (inferredSourceId !== undefined && (typeof inferredSourceId !== "string" ||
     !/^[1-9]\d{0,18}$/.test(inferredSourceId) || BigInt(inferredSourceId) >= BigInt(messageId))) {
     throw new ImTransportError("Invalid inferred source", 502, "PROTOCOL_ERROR");
+  }
+  if (upstream && resolveReply && conversationKey.startsWith("group:") && !inferredSourceId &&
+    payload.reason === "plain_text_without_id" && typeof payload.rawText === "string") {
+    const parsed = splitGroupReply(payload.rawText);
+    const reply = payload.messages.find((message: WeiboMessage) => String(message.id) === messageId);
+    if (parsed && reply?.quote && !reply.quote.id && parsed.reply === (reply.content || reply.text) &&
+        parsed.quote.sender === reply.quote.sender && parsed.quote.text === reply.quote.text) {
+      return { messages: payload.messages, explanation: { reason: payload.reason, rawText: payload.rawText } };
+    }
   }
   return { messages: payload.messages, inferredSourceId };
 }

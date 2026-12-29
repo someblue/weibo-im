@@ -91,7 +91,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| compose.edit | ab | ui:ComposerEditor ui:ComposerEmotions test:e2e/composer-paste | A 中文输入法选字，搜索表情、翻组翻页插入，切换 D/G 草稿，分别用 Shift+Enter、Enter 换行，按两种发送快捷键各发一条 T | 选字不误发；草稿互不覆盖；Enter 发送和 Cmd/Ctrl+Enter 发送按设置生效；B 各收到一次；换行和表情一致 | 键序与双端条数 |
+| compose.edit | ab | ui:ComposerEditor ui:ComposerEmotions test:e2e/composer-paste ui:ComposerMentions test:e2e/group-mention test:group-members-route test:group-mention | A 中文输入法选字，搜索表情、翻组翻页插入，切换 D/G 草稿，分别用 Shift+Enter、Enter 换行，按两种发送快捷键各发一条 T。授权四人测试群 G 的 T 在句中输入 @，用拼音选 B，退格后撤销再发送，B 在官方网页核对 | 选字不误发；草稿互不覆盖；Enter 发送和 Cmd/Ctrl+Enter 发送按设置生效；B 各收到一次；换行和表情一致；候选不含自己，选人不发送，整段退格可撤销，B 收到完整前后文且显示有人 @ 我、昵称链接指向 B | 键序与双端条数、正文、提示及链接归属 |
 | compose.paste | ab | test:e2e/mixed-paste | 在前旧后选中旧，分别粘贴正文加单图、只有描述的图、空剪贴板；微博原图读取时再粘图拖文件并移除首项 | 正文替换一次；描述或空内容不删选区；加载中不能误发；移除不复现；其余顺序不变；B 无新增 | 选区、缩略图次序 |
 | compose.undo | ab | +test:e2e/mixed-paste +test:e2e/composer-paste | 混贴后撤销文字，在原图返回前删字切到 G，等回包再回 D | 撤销一步恢复正文选区；原图仅出现在 D 且不恢复已删文字；G 草稿和 B 实收不变 | 两会话前后草稿与撤销次数 |
 | compose.attach | ab | ui:ComposerAttachments test:e2e/attachment-order test:e2e/attachment-preview | 添加不可预览图片、零字节文件、超过 25 MiB 图片和 100 MiB 文件，移除重选合法图，切会话再返回 | 不可预览有提示且可移除；非法项拒绝；合法项留在原会话；B 无新增 | 各错误与草稿数 |
@@ -112,7 +112,7 @@
 |---|---|---|---|---|---|
 | quote.reply | ab | test:outgoing-quote test:message-quote | A 悬停引用 B 的 T，取消再发。分别核私聊、群他人、群自己。用隔离长引文核键盘翻页、Esc 收起、回车重开 | 取消回到编辑器保留正文；只有群他人自动补一次提及；A 引用目标准确，B 实收正确正文并核可见引文 | 实际原项、提及次数和双方回执，长文操作另核 |
 | quote.jump | ab | api:weibo/quote-record test:e2e/quote-jump +test:controller +test:history-upgrade +api:weibo/poll | 重启后键盘激活 A 实发的引用，核 B 原项，Tab 后返回引用处，再回最新。隔离 quote-jump 另核连续两层、只点一层及迟到响应 | 本机定位到准确原项；焦点分别回到原项、入口和末条；位置可继续阅读；对照 精确标识区分同文，文字、图片、视频、文件及嵌套引用定位正确，两层均点或仅点一层只补已展开范围内精确找回的目标；对照 不带入邻项、不重放提醒、不串会话或账号；对照 取消及切号后迟到响应不抢焦点 | 实机目标、焦点、读位和提醒，隔离各层序号、返回和未点项另列 |
-| quote.fallback | ab | ui:QuoteLookup test:quote-lookup | 本机核已知原项和 B，隔离件从未缓存窗口离线查找，取消、恢复后重试一次。另用 quote-lookup 固定缺标识输入 | 对照 中断有提示且可取消，重试定位正确；实机原项定位准确，B 不变；对照 缺标识时核署名和完整引文，唯一才跳；对照 同文冲突或查满 90 天无依据时不猜 | 取消、重试与固定输入候选数 |
+| quote.fallback | ab | ui:QuoteLookup test:quote-lookup test:quote-reason | 本机核已知原项和 B，隔离件从未缓存窗口离线查找，取消、恢复后重试一次。另用 quote-lookup、quote-reason 固定缺标识输入，核对原因弹窗与原文 | 对照 中断有提示且可取消，重试定位正确；实机原项定位准确，B 不变；对照 缺标识时核署名和完整引文，唯一才跳；对照 同文冲突或查满 90 天无依据时不猜，只有确认纯文本缺编号且定位失败才可查看原因，关闭弹窗保留焦点与读位 | 取消、重试与固定输入候选数，原文复制和关闭前后读位 |
 | quote.like | ab | ui:MessageReactions ui:ReactionPicker api:weibo/like test:group-reaction-route test:message-reactions test:e2e/message-reactions | 本机只读核私聊与群回应入口，隔离样本一键赞、悬停即开 5×5、点选即关、胶囊切换和刷新，四档缩放核边缘与键盘 | 对照 计数加一再恢复；对照 本人选中只高亮；对照 25 种回应可并存并独立计数；私聊无群点赞入口 | 本机入口差异及隔离计数 |
 
 ## media 查看和保存原件

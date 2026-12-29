@@ -28,7 +28,7 @@ jobs:
       actions: read
       contents: read
     strategy:
-      fail-fast: false
+      fail-fast: ${{ inputs.release == true }}
       matrix:
         include:
           - runner: windows-2022
@@ -64,6 +64,15 @@ jobs:
           if ((node -p process.arch) -ne '${{ matrix.arch }}') { throw 'Incorrect Node architecture' }
           $target = if ('${{ matrix.arch }}' -eq 'arm64') { 'aarch64' } else { 'x86_64' }
           if ((rustc -vV) -notcontains "host: ${target}-pc-windows-msvc") { throw 'Incorrect Rust architecture' }
+      - name: Cache release Rust dependencies
+        if: inputs.release
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          prefix-key: desktop-release-v1-${{ matrix.runner }}-${{ matrix.arch }}
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
       - run: pnpm --config.node-linker=hoisted install --frozen-lockfile
       - run: pnpm test
       - run: pnpm tauri:build

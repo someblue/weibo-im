@@ -65,6 +65,16 @@ export function overlay(base, slot, revision, commitAt) {
         owner.exit(0);
     });`);
   lib = once(lib, /#\[cfg\(target_os = "macos"\)\]\s*fn activate_existing_instance[\s\S]*?#\[cfg\(test\)\]/, "#[cfg(test)]");
+  if (slot.foreground) {
+    lib += "\n" + fs.readFileSync(new URL("./foreground.rs", import.meta.url), "utf8");
+    lib = once(lib, "let _ = std::io::stdin().read_line(&mut String::new());", `if show_requested(std::io::stdin().lock()) {
+            if owner.set_activation_policy(tauri::ActivationPolicy::Accessory).is_ok()
+                && window.show().is_ok() && window.set_focus().is_ok() {
+                eprintln!("QA window shown");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+        }`);
+  }
   files["src-tauri/src/lib.rs"] = lib;
   let runtime = once(base["src-tauri/src/runtime.rs"], "pub const PORT: u16 = 43183;", "pub const PORT: u16 = " + port + ";");
   runtime = once(runtime, "let captured = login_env::capture(&login_env::login_shell(), login_env::CAPTURE_TIMEOUT);",

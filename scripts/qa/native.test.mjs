@@ -1,4 +1,6 @@
 import test from "node:test";
+import { PassThrough } from "node:stream";
+import { foregroundCheck } from "./native-verify.mjs";
 import assert from "node:assert/strict";
 import { root } from "./catalog.mjs";
 import { overlay, templates, variant } from "./native-variant.mjs";
@@ -33,4 +35,38 @@ test("only the QA archive has a private origin, hidden WebView and no sensitive 
   assert.deepEqual(source, templates(root));
   source["src-tauri/src/runtime.rs"] = "";
   assert.throws(() => overlay(source, first, "a".repeat(40), "timestamp"), /QA seam/);
+});
+
+test("only explicit L2 builds can show the isolated window after hidden verification", () => {
+  const source = templates(root);
+  const slot = variant(50103);
+  const hidden = overlay(source, slot, "b".repeat(40), "timestamp");
+  const visible = overlay(source, { ...slot, foreground: true }, "b".repeat(40), "timestamp");
+  const host = "src-tauri/src/lib.rs";
+  assert.match(visible[host], /if show_requested[\s\S]+ActivationPolicy::Accessory[\s\S]+window.show\(\)/);
+  assert.doesNotMatch(visible[host], /invoke_handler|start_renewal|activate_existing_instance/);
+  assert.doesNotMatch(hidden[host], /show_requested/);
+  assert.deepEqual({ ...visible, [host]: hidden[host] }, hidden);
+});
+
+test("L2 requires an interactive handoff and ends after two minutes", async t => {
+  const closed = new Promise(() => {});
+  const pipe = new PassThrough();
+  pipe.end("show\n");
+  assert.equal(await foregroundCheck(pipe, closed, assert.fail), false);
+  const terminal = () => Object.assign(new PassThrough(), { isTTY: true });
+  const skip = terminal();
+  const skipped = foregroundCheck(skip, closed, assert.fail);
+  skip.end("\n");
+  assert.equal(await skipped, false);
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const input = terminal();
+  const ready = Promise.withResolvers();
+  const shown = foregroundCheck(input, closed, ready.resolve);
+  input.write("show\n");
+  await ready.promise;
+  t.mock.timers.tick(120000);
+  assert.equal(await shown, true);
+  input.end();
 });

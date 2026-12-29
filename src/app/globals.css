@@ -388,3 +388,24 @@ body:has(.message-search) .notification-viewport {
   top: clamp(6rem, 10rem, 100% - 9rem);
   top: clamp(6rem, anchor(--message-search bottom, 10rem), 100% - 9rem);
 }
+
+/* Reserve the send row even with a quote, attachments and a long draft. */
+@media (max-height: 720px) {
+  .composer [contenteditable] {
+    max-height: max(2.5rem, 16vh);
+  }
+  .composer ul {
+    max-height: 13vh;
+  }
+}
+@media (min-height: 500px) {
+  body:has(.composer) .notification-viewport {
+    bottom: clamp(0px, 6rem, 100% - 18rem);
+  }
+}
+
+/* Nested dialogs also need to fit when the rem-based desktop width grows. */
+[data-slot="dialog-content"]:not([data-fullscreen]) {
+  width: min(100%, 100vw - 2rem);
+  overflow-wrap: anywhere;
+}

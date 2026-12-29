@@ -24,6 +24,7 @@ import {
 import type { DesktopGroupReminder } from "@/types/im";
 import type { PollGap } from "@/types/api";
 import { ContextMenu } from "@base-ui/react/context-menu";
+import { watchScale } from "@/client/im/display-scale";
 import { menuItemStyle } from "./MessageActionMenu";
 import { TextActionMenu } from "./TextActionMenu";
 import { GroupSettings, type GroupSettingsActions } from "./GroupSettings";
@@ -610,6 +611,33 @@ export const MessagePane = React.memo(function MessagePane({
     recordHistoryScrollDiagnostic("pinned-update", { reason, previous, next });
   }, [recordHistoryScrollDiagnostic]);
 
+  useLayoutEffect(() => watchScale(() => {
+    const container = streamContainerRef.current;
+    if (!container) return;
+    if (container.scrollHeight - container.scrollTop - container.clientHeight <= 1 &&
+        renderedWindow.end === messages.length) {
+      return () => {
+        setPinnedToBottom(true, "display-scale");
+        applyScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
+      };
+    }
+    const bounds = container.getBoundingClientRect();
+    for (const row of container.querySelectorAll<HTMLElement>("[data-message-kind]")) {
+      const bubble = bubbleOrRow(row);
+      const rect = bubble.getBoundingClientRect();
+      if (rect.bottom <= bounds.top) continue;
+      if (rect.top >= bounds.bottom) break;
+      const offset = rect.top - bounds.top;
+      return () => {
+        // For a long paragraph, retain the fraction already read as it rewraps.
+        const nextHeight = bubble.getBoundingClientRect().height;
+        setPinnedToBottom(false, "display-scale");
+        applyScrollTarget({ id: row.id, block: "start", reason: "poll-backfill",
+          offset: offset < 0 && rect.height ? offset * nextHeight / rect.height : offset });
+      };
+    }
+  }), [applyScrollTarget, messages.length, renderedWindow.end, setPinnedToBottom]);
+
   const advanceScrollIntent = useCallback((reason: string) => {
     releaseDestination();
     const pending = pendingScrollTargetRef.current;
@@ -667,6 +695,7 @@ export const MessagePane = React.memo(function MessagePane({
 
   useEffect(() => {
     const handleDiagnosticShortcut = (event: KeyboardEvent) => {
+      if (document.querySelector("[data-fullscreen]")) return;
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== "d") {
         return;
       }
@@ -935,6 +964,7 @@ export const MessagePane = React.memo(function MessagePane({
    */
   useEffect(() => {
     const handleFindShortcut = (event: KeyboardEvent) => {
+      if (document.querySelector("[data-fullscreen]")) return;
       if (event.key !== "f" && event.key !== "F") {
         return;
       }
@@ -1425,10 +1455,10 @@ export const MessagePane = React.memo(function MessagePane({
       ref={paneRef}
       data-testid="message-pane"
       data-conversation-key={conversationKey}
-      className="relative flex flex-1 flex-col overflow-hidden bg-background"
+      className="@container/chat relative flex flex-1 flex-col overflow-hidden bg-background"
     >
       {historyDiagnosticPanel}
-      <header className="z-10 flex h-14 flex-shrink-0 items-center justify-between border-b border-border bg-background/90 px-5 backdrop-blur-md select-none">
+      <header className="z-10 flex h-14 flex-shrink-0 items-center justify-between border-b border-border bg-background/90 px-5 @max-[30rem]/chat:px-2 @max-[25rem]/chat:[&_button_span]:sr-only backdrop-blur-md select-none">
         <div className="flex min-w-0 items-center gap-3">
           <WeiboAvatar
             src={contact.user.avatar_large || contact.user.profile_image_url}
@@ -1638,7 +1668,7 @@ export const MessagePane = React.memo(function MessagePane({
       )}
 
       {isJumpPillVisible && unreadBoundaryIndex >= 0 && (
-        <div className="pointer-events-none sticky top-2 z-20 mt-2 flex justify-center">
+        <div className="pointer-events-none sticky top-2 z-20 mt-2 flex shrink-0 justify-center">
           <Button
             type="button"
             size="sm"
@@ -1680,7 +1710,7 @@ export const MessagePane = React.memo(function MessagePane({
           // directly to hold the reader's place across a history page. Navigation is scoped
           // to this container. A virtualised viewport would put a wrapper between
           // this ref and the element that actually scrolls.
-          className="flex-1 overflow-y-auto p-4 select-text sm:p-6"
+          className="flex-1 overflow-y-auto p-4 select-text sm:p-6 @max-[30rem]/chat:p-2"
         >
           {!page && !loading && <BackfillAnchor revision={backfillRevision} messages={messages} onArrival={followBackfillArrival}
             capture={captureBackfill} restore={restoreBackfill} />}

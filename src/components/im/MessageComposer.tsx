@@ -222,7 +222,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
   const shortcut = enterMode === "send" ? "Enter 发送，Shift+Enter 换行" : "Enter 换行，⌘/Ctrl+Enter 发送";
   return (
     <form key={conversationKey} onSubmit={submit} aria-label="撰写消息"
-      className="shrink-0 border-t border-border bg-background px-3 py-2 sm:px-4"
+      className="composer shrink-0 border-t border-border bg-background px-2 py-2 sm:px-3"
       onDragOver={handleDragOver}
       onDragLeave={event => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
@@ -245,7 +245,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
         <ComposerEditor ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
           enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />
-        <div className="flex items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">
           <ComposerEmotions disabled={draft.sending} onSelect={token => editor.current?.insertEmotion(token)} />
           <Button type="button" variant="ghost" size="icon" aria-label="添加图片" title="添加图片"
             disabled={draft.sending} onClick={() => images.current?.click()}><ImagePlus /></Button>

@@ -45,7 +45,7 @@ test("a pending first sound leaves the latest body, reminders, reads and next po
   await page.clock.runFor(4100);
   await replay;
   expect(getRecordedReads()).toHaveLength(0);
-  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect.poll(hit).toBe(true);
   await expect.poll(() => getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
@@ -150,14 +150,17 @@ for (const [width, height, count, wrap] of [
   });
 }
 
-for (const [width, height, count] of [
+for (const [width, height, count, scale = 100] of [
+  [840, 560, 8, 140],
+  [1280, 900, 1, 140],
   [1280, 900, 1],
   [1000, 720, 1],
   [840, 560, 8],
   [1024, 720, 8], // CSS viewport of a 1280x900 window at 125% browser zoom.
 ]) {
-  test(`search stays clickable during notifications at ${width}x${height}`, async ({ page, baseURL }) => {
+  test(`search stays clickable during notifications at ${width}x${height} (${scale}%)`, async ({ page, baseURL }) => {
     await page.setViewportSize({ width, height });
+    await page.addInitScript(percent => localStorage.setItem("weibo-im.display-scale", String(percent)), scale);
     await prepareReminders(page, baseURL, count);
     const toggle = page.getByTestId("message-search-toggle");
     await toggle.click();

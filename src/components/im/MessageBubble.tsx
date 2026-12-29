@@ -199,7 +199,7 @@ export const MessageBubble = React.memo(function MessageBubble({
       data-slot="message-bubble"
       {...(mixedMedia && { tabIndex: -1 })}
       className={cn(
-        "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+        "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed wrap-anywhere shadow-2xs transition-colors duration-500",
         isSelf
           ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
           : isMentioned
@@ -262,7 +262,7 @@ export const MessageBubble = React.memo(function MessageBubble({
       <div className="flex min-w-0 flex-col">
         {!isSelf && !isGroupContinued && (
           <div className="mb-0.5 flex items-center gap-1.5 px-1">
-            <span className="text-xs font-semibold text-foreground">{senderName}</span>
+            <span title={senderName} className="truncate text-xs font-semibold text-foreground">{senderName}</span>
           </div>
         )}
 
@@ -274,7 +274,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         </div>
         {message.quote && <button type="button" data-slot="message-quote" title="定位原消息"
           onClick={event => onOpenQuote(message, event.detail === 0 ? event.currentTarget : undefined)}
-          className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
+          className="mt-1 max-w-full cursor-pointer wrap-anywhere rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
           <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}<MessagePreviewText text={message.quote.text} /></span>
         </button>}
         {quoteFeedback}

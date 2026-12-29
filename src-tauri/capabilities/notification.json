@@ -13,6 +13,9 @@
     ]
   },
   "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-take-notification-click",
     "allow-record-notification-diagnostic",
     "allow-send-desktop-notification"
   ]

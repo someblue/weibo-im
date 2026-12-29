@@ -180,6 +180,7 @@ test("fresh source overlays isolate Windows from all installed product entry poi
       assert.deepEqual(config.app.security.capabilities[0].permissions, []);
       assert.equal(config.bundle.resources, undefined);
       assert.equal(config.plugins, undefined);
+      assert.deepEqual(Object.keys(JSON.parse(text(source, "src-tauri/tauri.windows.conf.json"))), ["bundle"]);
       assert.deepEqual(fs.readdirSync(join(source, "src-tauri/capabilities")), []);
       const host = text(source, "src-tauri/src/main.rs");
       assert.ok(host.includes(slot.identifier) && host.includes(String(slot.port)) && host.includes(revision));
@@ -205,8 +206,8 @@ test("fresh source overlays isolate Windows from all installed product entry poi
       const original = file => execFileSync("git", ["show", revision + ":" + file], { encoding: "utf8" });
       const lock = "src-tauri/Cargo.lock", toml = "src-tauri/Cargo.toml";
       assert.equal(text(source, lock).replace(' "serde_json",\n "sha2",\n "tauri",', ' "serde_json",\n "tauri",')
-        .replace(' "uuid",\n "webview2-com",\n "windows-core 0.61.2",\n "windows-sys 0.61.2",',
-          ' "uuid",\n "windows-sys 0.61.2",'), original(lock));
+        .replace(/ "uuid",\n "webview2-com",\n( "windows",\n)? "windows-core 0\.61\.2",\n "windows-sys 0\.61\.2",/,
+          ' "uuid",\n$1 "windows-sys 0.61.2",'), original(lock));
       assert.equal(text(source, toml).split("[target.'cfg(windows)'.dependencies]")[0],
         original(toml).split("[target.'cfg(windows)'.dependencies]")[0]);
       assert.equal(text(source, ".github/workflows/windows.yml"), original(".github/workflows/windows.yml"));

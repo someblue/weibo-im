@@ -13,115 +13,8 @@ use std::{
 
 const MAX_ELAPSED_MS: u64 = 60_000;
 
-/// The desktop notification backend uses `NSUserNotificationCenter`, which suppresses banners
-/// while the sending app is frontmost unless its delegate opts in. The backend already installs a
-/// private `NotificationCenterDelegate` for delivery/click callbacks, so adding this optional
-/// method preserves those callbacks and changes only foreground presentation.
 #[cfg(target_os = "macos")]
-mod foreground_presentation {
-    use std::ffi::{c_char, c_void};
-
-    type ObjcClass = *mut c_void;
-    type ObjcMethod = *mut c_void;
-    type ObjcSelector = *mut c_void;
-
-    #[cfg(target_arch = "aarch64")]
-    type ObjcBool = bool;
-    #[cfg(not(target_arch = "aarch64"))]
-    type ObjcBool = i8;
-
-    #[cfg(target_arch = "aarch64")]
-    const YES: ObjcBool = true;
-    #[cfg(not(target_arch = "aarch64"))]
-    const YES: ObjcBool = 1;
-
-    const DELEGATE_CLASS: &[u8] = b"NotificationCenterDelegate\0";
-    const SHOULD_PRESENT_SELECTOR: &[u8] = b"userNotificationCenter:shouldPresentNotification:\0";
-    #[cfg(target_arch = "aarch64")]
-    const METHOD_TYPES: &[u8] = b"B@:@@\0";
-    #[cfg(not(target_arch = "aarch64"))]
-    const METHOD_TYPES: &[u8] = b"c@:@@\0";
-
-    #[link(name = "objc")]
-    extern "C" {
-        fn objc_getClass(name: *const c_char) -> ObjcClass;
-        fn sel_registerName(name: *const c_char) -> ObjcSelector;
-        fn class_getInstanceMethod(class: ObjcClass, selector: ObjcSelector) -> ObjcMethod;
-        fn class_addMethod(
-            class: ObjcClass,
-            selector: ObjcSelector,
-            implementation: *const c_void,
-            types: *const c_char,
-        ) -> ObjcBool;
-    }
-
-    unsafe extern "C" fn should_present_notification(
-        _delegate: *mut c_void,
-        _selector: ObjcSelector,
-        _center: *mut c_void,
-        _notification: *mut c_void,
-    ) -> ObjcBool {
-        YES
-    }
-
-    fn runtime_targets() -> Option<(ObjcClass, ObjcSelector)> {
-        // SAFETY: Both inputs are static NUL-terminated strings. Objective-C runtime class and
-        // selector lookups are thread-safe and return stable runtime-owned pointers.
-        let class = unsafe { objc_getClass(DELEGATE_CLASS.as_ptr().cast()) };
-        let selector = unsafe { sel_registerName(SHOULD_PRESENT_SELECTOR.as_ptr().cast()) };
-        (!class.is_null() && !selector.is_null()).then_some((class, selector))
-    }
-
-    pub fn install() -> bool {
-        let Some((class, selector)) = runtime_targets() else {
-            return false;
-        };
-
-        // If a future backend implements this itself, preserve its implementation.
-        // SAFETY: `class` and `selector` came from the Objective-C runtime above.
-        if !unsafe { class_getInstanceMethod(class, selector) }.is_null() {
-            return true;
-        }
-
-        // SAFETY: The callback has the ABI described by METHOD_TYPES: BOOL return, implicit
-        // object/selector arguments, followed by two Objective-C object arguments. The runtime
-        // copies the method metadata and the function has process lifetime.
-        unsafe {
-            class_addMethod(
-                class,
-                selector,
-                should_present_notification as *const () as *const c_void,
-                METHOD_TYPES.as_ptr().cast(),
-            ) == YES
-        }
-    }
-
-    #[cfg(test)]
-    pub fn is_installed() -> bool {
-        runtime_targets().is_some_and(|(class, selector)| {
-            // SAFETY: `class` and `selector` are runtime-owned valid pointers.
-            !unsafe { class_getInstanceMethod(class, selector) }.is_null()
-        })
-    }
-
-    #[cfg(test)]
-    pub fn callback_requests_presentation() -> bool {
-        // The implementation ignores all Objective-C objects and always opts into presentation.
-        unsafe {
-            should_present_notification(
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == YES
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn enable_foreground_notification_presentation() -> bool {
-    foreground_presentation::install()
-}
+pub use crate::notification_mac::enable_foreground_notification_presentation;
 
 #[cfg(not(target_os = "macos"))]
 pub fn enable_foreground_notification_presentation() -> bool {
@@ -264,13 +157,5 @@ mod tests {
     fn rejects_arbitrary_event_and_result_strings() {
         assert!(serde_json::from_str::<NotificationDiagnosticEvent>("\"message_body\"").is_err());
         assert!(serde_json::from_str::<NotificationDiagnosticResult>("\"raw_error\"").is_err());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn installs_the_plugin_delegates_foreground_presentation_callback() {
-        assert!(enable_foreground_notification_presentation());
-        assert!(foreground_presentation::is_installed());
-        assert!(foreground_presentation::callback_requests_presentation());
     }
 }

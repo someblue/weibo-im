@@ -196,3 +196,51 @@ for (const [width, height, count] of [
     await expect(cards).toHaveCount(count - 1);
   });
 }
+
+test("desktop clicks drain on startup, reveal the exact earlier message and leave test notifications untargeted", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  await page.addInitScript(accountId => {
+    type Target = { accountId: string; key: string; messageId: string };
+    let pending: Target | null = { accountId, key: "dm:303", messageId: "3001" };
+    let wake = () => {};
+    const sent: unknown[] = [];
+    Object.assign(window, {
+      sent,
+      clickNotification(target: Target) { pending = target; wake(); },
+      __TAURI_INTERNALS__: {
+        transformCallback(callback: () => void) { wake = callback; return 1; },
+        async invoke(command: string, args: unknown) {
+          if (command === "plugin:event|listen") return 1;
+          if (command === "take_notification_click") {
+            const target = pending;
+            pending = null;
+            return target;
+          }
+          if (command === "send_desktop_notification") sent.push(args);
+          return null;
+        },
+      },
+    });
+  }, SYNTHETIC_ACCOUNT_ID);
+  await page.goto("/");
+  const bubble = (id: string) => page.getByTestId("message-" + id).locator('[data-slot="message-bubble"]');
+  await expect(bubble("3001")).toHaveClass(/ring-highlight/);
+  await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+  await page.getByTestId("settings-test-notification").click();
+  await expect(page.getByTestId("settings-test-notification-status")).toContainText("已调用系统通知接口");
+  const sent = await page.evaluate(() => Reflect.get(window, "sent"));
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toHaveProperty("target");
+  const click = (accountId: string, key: string, messageId: string) => page.evaluate(target =>
+    Reflect.get(window, "clickNotification")(target), { accountId, key, messageId });
+  await click("other", "group:202", "2001");
+  await click(SYNTHETIC_ACCOUNT_ID, "group:101:202", "1001");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await click(SYNTHETIC_ACCOUNT_ID, "group:101", "1001");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(bubble("1001")).toHaveClass(/ring-highlight/);
+  await expect(bubble("1001")).toBeInViewport();
+  await expect(bubble("1003")).not.toHaveClass(/ring-highlight/);
+  await click(SYNTHETIC_ACCOUNT_ID, "group:101", "1002");
+  await expect(bubble("1002")).toHaveClass(/ring-highlight/);
+});

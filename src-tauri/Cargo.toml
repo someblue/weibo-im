@@ -35,15 +35,17 @@ updater-http = { package = "reqwest", version = "=0.13.4", default-features = fa
 notify-rust = "4.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
 mac-notification-sys = "0.6.15"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSPasteboard", "NSRunningApplication", "NSWindow", "libc"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString", "NSUserNotification"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2.11.3", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
+windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

@@ -1,4 +1,9 @@
 {
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["weibo-im-notification"] }
+    }
+  },
   "bundle": {
     "targets": [
       "nsis"

@@ -5039,6 +5039,7 @@ dependencies = [
  "log",
  "mac-notification-sys",
  "notify-rust",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
@@ -5056,6 +5057,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

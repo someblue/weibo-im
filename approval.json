@@ -1,1 +1,1 @@
-{}
+{"action":"build","expires":"2026-12-30T06:11:07Z","main":"ce874600ae37494edf03a830161a60ef327956f0","request":"24da32b17f81decd17fe5b78cb4066e79cc0513921a4c5c81585b07f46e2018e","run":52470562945,"sha":"ce874600ae37494edf03a830161a60ef327956f0","signing":{"Windows":"unsigned-publisher","macOS":"release-adhoc"},"tag":"v0.4.5"}

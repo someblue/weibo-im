@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lightChange } from "./backup-scope.mjs";
@@ -213,8 +213,8 @@ test("daily backups keep Windows x64 and its own archive, without a hosted Mac o
   assert.match(workflow("release"), /runner: macos-/);
 });
 
-test("Checks accepts release metadata but never a mixed dependency or product change", t => {
-  const { commit } = repo(t);
+test("Checks and Backup exchange accept release metadata but never a mixed dependency or product change", t => {
+  const { git, commit } = repo(t);
   const files = version => ({
     "package.json": `{\n  "name": "weibo-im",\n  "version": "${version}",\n  "dependencies": {"next":"1"}\n}\n`,
     "src-tauri/Cargo.toml": `[package]\nname = "weibo-im"\nversion = "${version}"\n[dependencies]\nfoo = "1"\n`,
@@ -225,22 +225,55 @@ test("Checks accepts release metadata but never a mixed dependency or product ch
     before, after, ref: "refs/heads/main", forced: false,
   }, after, checksDiff);
   const next = files("0.4.5");
+  git("switch", "-qc", "release");
   const pkg = commit({ "package.json": next["package.json"] });
   assert.ok(light(base, pkg));
+  assert.ok(push(base, pkg));
   const release = commit({ ...next, "CHANGELOG.md": "release" });
   assert.ok(light(base, release));
+  assert.ok(push(base, release));
+  git("switch", "-q", "main");
+  git("merge", "--no-ff", "-qm", "merge", release);
+  const merge = git("rev-parse", "HEAD");
+  const pr = { base: { sha: base, repo: { id: 1 } }, head: { sha: release, repo: { id: 1, fork: false } } };
+  assert.ok(lightChange("pull_request", { pull_request: pr }, merge));
+  const guide = commit({ "docs/ci.md": "guide", "docs/testing/mixed-paste/samples.json": "[]" });
+  assert.ok(push(merge, guide));
   const docs = commit({ "docs/data.json": "{}", "scripts/release/run.py": "", "tests/desktop_promotion.py": "" });
-  assert.ok(light(release, docs));
-  let before = docs;
+  assert.ok(light(guide, docs));
+  assert.equal(push(guide, docs), false);
   for (const [file, body] of [
+    ["package.json", next["package.json"].replace('"dependencies"', '"scripts": {"build":"changed"}, "dependencies"')],
     ["package.json", next["package.json"].replace('"next":"1"', '"next":"2"')],
     ["src-tauri/Cargo.lock", next["src-tauri/Cargo.lock"].replace("1.2.3", "1.2.4")],
     ["src-tauri/Cargo.toml", next["src-tauri/Cargo.toml"].replace('"1"', '"2"')],
     ...["src/a.ts", "src-tauri/src/lib.rs", "tests/e2e/a.spec.ts", "playwright.config.ts",
       "pnpm-lock.yaml", ".github/workflows/ci.yml", "scripts/ci/checks-scope.mjs", "unknown"].map(f => [f, ""]),
   ]) {
-    const after = commit({ [file]: body, "docs/test.md": file });
-    assert.equal(light(before, after), false, file);
-    before = after;
+    git("switch", "-q", "--detach", base);
+    const after = commit({ ...next, [file]: body, "CHANGELOG.md": "release" });
+    assert.equal(push(base, after), false, file);
+    assert.equal(light(base, after), false, file);
   }
+});
+
+test("the three workflow filters cover every spec once and isolate PERF-01", () => {
+  const yaml = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const script = yaml.split("      - name: Playwright ")[1].split("        run: |\n")[1].split("\n      # Keep")[0];
+  const filters = [1, 2, 3].map(shard => {
+    const args = execFileSync("bash", ["--norc", "-ec", 'pnpm() { printf "%s\\n" "$@"; }\n' + script], {
+      env: { PATH: process.env.PATH, SHARD: String(shard) }, encoding: "utf8",
+    }).trim().split("\n");
+    const [command, files, ...options] = args;
+    assert.equal(command, "test:e2e");
+    assert.deepEqual(options, ["--grep-invert", "PERF-01:"]);
+    return new RegExp(files, "i");
+  });
+  const specs = readdirSync(new URL("../../tests/e2e/", import.meta.url)).filter(f => f.endsWith(".spec.ts"));
+  const owners = file => filters.flatMap((pattern, i) => pattern.test("/repo/tests/e2e/" + file) ? [i + 1] : []);
+  for (const file of specs) assert.equal(owners(file).length, 1, file);
+  assert.deepEqual(owners("local-search.spec.ts"), [1]);
+  assert.deepEqual(owners("quote-jump.spec.ts"), [2]);
+  assert.deepEqual(owners("new/subdir/example.spec.ts"), [3]);
+  assert.match(yaml, /name: Isolated PERF-01\s+if: matrix.shard == 3\s+run: pnpm test:e2e --grep 'PERF-01:' --workers=1/);
 });

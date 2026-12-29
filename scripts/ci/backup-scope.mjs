@@ -11,6 +11,7 @@ function exempt(file) {
     /^docs\/.+\.(md|png|jpg|gif|html|csv|tsv|txt)$/.test(file) ||
     /^docs\/delivery-\d{4}-\d{2}-\d{2}\.json$/.test(file) ||
     file === "docs/delivery-proposals.json" ||
+    file === "docs/testing/mixed-paste/samples.json" ||
     file === ".github/ISSUE_TEMPLATE/bug_report.yml" ||
     file === "tests/e2e/group-notifications.spec.ts" ||
     file === "tests/e2e/screenshots.spec.ts" ||
@@ -18,6 +19,26 @@ function exempt(file) {
     file === "scripts/delivery.mjs" ||
     /^scripts\/delivery\/[\w-]+\.mjs$/.test(file) ||
     /^tests\/delivery(?:-[\w-]+)?\.test\.(mjs|ts)$/.test(file);
+}
+
+// Compare bytes outside the single canonical application version line.
+// Never normalize dependencies, scripts, or other Cargo.lock entries.
+const versions = new Map([
+  ["package.json", /^\{\n  "name": "weibo-im",\n  "version": "\d+\.\d+\.\d+",\n/],
+  ["src-tauri/Cargo.toml", /^\[package\]\nname = "weibo-im"\nversion = "\d+\.\d+\.\d+"\n/],
+  ["src-tauri/Cargo.lock", /^\[\[package\]\]\nname = "weibo-im"\nversion = "\d+\.\d+\.\d+"\n/m],
+]);
+
+export function versionOnly(file, from, to, read) {
+  const pattern = versions.get(file);
+  if (!pattern) return false;
+  const normalize = revision => {
+    const bytes = read("show", revision + ":" + file);
+    const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return pattern.test(source) ? source.replace(pattern, "<version>\n") : null;
+  };
+  const original = normalize(from);
+  return original !== null && original === normalize(to);
 }
 
 // #74 and #80 added management commands without changing the install or build.
@@ -35,9 +56,10 @@ function withoutManagementCommands(revision, read) {
 
 // Evidence uses isolated Git and must see any read error before accepting full scope.
 export function lightDiff(from, to, read = git) {
-  return everyChange(from, to, file => file === "package.json"
-    ? withoutManagementCommands(from, read) === withoutManagementCommands(to, read)
-    : exempt(file), read);
+  return everyChange(from, to, file => {
+    if (exempt(file) || versionOnly(file, from, to, read)) return true;
+    return file === "package.json" && withoutManagementCommands(from, read) === withoutManagementCommands(to, read);
+  }, read);
 }
 
 export function everyChange(from, to, allowed, read = git) {

@@ -13,19 +13,23 @@
 `checks-scope` 用[应用规则](../scripts/ci/checks-scope.mjs)核对同仓 PR 的原始差异和实际合并树。main push 逐段查第一父链。改名看两端，删除也查，无法确定就跑全量。两条路径都跑 CI、回归目录单测和发布说明校验。
 
 - **轻量**仅限 `docs/**`、`CHANGELOG.md`、`scripts/release/**`、`tests/desktop_promotion.py` 和纯版本调整的组合。`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 只允许替换 weibo-im 自身的三段数字版本，仍须通过版本一致性校验。`static` 跑离线发布单测，`E2E exempt` 明示豁免，无需安装前端依赖或浏览器。
-- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，功能用例分三片，每片两个 worker，按文件并发，同一 spec 内顺序执行。第 3 片功能用例结束后，在同一 runner 上单独用一个 worker 跑 PERF-01，避免其他浏览器进程争抢 CPU。万条消息搜索仍须低于 2000 ms。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
+- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，功能用例分三片，每片两个 worker，按文件并发，同一 spec 内顺序执行。按 [#147 实测](https://github.com/someblue/weibo-im/actions/runs/52507048829) 将耗时长的文件分开，让它们尽早启动。第 1 片跑 history-pagination、local-search、notification-toast 和 original-image，第 2 片跑 agent-panel、quote-jump 和 weibo-im-p0，第 3 片接收其余文件（包括新增文件）。三片都排除 `PERF-01:`。第 3 片功能用例结束后，在同一 runner 上单独用一个 worker 跑 PERF-01，避免其他浏览器进程争抢 CPU。万条消息搜索仍须低于 2000 ms。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
 
-本地默认单 worker。在同一工作区复验时依次运行 `CI=true pnpm test:e2e --shard=N/3 --grep-invert 'PERF-01:'`（N 依次取 1、2、3），最后运行 `CI=true pnpm test:e2e --grep 'PERF-01:' --workers=1`。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。
+本地默认单 worker。在同一工作区复验时设置 `export CI=true`，依次设置 `SHARD=1`、`SHARD=2`、`SHARD=3`，每次执行 [Checks](../.github/workflows/ci.yml) 的 Playwright 步骤脚本，最后运行 `CI=true pnpm test:e2e --grep 'PERF-01:' --workers=1`。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。调整分片时给四条测试命令追加 `--list --reporter=list`，合并用例明细并排序，与未过滤的全量清单逐行比较，保留重复项以便发现重跑。
 
 ## 合入顺序
 
-共用文件排第二的 PR 先在本地跑单测和定向 E2E，备好 Draft 文案。GitHub 新开 Draft 也会触发 Checks，等前序合入后一次拉齐 main、复核组合差异，再推送并开 PR，正常只跑这一轮完整云端 CI。最后一笔业务 PR 合入 main 后可立即从合入提交准备定版分支，无需等主干全量 CI 跑完。继续跟进主干结果，失败先处理，定版与发布门槛照旧。
+共用文件时，第 1 顺位提 PR 进入 CI 后，第 2 顺位可从自己的候选提交另建本地临时分支，临时合并第 1 顺位的 PR 头，跑单测和定向 E2E，提前排查合并冲突和行为冲突。记录双方 SHA 和结果，发现问题及时通知对方。预演分支只留本地，不提前推送、开 Draft PR 或触发云端 CI。等前序合入后，回到自己的原分支同步最新 main，复核实际组合并补测，再推送最终候选、开 PR 跑完整 CI。预演结果不能替代正式检查。
+
+最后一笔业务 PR 合入 main 后可立即从合入提交准备定版分支，无需等主干全量 CI 跑完。继续跟进主干结果，失败先处理，定版与发布门槛照旧。
 
 ## 范围与产物
 
 [判定器](../scripts/ci/backup-scope.mjs) 在 Linux 全历史 checkout 上核对事件 SHA。同仓 PR 同时看唯一共同祖先到 head、base 到实际测试的合并树，校验合并双亲。main 按第一父链逐段比较 before 到 after，拒绝兄弟提交、回退和中间风险变更。额外用 Git 独立检查工作流和 `scripts/ci/` 变化。按 NUL 分隔读取普通文件，禁用重命名折叠，两侧及删除均检查。
 
-可豁免项限明确文档、已列出的文档素材、工单模板、delivery 管理文件，以及三个独立测试文件 `tests/e2e/group-notifications.spec.ts`、`tests/e2e/screenshots.spec.ts`、`scripts/qa/regression.test.mjs`。三个文件不参与交换。管理提案数据只放行普通文件 `docs/delivery-proposals.json`，名称相似的未知 JSON 仍走全量。Playwright 保留原配置，截图仍需显式设置 SHOT_PREFIX。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../scripts/ci/scope.test.mjs)。
+纯定版可豁免 Windows 迁移、导出与自恢复。允许改 `CHANGELOG.md` 和上述三个清单中 weibo-im 自身的版本行，逐字节核对其余内容。任何依赖变更、`src/**`、`src-tauri/src/**`、`scripts/ci/**` 或打包脚本改动都跑全量。`windows-lib` 属于 Checks，仍对所有 `src-tauri/**` 改动运行。
+
+其他可豁免项限明确文档、已列出的文档素材、工单模板、delivery 管理文件，以及三个独立测试文件 `tests/e2e/group-notifications.spec.ts`、`tests/e2e/screenshots.spec.ts`、`scripts/qa/regression.test.mjs`。三个文件不参与交换。混合粘贴文档的 `docs/testing/mixed-paste/samples.json` 可豁免。管理提案数据只放行普通文件 `docs/delivery-proposals.json`，名称相似的未知 JSON 仍走全量。Playwright 保留原配置，截图仍需显式设置 SHOT_PREFIX。规范格式的 package.json 仅增删改四个管理命令也可豁免。备份样例 `docs/backup/example-v1.zip`、共享实现、依赖、打包、工作流和判定器本身都走全量。混合含风险、未知路径、特殊文件、空差异、无法取差、强推、fork、手动 dispatch 都走全量。新增豁免前先排查测试夹具和打包引用，补[反例](../scripts/ci/scope.test.mjs)。
 
 ### 云端和本机分别负责什么
 

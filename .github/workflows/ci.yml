@@ -133,7 +133,19 @@ jobs:
         run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: Playwright ${{ matrix.shard }}/3
         if: matrix.shard != 0
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/3 --grep-invert 'PERF-01:'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          # Keep long specs on separate workers from the start. New files default to shard 3.
+          first='/tests/e2e/(history-pagination|local-search|notification-toast|original-image)\.spec\.ts$'
+          second='/tests/e2e/(agent-panel|quote-jump|weibo-im-p0)\.spec\.ts$'
+          case "$SHARD" in
+            1) files="$first" ;;
+            2) files="$second" ;;
+            3) files="^(?!.*($first|$second))" ;;
+            *) exit 1 ;;
+          esac
+          pnpm test:e2e "$files" --grep-invert 'PERF-01:'
       # Keep the timed search off the other Chromium worker's CPU budget.
       - name: Isolated PERF-01
         if: matrix.shard == 3

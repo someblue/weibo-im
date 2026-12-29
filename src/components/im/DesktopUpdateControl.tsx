@@ -9,6 +9,22 @@ interface Release {
   notes: string | null;
 }
 
+export function updateErrorMessage(error: unknown) {
+  switch (error) {
+    case "check_timeout":
+      return "检查更新超时，请稍后重试";
+    case "check_configuration":
+      return "更新配置不可用";
+    case "check_failed":
+      return "暂时无法读取更新信息，请稍后重试";
+    case "请重新检查更新":
+    case "下载、签名校验或安装失败，请重新检查更新":
+      return error;
+    default:
+      return "更新暂时不可用，请稍后重试";
+  }
+}
+
 export function DesktopUpdateControl() {
   const [release, setRelease] = useState<Release | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +44,7 @@ export function DesktopUpdateControl() {
         setMessage(available ? `新版本 ${available.version}` : "已是最新版本");
       }
     } catch (error) {
-      setMessage(typeof error === "string" ? error : "更新暂时不可用，请稍后重试");
+      setMessage(updateErrorMessage(error));
       setRelease(null);
     } finally {
       setBusy(false);

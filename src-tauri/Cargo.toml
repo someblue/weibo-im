@@ -29,6 +29,8 @@ tauri-plugin-opener = "2"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 tauri-plugin-updater = "2"
+# Match the HTTP client used by the updater configure_client hook.
+updater-http = { package = "reqwest", version = "=0.13.4", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSPasteboard", "NSRunningApplication", "NSWindow", "libc"] }
@@ -42,4 +44,5 @@ tauri-plugin-window-state = "2"
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+tauri = { version = "2.11.3", features = ["test"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util", "net", "io-util"] }

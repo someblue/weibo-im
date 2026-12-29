@@ -91,8 +91,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| compose.edit | ab | ui:ComposerEditor ui:ComposerEmotions test:e2e/composer-paste | A 中文输入法选字，搜索表情、翻组翻页插入，切换 D/G 草稿，分别用 Shift+Enter、Enter 换行，按两种发送快捷键各发一条 T | 选字不误发；草稿互不覆盖；Enter 发送和 Cmd/Ctrl+Enter 发送按设置生效；B 各收到一次；换行和表情一致 | 键序与双端条数 |
-| compose.mention | ab | ui:ComposerMentions test:e2e/group-mention test:group-members-route test:group-mention | A 在授权四人测试群 G 的 T 句中输入 @，用拼音选 B，退格后撤销，再发送；B 在官方网页核对 | 候选不含自己，选人不发送；整段删除后可恢复；B 只收到一次，前后文完整，显示有人 @ 我且昵称链接指向 B | 键序、双端正文与条数、提示及链接归属 |
+| compose.edit | ab | ui:ComposerEditor ui:ComposerEmotions test:e2e/composer-paste ui:ComposerMentions test:e2e/group-mention test:group-members-route test:group-mention | A 中文输入法选字，搜索表情、翻组翻页插入，切换 D/G 草稿，分别用 Shift+Enter、Enter 换行，按两种发送快捷键各发一条 T。授权四人测试群 G 的 T 在句中输入 @，用拼音选 B，退格后撤销再发送，B 在官方网页核对 | 选字不误发；草稿互不覆盖；Enter 发送和 Cmd/Ctrl+Enter 发送按设置生效；B 各收到一次；换行和表情一致；候选不含自己，选人不发送，整段退格可撤销，B 收到完整前后文且显示有人 @ 我、昵称链接指向 B | 键序与双端条数、正文、提示及链接归属 |
 | compose.paste | ab | test:e2e/mixed-paste | 在前旧后选中旧，分别粘贴正文加单图、只有描述的图、空剪贴板；微博原图读取时再粘图拖文件并移除首项 | 正文替换一次；描述或空内容不删选区；加载中不能误发；移除不复现；其余顺序不变；B 无新增 | 选区、缩略图次序 |
 | compose.undo | ab | +test:e2e/mixed-paste +test:e2e/composer-paste | 混贴后撤销文字，在原图返回前删字切到 G，等回包再回 D | 撤销一步恢复正文选区；原图仅出现在 D 且不恢复已删文字；G 草稿和 B 实收不变 | 两会话前后草稿与撤销次数 |
 | compose.attach | ab | ui:ComposerAttachments test:e2e/attachment-order test:e2e/attachment-preview | 添加不可预览图片、零字节文件、超过 25 MiB 图片和 100 MiB 文件，移除重选合法图，切会话再返回 | 不可预览有提示且可移除；非法项拒绝；合法项留在原会话；B 无新增 | 各错误与草稿数 |

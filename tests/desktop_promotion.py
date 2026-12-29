@@ -725,6 +725,44 @@ class Rehearsal(unittest.TestCase):
                     run.inspect(api,api.payload["ticket"])
                 self.assertFalse(api.writes)
 
+    def test_artifact_creation_lag_after_upload(self):
+        api = self.api
+        job, item = api.jobs[0], api.items[0]
+        upload = next(s for s in job["steps"] if s["name"] == "Upload sealed artifact")
+        created = datetime.fromisoformat(item["created_at"])
+        for seconds in (1, 5, 6, 60):
+            with self.subTest(seconds=seconds):
+                upload["completed_at"] = (created - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if seconds <= 5:
+                    _, record = c.native_package(api, SOURCE, item["name"], item)
+                    self.assertEqual(record["producer"]["job"], job["id"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "artifact outside successful upload"):
+                        c.native_package(api, SOURCE, item["name"], item)
+
+    def test_queued_run_requires_active_producer_and_exact_source(self):
+        import sign
+        api = self.api
+        api.run.update(status="queued", conclusion=None)
+        with self.assertRaisesRegex(ValueError, "wrong source run"):
+            c.inventory(api, SOURCE, True)
+        api.items.pop()
+        with self.assertRaisesRegex(ValueError, "wrong source run"):
+            c.inventory(api, SOURCE, False)
+        api.items.pop(0)
+        api.jobs[0].update(status="in_progress", conclusion=None)
+        target = "macos-release-arm64"
+        self.assertEqual(sign.start_producer(api, SOURCE, target), 10)
+        for change in (dict(status="completed", conclusion="success"), dict(status="waiting"),
+                       dict(conclusion="failure"), dict(id=101), dict(run_attempt=2),
+                       dict(head_sha=SHA), dict(workflow_id=1), dict(path=control.PROMOTE)):
+            with self.subTest(change=change), patch.dict(api.run, change):
+                with self.assertRaisesRegex(ValueError, "wrong source run"):
+                    sign.start_producer(api, SOURCE, target)
+        api.jobs[0].update(status="queued")
+        with self.assertRaisesRegex(ValueError, "wrong production job"):
+            sign.start_producer(api, SOURCE, target)
+
     def test_retry_checks_original_peer_receipts_and_live_bytes(self):
         import sign
         api = self.api

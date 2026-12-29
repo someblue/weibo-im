@@ -5,7 +5,7 @@
  * A plain browser has the Web Notification API. The desktop shell does not: its WebView is
  * WKWebView on macOS and WebView2 on Windows, and neither exposes that API reliably, which is
  * why `new Notification(...)` used to be a silent no-op in the packaged app. There the native
- * `tauri-plugin-notification` command is the channel, reached the same way as desktop login
+ * `send_desktop_notification` command is the channel, reached the same way as desktop login
  * (`@/client/desktop/login`): loopback HTTP is a *remote* origin to Tauri, so the command is
  * only allowed because `src-tauri/capabilities/notification.json` names our own origins.
  */
@@ -118,10 +118,8 @@ export class MessageSounds<T> {
 /**
  * Where the permission actually lives.
  *
- * `system-managed` is the honest desktop answer: the plugin's desktop backend reports every
- * request as granted, and the real switch is in the operating system's own notification
- * settings, which no in-app button can flip on the user's behalf. Showing "待授权" there — as
- * this app did — invites the user to press a button that cannot change anything.
+ * Desktop permissions are managed by the OS. A successful platform call does not
+ * establish whether the user has enabled banners.
  */
 export type NotificationPermissionState = NotificationPermission | "system-managed";
 
@@ -129,10 +127,7 @@ export type NotificationPermissionState = NotificationPermission | "system-manag
 export type NotificationOutcome =
   /** The browser constructor accepted the notification synchronously. */
   | { status: "delivered" }
-  /**
-   * The desktop bridge accepted the request. macOS does not tell this plugin whether the banner
-   * was visible, so this must never be presented as proof that the user saw it.
-   */
+  /** The platform call returned successfully. Banner visibility is still unknown. */
   | { status: "submitted" }
   /** No notification channel at all: a browser whose WebView lacks the Web Notification API. */
   | { status: "unsupported" }
@@ -162,10 +157,7 @@ const DIAGNOSTIC_RESULT_BY_FAILURE: Record<NativeFailureReason, NativeDiagnostic
 export interface NotificationContent {
   body: string;
   icon?: string;
-  /**
-   * Collapses repeats of the same message in a browser. The desktop plugin has no equivalent
-   * field and ignores it, so a desktop notification is always a new banner.
-   */
+  /** Browser-only key for collapsing repeats of the same message. */
   tag?: string;
 }
 
@@ -223,13 +215,10 @@ async function sendNativeNotification(
     // Imported lazily so this module still loads in a plain browser, as desktop login does.
     const { invoke } = await import("@tauri-apps/api/core");
     nativeInvoke = invoke;
-    // The plugin's own JS wrapper is `new window.Notification(...)` over a polyfill it injects:
-    // fire-and-forget, so a rejected command would vanish. Calling the command directly lets us
-    // distinguish a bridge failure from a request macOS accepted (but may still suppress).
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        invoke("plugin:notification|notify", { options: { title, body: content.body } }),
+        invoke("send_desktop_notification", { title, body: content.body }),
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new NotificationBridgeTimeout()), 5_000);
         }),
@@ -283,7 +272,7 @@ function describeNativeFailure(error: unknown): NativeNotificationFailure {
     return {
       status: "failed",
       reason: "bridge-timeout",
-      message: "系统通知请求超时，桌面桥接未确认接收。请重试；若仍失败，请重启应用。",
+      message: "等待系统通知调用结果超时，暂时无法确认是否已发送。",
     };
   }
 
@@ -299,7 +288,7 @@ function describeNativeFailure(error: unknown): NativeNotificationFailure {
   return {
     status: "failed",
     reason: "native-error",
-    message: "系统未接受这次通知请求，请重试并检查系统通知设置。",
+    message: "未能发送系统通知，请重试。",
   };
 }
 

@@ -48,6 +48,8 @@ export interface ConversationViewState {
   unreadPreviewId: string | null;
   groupPreview?: { id: string; unread: boolean; sender: string | null };
   pendingPreviews?: readonly UnreadPreview[];
+  /** While inactive the contact displays the total, including these previews. */
+  inactivePreviews?: { head: string; total: number; base: number; hasMention?: boolean; items: readonly UnreadPreview[] };
   initialUnreadCount: number;
   openingLatestId: string | null;
   /** A search-driven backward extension of this conversation's window is paging right now. */
@@ -875,10 +877,34 @@ export class ImController {
     // Once inactive, the contact itself owns the outstanding preview again.
     const previous = this.snapshot.selectedKey;
     let views = this.snapshot.conversations;
-    if (previous && views[previous]?.pendingPreviews?.length) {
+    let contacts = this.displaySnapshot.contacts;
+    const items = previous && views[previous]?.pendingPreviews;
+    if (previous && items && items.length) {
       // An outstanding contacts request predates this transfer to the row.
       this.contactVersions.set(previous, (this.contactVersions.get(previous) || 0) + 1);
-      views = { ...views, [previous]: { ...views[previous], pendingPreviews: undefined } };
+      const index = contacts.findIndex(row => getContactConversationKey(row) === previous);
+      const displayed = contacts[index];
+      const base = this.snapshot.contacts[index];
+      const inactivePreviews = displayed && !displayed.bannerFilter ? {
+        head: getMessageId(displayed.message), total: displayed.unread_count,
+        base: base.unread_count, hasMention: base.hasMention, items,
+      } : undefined;
+      views = { ...views, [previous]: { ...views[previous], pendingPreviews: undefined, inactivePreviews } };
+    }
+    const saved = key && views[key]?.inactivePreviews;
+    if (key && saved) {
+      // Restore per-ID ownership only while the inactive contact still covers
+      // the same batch. A different total cannot identify individual messages.
+      const index = contacts.findIndex(row => getContactConversationKey(row) === key);
+      const row = contacts[index];
+      const restore = row && !row.bannerFilter && !isMessageRecalled(row.message) &&
+        knownUnreadHead(row) === saved.head && row.unread_count === saved.total;
+      if (restore) {
+        contacts = contacts.slice();
+        contacts[index] = { ...row, unread_count: saved.base, hasMention: saved.hasMention };
+      }
+      views = { ...views, [key]: { ...views[key], inactivePreviews: undefined,
+        pendingPreviews: restore ? saved.items : undefined } };
     }
     // The selection itself is observable before loadConversation starts.
     // Keep identities, never expose the old bodies in that first snapshot.
@@ -889,7 +915,7 @@ export class ImController {
       views = { ...views, [key]: { ...view, messages: [], loading: true, nextCursor: null,
         hasMoreHistory: false, savedHistory: { ...tail, ids }, verifyHistoryMoves: false } };
     }
-    this.publish({ selectedKey: key, contacts: this.displaySnapshot.contacts, conversations: views });
+    this.publish({ selectedKey: key, contacts, conversations: views });
   }
 
   selectConversation = (key: string) => {
@@ -1105,7 +1131,7 @@ export class ImController {
     if (!key || !this.snapshot.accountId) return;
     this.cancelSelection();
     const { request, current } = this.begin("load");
-    const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
+    const contact = this.displaySnapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
     const openingUnread = contact.unread_count;
     const cached = this.snapshot.conversations[key];
     this.patchView(key, { ...EMPTY_VIEW, messages: cached?.messages ?? [], nextCursor: cached?.nextCursor ?? null,
@@ -1513,10 +1539,9 @@ export class ImController {
           },
         };
       }
-      // This concerns forward progress only, not late holes inside a previously opened page.
+      // A verified read boundary also covers late holes behind the poll cursor.
       const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message) &&
-        !(verified && !newerThan(getMessageId(message), mid) && (heldById?.has(getMessageId(message)) ||
-          (activeView.pollAfter && newerThan(getMessageId(message), activeView.pollAfter)))));
+        !(verified && (getMessageId(message) === mid || newerThan(mid, getMessageId(message)))));
       // The body may newly qualify for a notification, but its preview already owns the badge.
       const additions = heldById ? received.filter(item => !heldById.has(getMessageId(item))) : received;
       const summaryId = priorContact && getMessageId(priorContact.message);

@@ -99,6 +99,7 @@ function fixture(t, overlap = false) {
       ...(light ? [job("E2E exempt", ubuntu, ["Exempt browser tests"])] :
         [1, 2, 3].map(n => job("E2E " + n + "/3", ubuntu,
           ["Playwright " + n + "/3", ...(n === 3 ? ["Isolated PERF-01"] : [])]))),
+      job("windows-lib", ubuntu, ["Exempt Windows library tests"]),
     ] : [
       job("scope", ubuntu, ["Scope " + before + " " + (pr?.merge_commit_sha ?? head)]), ...native,
     ]);
@@ -372,6 +373,22 @@ function forkPointPR(t, change, mode = "local", compose) {
   const rows = () => f.read().followup[0].ci;
   return { ...f, app, backup, head, pr, tested, tree, rows, ok: () => verifiedCI(rows(), head) };
 }
+
+test("a src-tauri change needs a successful library test on Windows", t => {
+  const { app, backup, jobs, record, tested, ok } = forkPointPR(t, ({ commit }) => {
+    mkdirSync("src-tauri");
+    commit("src-tauri/build.rs");
+  });
+  record(tested, app, backup);
+  const windows = jobs.get(app.id).find(j => j.name === "windows-lib");
+  assert.equal(ok(), false);
+  windows.steps = [step("Windows cargo test --lib")];
+  assert.equal(ok(), false);
+  windows.labels = ["windows-latest"];
+  assert.equal(ok(), true);
+  windows.steps[0].conclusion = "skipped";
+  assert.equal(ok(), false);
+});
 
 test("fork point: only the exact two-host receipt for the actual merge and both attempts can pass", t => {
   const { app, backup, base, tip, head, tested, tree, rows, ok, record, jobs, checks } = forkPointPR(t);

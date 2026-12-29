@@ -17,14 +17,17 @@ const ubuntu = "ubuntu-latest";
 
 // A PR can retain every job/step name while changing what the steps do.
 // Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
-const approved = { ci: "44e9b4280fe5e85057d20aff0996bfcb74ff0808",
+const approved = { ci: "955ce944f2c6d1ffeef57ed45a3f34d71107da59",
   "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
 const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
-function trustedWorkflow(name, tested, legacy) {
-  const git = (...args) => execFileSync("git", args, {
+function git(...args) {
+  return execFileSync("git", args, {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30000,
     env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
   }).trim();
+}
+
+function trustedWorkflow(name, tested, legacy) {
   const path = ".github/workflows/" + name + ".yml";
   const blob = legacy ? "b1abde86a7e50e8e0a85aafd2f0098e0aab814fa" : approved[name];
   try {
@@ -181,22 +184,30 @@ function anchor(row) {
 
 function checksSteps(jobs, run, tested, pr, main) {
   const app = jobs.get("app"), scope = jobs.get("checks-scope"), unit = jobs.get("static");
-  if (![...jobs.values()].every(j => on(j, ubuntu) && executed(j, run)) ||
+  const windows = jobs.get("windows-lib");
+  if (!windows || ![...jobs.values()].every(j => (j === windows || on(j, ubuntu)) && executed(j, run)) ||
       !completed(app, "Check " + tested) || !app.steps.every(passed) ||
       !completed(unit, "CI and regression tests") || !completed(unit, "Validate release notes")) return false;
   const markers = scope?.steps?.filter(s => s.name?.startsWith("Classify "));
   if (markers?.length !== 1 || !passed(markers[0])) return false;
   const before = markers[0].name.split(" ")[1];
   if (!sha(before) || markers[0].name !== "Classify " + before + " " + tested) return false;
+  if (on(windows, ubuntu) && completed(windows, "Exempt Windows library tests")) {
+    try {
+      git("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--no-renames", before, tested, "--", "src-tauri");
+    } catch {
+      return false;
+    }
+  } else if (!on(windows, "windows-latest") || !completed(windows, "Windows cargo test --lib")) return false;
   if (jobs.has("E2E exempt")) {
-    if (jobs.size !== 4 || !completed(jobs.get("E2E exempt"), "Exempt browser tests") ||
+    if (jobs.size !== 5 || !completed(jobs.get("E2E exempt"), "Exempt browser tests") ||
         !completed(unit, "Offline release tests")) return false;
     // Recompute the exemption independently, including the tested merge tree.
     if (!pr) return lightPush(before, tested, checksDiff);
     return before === main && pr.head.repo.id === pr.base.repo.id &&
       lightPR(main, pr.head.sha, checksDiff) && lightPR(main, tested, checksDiff);
   }
-  return jobs.size === 6 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
+  return jobs.size === 7 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
     [1, 2, 3].every(n => completed(jobs.get("E2E " + n + "/3"), "Playwright " + n + "/3")) &&
     completed(jobs.get("E2E 3/3"), "Isolated PERF-01");
 }
@@ -348,7 +359,7 @@ export function verifiedCI(ci, head) {
         ![...fields, "merge"].every(key => sha(app[key]) && app[key] === backup[key]) ||
         new Set([head, app.merge, app.recordedBase, app.verifiedBase]).size !== 4 ||
         backup.local.tree !== app.mergeTree || !ci.every(r => Array.isArray(r.jobs) && r.jobs.every(positive)) ||
-        ![4, 6].includes(app.jobs.length) || backup.jobs.length !== 3 ||
+        ![5, 7].includes(app.jobs.length) || backup.jobs.length !== 3 ||
         new Set([...app.jobs, ...backup.jobs]).size !== app.jobs.length + backup.jobs.length) return false;
   }
   const chain = [backup, ...(backup.inherited ?? [])];

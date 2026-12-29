@@ -101,22 +101,22 @@ def check_tag(api, ticket):
 
 
 def approval(context, payload):
+    require(context["action"] == "publish", "only publication requires approval")
+    evidence(payload)
     ticket = payload["ticket"]
     record = {**context, "tag": ticket["tag"], "sha": ticket["sha"], "request": digest(encode(payload))}
     record["signing"] = {"macOS": "release-adhoc", "Windows": "unsigned-publisher"}
-    if context["action"] == "publish":
-        evidence(payload)
-        record["signing"]["exception"] = ticket["tag"] if "-" not in ticket["tag"] else None
-        record.update(manifest=ticket["manifest"], acceptance=digest(encode(payload["acceptance"])))
+    record["signing"]["exception"] = ticket["tag"] if "-" not in ticket["tag"] else None
+    record.update(manifest=ticket["manifest"], acceptance=digest(encode(payload["acceptance"])))
     return record
 
 
 def deadline(context):
-    require(120 < timestamp(context["expires"]) - time.time() <= 86400, "authorization expired or too close")
+    require(120 < timestamp(context["expires"]) - time.time() <= 86400, "deadline expired or too close")
 
 
 def authorize(api, context, payload, attempt):
-    require(2 <= attempt <= 4 and (context["action"] == "build" or attempt == 2), "wrong authorization attempt")
+    require(attempt == 2, "wrong authorization attempt")
     record = approval(context, payload)
     deadline(context)
     branch = api.get(APPROVAL)
@@ -142,12 +142,17 @@ def authorize(api, context, payload, attempt):
     return commit
 
 
-def recheck(api, context, payload, attempt, planned, native=False):
+def recheck_build(api, context, payload, attempt, native=False):
+    require(context["action"] == "build" and 1 <= attempt <= 3, "invalid production attempt")
+    ticket = payload["ticket"]
+    require(checkout_head() == (ticket["sha"] if native else context["main"]), "unexpected local source checkout")
+    available(api, ticket["tag"])
+    check_source(api, ticket, context["main"])
+    deadline(context)
+
+
+def recheck(api, context, payload, attempt, planned):
     require(isinstance(planned, str) and re.fullmatch(SHA, planned), "missing planned approval")
-    if context["action"] == "build":
-        ticket = payload["ticket"]
-        require(checkout_head() == (ticket["sha"] if native else context["main"]), "unexpected local source checkout")
-        available(api, ticket["tag"])
     require(authorize(api, context, payload, attempt) == planned, "planned approval replaced")
     check_source(api, payload["ticket"], context["main"])
     check_branch(api, "desktop-authorizations", planned)
@@ -157,13 +162,12 @@ def recheck(api, context, payload, attempt, planned, native=False):
 
 def check_ticket(ticket):
     require(re.fullmatch(SHA, ticket["sha"]) and re.fullmatch(SHA, ticket["main"]) and
-            re.fullmatch(SHA, ticket["approval"]) and
             re.fullmatch(TAG, ticket["tag"], re.ASCII), "invalid source or tag")
-    require(set(ticket) == {"sha", "main", "tag", "run", "attempt", "approval", "bundle", "job",
+    require(set(ticket) == {"sha", "main", "tag", "run", "attempt", "bundle", "job",
                             "zip", "bytes", "manifest"}, "wrong ticket")
     for key in ("run", "attempt", "bundle", "job", "bytes"):
         number(ticket[key])
-    require(2 <= ticket["attempt"] <= 4 and re.fullmatch(HEX, ticket["zip"]) and
+    require(1 <= ticket["attempt"] <= 3 and re.fullmatch(HEX, ticket["zip"]) and
             re.fullmatch(HEX, ticket["manifest"]), "bad ticket digest or attempt")
 
 
@@ -257,7 +261,7 @@ def scoped_handoff(payload, env):
     require(encode(parse(original("IM_QA_TICKET"))) == encode(ticket), "wrong original ticket")
     manifest = parse(original("IM_QA_MANIFEST", ticket["manifest"]))
     require(encode(manifest["source"]) == encode({k: ticket[k] for k in
-            ("sha", "tag", "run", "attempt", "main", "approval")}), "wrong frozen source")
+            ("sha", "tag", "run", "attempt", "main")}), "wrong frozen source")
     plan = parse(original("IM_QA_SCOPE_044", env["IM_QA_SCOPE_044_SHA256"]))
     checks = parse(original("IM_QA_CHECKS_044", env["IM_QA_CHECKS_044_SHA256"]))
     require(scope["plan"] == env["IM_QA_SCOPE_044_SHA256"] == checks["plan"] and

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from candidate import (TARGETS, check_payloads, collect, digest, distinct_payloads, history, inspected,
                        inventory, job_window, native_package, number, producer, update_name)
-from control import recheck
+from control import recheck_build
 from github import encode, parse, require
 
 
@@ -87,11 +87,11 @@ def sign(api, context, payload, source, folder):
     for target, (platform, _, suffix, _) in TARGETS.items():
         name = update_name(suffix)
         require(inventory(api, source, False) == items, "signing inventory changed")
-        recheck(api, context, payload, source["attempt"], source["approval"])
+        recheck_build(api, context, payload, source["attempt"])
         check_bytes(target, name)
         subprocess.run(["node", str(cli), "signer", "sign", name], env=env, cwd=folder, check=True,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         check_bytes(target, name)
         signatures[platform] = (folder / (name + ".sig")).read_text("ascii").strip()
-    recheck(api, context, payload, source["attempt"], source["approval"])
+    recheck_build(api, context, payload, source["attempt"])
     return {"job": number(job["id"]), "inputs": digest(encode(records)), "signatures": signatures}

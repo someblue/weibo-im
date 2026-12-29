@@ -1,3 +1,4 @@
+import type { RecallResult } from "@/domain/im/recall";
 import { type QuoteFailureReason, WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
@@ -546,4 +547,22 @@ export async function postRead(params: {
     accountId,
     conversationKey,
   };
+}
+
+export async function postRecall(accountId: string, conversationKey: string, messageId: string, refresh: boolean): Promise<RecallResult> {
+  const response = await fetch("/api/weibo/recall", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(20000),
+    body: JSON.stringify({ accountId, conversationKey, messageId, action: refresh ? "refresh" : "recall" }),
+  });
+  if (!response.ok) return { state: "pending" };
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  if (payload.messageId === messageId) {
+    if (payload.state === "confirmed" && payload.message?.kind === "recalled" && String(payload.message.id) === messageId) {
+      return { state: "confirmed", message: payload.message };
+    }
+    if (!refresh && payload.state === "expired") return { state: "expired" };
+    if (!refresh && payload.state === "rejected") return { state: "rejected", reason: payload.reason };
+  }
+  return { state: "pending" };
 }

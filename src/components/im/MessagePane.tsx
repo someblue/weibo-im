@@ -21,6 +21,7 @@ import {
   Search,
   Volume2,
 } from "lucide-react";
+import type { RecallAction, RecallStatus } from "@/domain/im/recall";
 import { ReactionChoices } from "./MessageReactions";
 import type { ReactToMessage } from "@/domain/im/group-reactions";
 import type { DesktopGroupReminder } from "@/types/im";
@@ -184,6 +185,8 @@ function bubbleOrRow(row: HTMLElement) {
 }
 
 interface MessagePaneProps {
+  recalls?: Record<string, RecallStatus>;
+  onRecall: RecallAction;
   onReply: (message: WeiboMessage) => void;
   onLike?: ReactToMessage;
   locateQuote: LocateQuote;
@@ -230,7 +233,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  onReply, onLike, locateQuote, reconcileSearchWindow,
+  recalls, onRecall, onReply, onLike, locateQuote, reconcileSearchWindow,
   accountId,
   contact,
   conversationKey,
@@ -268,7 +271,16 @@ export const MessagePane = React.memo(function MessagePane({
   const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves, favoritePage?.page);
   const { page, extend, visit, moveWindow } = timeline;
   const error = latestError ?? (page ? null : historyError);
-  const history = page?.messages ?? live;
+  const recall = useCallback((id: string, refresh: boolean) => {
+    if (conversationKey) onRecall(accountId, conversationKey, id, refresh);
+  }, [accountId, conversationKey, onRecall]);
+  const history = useMemo(() => {
+    if (!page || !recalls) return page?.messages ?? live;
+    return page.messages.map(row => {
+      const result = recalls[getMessageId(row)];
+      return result?.state === "confirmed" && !row.hasRecallArchive ? result.message : row;
+    });
+  }, [page, live, recalls]);
   const loadingHistory = page ? !!timeline.loading : tailLoading;
   const nextCursor = page ? page.older : tailCursor;
   const hasMoreHistory = page ? !!page.older : tailHasOlder;
@@ -1824,6 +1836,8 @@ export const MessagePane = React.memo(function MessagePane({
                 conversationKey={conversationKey}
                 onReply={onReply}
                 onLike={onLike}
+                onRecall={recall}
+                recallStatus={recalls?.[messageIdentifier]}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
                   ? <QuoteFeedback phase={quote.feedback.phase} explanation={quote.feedback.explanation}

@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { canRecall, editableOriginal, type RecallStatus } from "@/domain/im/recall";
+import { RecallFeedback } from "./RecallFeedback";
 import { Reply } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
@@ -121,6 +123,8 @@ interface MessageBubbleProps {
   conversationKey:string;
   changeFavorite?: (key:string,id:string,active:boolean)=>void;
   onLike?: ReactToMessage;
+  onRecall: (id: string, refresh: boolean) => void;
+  recallStatus?: RecallStatus;
   onOpenQuote: (reply: WeiboMessage, keyboardSource?: HTMLButtonElement) => void;
   quoteFeedback?: React.ReactNode;
   message: WeiboMessage;
@@ -132,7 +136,7 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
-  saved, conversationKey, changeFavorite, onReply, onLike, onOpenQuote, quoteFeedback,
+  recallStatus, onRecall, saved, conversationKey, changeFavorite, onReply, onLike, onOpenQuote, quoteFeedback,
   message,
   knownMentionNames,
   presentation,
@@ -262,10 +266,18 @@ export const MessageBubble = React.memo(function MessageBubble({
 
         <div className={recalled ? "flex min-w-0 items-center gap-1.5" : "contents"}>
           {mixedMedia ? bubble : <TextActionMenu trigger={bubble} text={bodyText}>
+            {!recalled && canRecall(message) && (!recallStatus || recallStatus.state === "rejected") &&
+              <ContextMenu.Item className={menuItemStyle} onClick={() => onRecall(getMessageId(message), false)}>
+                撤回<span aria-hidden className="text-xs text-muted-foreground">3 分钟内</span>
+              </ContextMenu.Item>}
             {!bodyText && !recalled && <ContextMenu.Item className={menuItemStyle} onClick={() => onReply(message)}>引用回复</ContextMenu.Item>}
           </TextActionMenu>}
-          {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
+          {recalled && <div className="shrink-0 text-right text-2xs text-muted-foreground">
+            <span>已撤回</span>
+            <RecallFeedback original={editableOriginal(message)} />
+          </div>}
         </div>
+        {!recalled && recallStatus && <RecallFeedback status={recallStatus} refresh={() => onRecall(getMessageId(message), true)} />}
         {message.quote && <button type="button" data-slot="message-quote" title="定位原消息"
           onClick={event => onOpenQuote(message, event.detail === 0 ? event.currentTarget : undefined)}
           className="mt-1 max-w-full cursor-pointer wrap-anywhere rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
@@ -286,6 +298,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   );
 }, (previous, next) =>
   previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&
+  previous.onRecall === next.onRecall && previous.recallStatus === next.recallStatus &&
   previous.message === next.message && previous.quoteFeedback === next.quoteFeedback &&
   previous.onReply === next.onReply && previous.onLike === next.onLike && previous.onOpenQuote === next.onOpenQuote &&
   previous.highlightQuery === next.highlightQuery &&

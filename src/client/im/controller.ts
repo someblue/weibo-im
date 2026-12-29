@@ -1,3 +1,4 @@
+import type { RecallStatus } from "@/domain/im/recall";
 import { navigateQuote, type QuoteResult } from "./quote-navigation";
 import { WeiboContact, WeiboMessage, WeiboReaction, IMSettings } from "@/types/im";
 import type { PollGap, UpstreamStatus } from "@/types/api";
@@ -26,6 +27,7 @@ type UnreadPreview = { id: string; message: WeiboMessage; hasMention: boolean; c
 type SavedHistory = { ids: string[]; nextCursor: string | null; hasMore: boolean; revision?: string };
 
 export interface ConversationViewState {
+  recalls?: Record<string, RecallStatus>;
   messages: WeiboMessage[];
   savedHistory?: SavedHistory;
   /** A revision changed with older restored windows still outside the DOM. */
@@ -1093,6 +1095,30 @@ export class ImController {
     } : { messages });
   }
 
+  recallMessage = async (account: string, key: string, id: string, refresh: boolean) => {
+    const view = this.snapshot.conversations[key];
+    if (!this.running || account !== this.snapshot.accountId || key !== this.snapshot.selectedKey || !view) return;
+    const prior = view.recalls?.[id];
+    if (refresh ? prior?.state !== "pending" : prior && prior.state !== "rejected") return;
+    const epoch = this.sessionEpoch;
+    const operation = { state: refresh ? "checking" : "submitting" } as const;
+    this.patchView(key, { recalls: { ...view.recalls, [id]: operation } });
+    const result = await transport.postRecall(account, key, id, refresh).catch(() => ({ state: "pending" } as const));
+    const current = this.snapshot.conversations[key];
+    if (!this.running || epoch !== this.sessionEpoch || current?.recalls?.[id] !== operation) return;
+    const recalls = { ...current.recalls, [id]: result };
+    const row = current.messages.find(item => getMessageId(item) === id);
+    if (result.state === "confirmed" && row && !isMessageRecalled(row)) {
+      if (key === this.snapshot.selectedKey) {
+        this.pollRecalls?.add(id);
+        this.applyProjection(key, new Map([[row, result.message]]));
+      } else {
+        this.patchView(key, { messages: mergeMessages(current.messages, [result.message]) });
+      }
+    }
+    this.patchView(key, { recalls });
+  };
+
   private reactionWrites = new Map<string, { tail: Promise<void>; pending: Set<string> }>();
 
   setLike = async (messageId: string, selected: boolean | null, name: string) => {
@@ -1264,7 +1290,19 @@ export class ImController {
           history.hasMore = true;
         }
       } else messages = mergeMessages(overlap && cached ? cached.messages : [], head);
-      this.latestPageVerified = verifiesLatestPage(result.upstream);
+      // A recall can complete while reopening a cached conversation. The
+      // older page may neither replace its archive nor certify that stale head.
+      const completed = this.snapshot.conversations[key].recalls;
+      let staleRecall = false;
+      if (completed) {
+        messages = messages.map(row => {
+          const recall = completed[getMessageId(row)];
+          if (recall?.state !== "confirmed" || row.hasRecallArchive) return row;
+          if (headIds.has(getMessageId(row)) && !isMessageRecalled(row)) staleRecall = true;
+          return recall.message;
+        });
+      }
+      this.latestPageVerified = !staleRecall && verifiesLatestPage(result.upstream);
       this.publish({ messagesUpstream: result.upstream });
       const active = this.snapshot.conversations[key];
       // Reload can replace the visible window with an older page. Apply the

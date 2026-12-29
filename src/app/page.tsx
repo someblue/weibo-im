@@ -17,6 +17,7 @@ import { ConversationList } from "@/components/im/ConversationList";
 import { MessagePane } from "@/components/im/MessagePane";
 import { GroupSettings } from "@/components/im/GroupSettings";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
+import { RestoreOriginal } from "@/components/im/RecallFeedback";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { HistoryDialog } from "@/components/backup/HistoryDialog";
 import { backupRequest } from "@/components/backup/api";
@@ -52,6 +53,8 @@ export default function Home() {
   const [notification, setNotification] = useState<NotificationTarget | null>(null);
   const messageJumpRequest = useRef(0);
   const composer = useRef<ComposerActions>(null);
+  const [emptyDraft, setEmptyDraft] = useState(false);
+  const restoreOriginal = useCallback((text: string) => composer.current?.restore(text), []);
   const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
   const addToast = useCallback((toastData: Omit<HomeToast, "id">) => {
     const generatedId = "toast-" + ++nextToastId.current;
@@ -97,6 +100,7 @@ export default function Home() {
     retryActiveConversationMessages,
     retryContacts,
     sendMessage,
+    recallMessage,
     setLike,
     sessionChanged,
     previewSound,
@@ -262,6 +266,8 @@ export default function Home() {
   );
   const pane = (
     <MessagePane
+      onRecall={recallMessage}
+      recalls={activeState.recalls}
       key={paneKey}
       stars={favorites.stars}
       changeFavorite={favorites.change}
@@ -357,16 +363,19 @@ export default function Home() {
           />
         }
       >
-        <React.Activity key={favorites.generation} mode="visible">
-          {pane}
-        </React.Activity>
-        {favorites.visit?.parked && (
-          <React.Activity key={favorites.visit.parked.generation} mode="hidden">
-            {favorites.visit.parked.pane}
+        <RestoreOriginal.Provider value={emptyDraft ? restoreOriginal : null}>
+          <React.Activity key={favorites.generation} mode="visible">
+            {pane}
           </React.Activity>
-        )}
+          {favorites.visit?.parked && (
+            <React.Activity key={favorites.visit.parked.generation} mode="hidden">
+              {favorites.visit.parked.pane}
+            </React.Activity>
+          )}
+        </RestoreOriginal.Provider>
         {accountId && selectedKey && selectedContact && (
           <MessageComposer
+            onEmptyChange={setEmptyDraft}
             ref={composer}
             key={accountId}
             accountId={accountId}

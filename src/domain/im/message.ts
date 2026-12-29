@@ -309,3 +309,10 @@ export function mergeMessages(
 
   return mergedList;
 }
+
+export function isPlainText(message: WeiboMessage) {
+  return !message.groupNotice && !message.summaryOnly &&
+    !message.url_objects?.some(item => item.object || item.status) &&
+    !message.imageUrl && !message.pic_infos?.length && !message.fids?.length && !message.is_redenvelope &&
+    !message.media_type && Boolean((message.content || message.text)?.trim());
+}

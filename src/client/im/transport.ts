@@ -292,7 +292,7 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
   if (upstream && resolveReply && conversationKey.startsWith("group:") && !inferredSourceId &&
     payload.reason === "plain_text_without_id" && typeof payload.rawText === "string") {
     const parsed = splitGroupReply(payload.rawText);
-    const reply = payload.messages.find(message => String(message.id) === messageId);
+    const reply = payload.messages.find((message: WeiboMessage) => String(message.id) === messageId);
     if (parsed && reply?.quote && !reply.quote.id && parsed.reply === (reply.content || reply.text) &&
         parsed.quote.sender === reply.quote.sender && parsed.quote.text === reply.quote.text) {
       return { messages: payload.messages, explanation: { reason: payload.reason, rawText: payload.rawText } };

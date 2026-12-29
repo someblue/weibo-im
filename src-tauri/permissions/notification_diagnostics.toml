@@ -2,3 +2,8 @@
 identifier = "allow-record-notification-diagnostic"
 description = "Allows the main app window to append fixed notification result codes and bounded timing to desktop.log."
 commands.allow = ["record_notification_diagnostic"]
+
+[[permission]]
+identifier = "allow-send-desktop-notification"
+description = "Allows the main app window to send an immediate text notification."
+commands.allow = ["send_desktop_notification"]

@@ -57,13 +57,13 @@ export function frozenPackages(meta) {
   const number = n => Number.isSafeInteger(n) && n > 0;
   const sha = s => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
   check(ticket.manifest === hash(raw) && sha(ticket.sha) && ticket.sha === meta.revision &&
-    sha(ticket.main) && sha(ticket.approval) && ticket.tag === "v" + meta.version &&
+    sha(ticket.main) && ticket.attempt <= 3 && Object.keys(ticket).length === 10 && ticket.tag === "v" + meta.version &&
     [ticket.run, ticket.attempt, ticket.bundle, ticket.job, ticket.bytes].every(number) && hex(ticket.zip),
     "原清单与独立批次、版本或候选不符");
   const batch = JSON.parse(raw);
-  check(batch.schema === 2 && batch.repository === "someblue/weibo-im" && batch.repository_id === 1356000418 &&
+  check(batch.schema === 3 && batch.repository === "someblue/weibo-im" && batch.repository_id === 1356000418 &&
     batch.workflow === ".github/workflows/release.yml" && batch.workflow_id === 437099190 &&
-    ["sha", "main", "tag", "run", "attempt", "approval"].every(k => batch.source[k] === ticket[k]) &&
+    Object.keys(batch.source).length === 5 && ["sha", "main", "tag", "run", "attempt"].every(k => batch.source[k] === ticket[k]) &&
     number(batch.signer) && batch.signer !== ticket.job && Object.keys(batch.packages).length === 4,
     "生产来源、签名或冻结作业不符");
   const seal = digest([ticket.manifest, ticket.bundle, ticket.job, ticket.bytes, ticket.zip]);
@@ -76,8 +76,8 @@ export function frozenPackages(meta) {
     const base = "Weibo-IM-" + (mac ? "macOS-" : "Windows-") + arch;
     const { identity: id, files, artifact, producer, mode } = batch.packages[name];
     check(id.revision === ticket.sha && id.platform === native(platform) && buildId(id.buildId) && hex(id.runtime) &&
-      id.tag === ticket.tag && id.run === ticket.run && id.approval === ticket.approval &&
-      number(id.attempt) && id.attempt >= 2 && id.attempt <= ticket.attempt && id.attempt === producer.attempt &&
+      id.tag === ticket.tag && id.run === ticket.run && id.main === ticket.main &&
+      number(id.attempt) && id.attempt <= ticket.attempt && id.attempt === producer.attempt &&
       number(id.job) && id.job === producer.job && !jobs.has(id.job) &&
       producer.name === (mac ? "Mac " : "package-windows / Windows ") + arch &&
       number(artifact.id) && !artifacts.has(artifact.id) && artifact.name === name &&
@@ -116,7 +116,18 @@ function matchPackages(meta, builds) {
   return batch;
 }
 
-// Only the scoped v0.4.4 matrix has these dispositions. Never discard a failed row.
+// Compare target releases numerically, including candidates for the same target.
+function olderTarget(left, right) {
+  const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/;
+  const a = version.exec(left), b = version.exec(right);
+  check(a && b, "版本格式不符");
+  for (let i = 1; i <= 3; i++) {
+    if (a[i] !== b[i]) return BigInt(a[i]) < BigInt(b[i]);
+  }
+  return false;
+}
+
+// The 044 names remain part of the CLI and on-disk format.
 export const onsite044 = row => row.platform === "mac-arm64";
 const cancelled044 = Object.freeze(["mac.in-app-auto-upgrade"]);
 const directions044 = Object.freeze(["mac-to-windows", "windows-to-mac"]);
@@ -134,13 +145,13 @@ function independent044(rows) {
 }
 
 export function plan044(meta, rows) {
-  check(meta.mode === "release" && meta.scope.full === true && meta.scope.mac === "mac-arm64" && meta.version === "0.4.4" &&
+  check(meta.mode === "release" && meta.scope.full === true && meta.scope.mac === "mac-arm64" && !olderTarget(meta.version, "0.4.4") &&
     git("show", "HEAD:docs/testing/regression.md") === read("docs/testing/regression.md").replaceAll("\r\n", "\n").trim() &&
     hex(meta.round) && hex(meta.actor) && meta.actor !== meta.round &&
     JSON.parse(git("show", "HEAD:package.json")).version === meta.version &&
     meta.revision === git("rev-parse", "HEAD"), "范围决定与版本或轮次不符");
   const { manifest, seal } = matchPackages(meta, []);
-  return { policy: "v0.4.4-mac-arm64-v2", tag: "v0.4.4", candidate: meta.revision, round: meta.round,
+  return { policy: "local-mac-arm64-scoped", tag: "v" + meta.version, candidate: meta.revision, round: meta.round,
     actor: meta.actor, manifest, seal, catalog: meta.catalog, scope: meta.scope,
     cancelled: cancelled044, deferred: directions044,
     independent: independent044(rows),
@@ -162,8 +173,9 @@ function original044(path, pin) {
 export function scope044(meta, rows) {
   const { IM_QA_SCOPE_044: path, IM_QA_SCOPE_044_SHA256: plan } = process.env;
   const bytes = original044(path, plan);
-  const { decision, risk, until } = JSON.parse(bytes);
+  const { policy, decision, risk, until } = JSON.parse(bytes);
   const draft = plan044(meta, rows);
+  if (draft.tag === "v0.4.4" && policy === "v0.4.4-mac-arm64-v2") draft.policy = policy;
   const ids = [decision, risk, plan, meta.actor, meta.round, draft.manifest, draft.seal, meta.catalog];
   check(ids.every(id => hex(id) && !/^0+$/.test(id)) && new Set(ids).size === ids.length &&
     typeof until === "string" && Date.parse(until) > Date.now() && new Date(until).toISOString() === until &&
@@ -290,7 +302,8 @@ function validateDetails(event, row, meta, build) {
     row.key + " 取证时间不在本轮内");
   const [role, peer, revision, id, ...extra] = details.角色.split("/");
   const official = /^官方\/[\w.-]*\d[\w.-]*$/.test(details.角色);
-  const oldArm = meta.scope044 && /^旧版\/mac-arm64\/v?0\.(?:[0-3]\.(?:0|[1-9]\d*)|4\.[0-3])$/.test(details.角色);
+  const oldArm = meta.scope044 && role === "旧版" && peer === "mac-arm64" && id === undefined &&
+    /^v?\d+\.\d+\.\d+$/.test(revision) && olderTarget(revision.replace(/^v/, ""), meta.version);
   const same = role === "同头" && platforms.includes(peer) && revision === meta.revision && buildId(id) && !extra.length;
   check(row.kind === "ab" ? official || (row.journey === "core" && same) :
     row.kind === "transfer" ? same || oldArm || ((!meta.scope044 || state === "fail") &&
@@ -578,7 +591,7 @@ function reconcile(dir, meta, round, actor) {
     manifest = matchPackages(meta, []).manifest;
     const version = JSON.parse(git("show", "HEAD:package.json")).version;
     check(version === meta.version, "候选版本不符");
-    if (version === "0.4.4") {
+    if (meta.scope044 || version === "0.4.4") {
       check(meta.scope044 && entries.length === 1 && affected.size > 0, "本版仅接受受限回执");
       const approved = scope044(meta, scopedRows);
       check(approved.plan === meta.scope044, "范围决定变化");

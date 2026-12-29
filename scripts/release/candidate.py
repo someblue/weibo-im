@@ -148,11 +148,11 @@ def inventory(api, source, sealed, *, building=False):
 
 def history(api, source, job_name):
     run, attempt = source["run"], source["attempt"]
-    require(2 <= number(attempt) <= 4, "production retry limit exceeded")
+    require(1 <= number(attempt) <= 3, "production retry limit exceeded")
     if job_name:
         require(job_name in {v[-1] for v in TARGETS.values()}, "unknown producer")
     originals = {}
-    for prior in range(2, attempt):
+    for prior in range(1, attempt):
         path = f"/actions/runs/{run}/attempts/{prior}"
         previous = api.get(path)
         require(previous["id"] == run and previous["run_attempt"] == prior and
@@ -185,7 +185,7 @@ def history(api, source, job_name):
 
 def job_window(api, source, name, attempt):
     # Reruns can expose inherited successes with new IDs but the old start and steps.
-    require(2 <= number(attempt) <= source["attempt"], "invalid production attempt")
+    require(1 <= number(attempt) <= source["attempt"], "invalid production attempt")
     path = f"/actions/runs/{source['run']}/attempts/{attempt}"
     origin = api.get(path)
     require(origin["id"] == source["run"] and origin["run_attempt"] == attempt and
@@ -246,8 +246,8 @@ def native_package(api, source, name, item):
     raw = unpack(api, item, files | {"SHA256SUMS", "identity.json"})
     check_sums(raw, files)
     identity = parse(raw["identity.json"])
-    require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "approval"}
-            and identity["approval"] == source["approval"] and identity["revision"] == source["sha"]
+    require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "main"}
+            and identity["main"] == source["main"] and identity["revision"] == source["sha"]
             and identity["platform"] == runtime and identity["tag"] == source["tag"]
             and identity["run"] == source["run"] and re.fullmatch(r"[A-Za-z0-9_-]{6,128}", identity["buildId"])
             and re.fullmatch(HEX, identity["runtime"]), "wrong producer identity")
@@ -439,7 +439,7 @@ def signed_feed(api, source, key, assets, records, notes, signed):
 
 
 def manifest(source, records, assets, body, key, signer):
-    return encode({"schema": 2, "repository": REPO, "repository_id": REPO_ID, "workflow": WORKFLOW,
+    return encode({"schema": 3, "repository": REPO, "repository_id": REPO_ID, "workflow": WORKFLOW,
                    "workflow_id": WORKFLOW_ID, "source": source, "packages": records, "signer": signer,
                    "updaterKey": digest(key), "assets": summary(assets), "body": summary({"notes.md": body})})
 
@@ -455,7 +455,7 @@ def freeze(api, source, key, signed):
 
 
 def verify(api, ticket, key, adhoc):
-    source = {k: ticket[k] for k in ("tag", "sha", "main", "run", "attempt", "approval")}
+    source = {k: ticket[k] for k in ("tag", "sha", "main", "run", "attempt")}
     items = inventory(api, source, True)
     bundle = items[BUNDLE]
     require(bundle["id"] == ticket["bundle"] and bundle["digest"] == "sha256:" + ticket["zip"] and

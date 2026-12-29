@@ -7,6 +7,7 @@ mod login_flow;
 mod login_validation;
 #[cfg(target_os = "macos")]
 mod message_sound;
+mod notification_delivery;
 mod notification_diagnostics;
 mod runtime;
 mod update;
@@ -111,10 +112,6 @@ pub fn run() {
         .manage(update::PendingUpdate::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        // The WebView has no usable Web Notification API of its own (WKWebView omits it
-        // entirely), so new-message banners reach the notification centre through this plugin.
-        // `capabilities/notification.json` is what lets the loopback page call it.
-        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             update::check_desktop_update,
             reveal_desktop_log,
@@ -130,6 +127,7 @@ pub fn run() {
             message_sound_page,
             #[cfg(target_os = "macos")]
             message_sound,
+            notification_delivery::send_desktop_notification,
             notification_diagnostics::record_notification_diagnostic
         ])
         .setup(|app| {
@@ -198,10 +196,10 @@ pub fn run() {
 }
 
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // The notification plugin's NSUserNotificationCenter delegate omits the optional
+    // The notification backend's NSUserNotificationCenter delegate omits the optional
     // foreground-presentation callback. macOS therefore records notifications while the
     // app is frontmost but suppresses their banners. Install that one callback before the
-    // main window can send anything; failure leaves the plugin's original behavior intact.
+    // main window can send anything; failure leaves the backend's original behavior intact.
     let _ = notification_diagnostics::enable_foreground_notification_presentation();
     let (url, owner) = if cfg!(debug_assertions) {
         // The CLI can override `build.devUrl` for a parallel instance. Reading the merged

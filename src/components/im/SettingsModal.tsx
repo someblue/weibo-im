@@ -71,7 +71,7 @@ const PERMISSION_BADGES: Record<
 const DELIVERY_MESSAGES = {
   delivered: "已发送，请查看系统通知中心。",
   submitted:
-    "请求已提交给系统，请查看通知中心。应用无法确认横幅是否显示；若没有记录，请在“系统设置 → 通知 → Weibo IM”中允许通知。",
+    "已调用系统通知接口，请查看通知中心。应用无法确认横幅是否显示。若没有记录，可在“系统设置 → 通知 → Weibo IM”中检查通知设置。",
   unsupported: "当前浏览器不支持系统通知，只能使用应用内提醒。",
   denied: "浏览器尚未授予通知权限。",
 } as const;
@@ -162,16 +162,18 @@ export function SettingsModal({
       onPreviewSound();
     }
     setTestPending(true);
-    setDeliveryNote("正在请求系统发送测试通知…");
+    setDeliveryNote("正在发送测试通知，请稍候…");
     try {
       const outcome = await sendDesktopNotification("微博即时通知", {
         body: "【测试通知】收到一条测试即时消息！",
       });
-      setDeliveryNote(
-        outcome.status === "failed"
-          ? `发送失败：${outcome.message}`
-          : DELIVERY_MESSAGES[outcome.status]
-      );
+      if (outcome.status === "failed") {
+        setDeliveryNote(
+          outcome.reason === "bridge-timeout" ? outcome.message : `发送失败：${outcome.message}`
+        );
+      } else {
+        setDeliveryNote(DELIVERY_MESSAGES[outcome.status]);
+      }
     } finally {
       setTestPending(false);
     }

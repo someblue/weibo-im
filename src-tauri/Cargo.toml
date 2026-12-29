@@ -24,13 +24,16 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.11.3", features = [] }
 tauri-plugin-log = "2"
-tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 tauri-plugin-updater = "2"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4.18"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6.15"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSPasteboard", "NSRunningApplication", "NSWindow", "libc"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences"] }

@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
+      rust: ${{ steps.scope.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +40,25 @@ jobs:
             mode=light
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          rust=true
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-ext-diff --no-textconv --no-renames "$BASE" "$GITHUB_SHA" -- src-tauri; then
+            rust=false
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+  windows-lib:
+    needs: checks-scope
+    if: needs.checks-scope.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create empty Tauri resource directory
+        run: New-Item -ItemType Directory -Force src-tauri/runtime
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
   static:
     needs: checks-scope
@@ -116,7 +136,7 @@ jobs:
 
   app:
     if: always()
-    needs: [checks-scope, static, e2e]
+    needs: [checks-scope, static, e2e, windows-lib]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -125,8 +145,11 @@ jobs:
           SCOPE: ${{ needs.checks-scope.result }}
           STATIC: ${{ needs.static.result }}
           E2E: ${{ needs.e2e.result }}
+          RUST: ${{ needs.checks-scope.outputs.rust }}
+          WINDOWS: ${{ needs.windows-lib.result }}
           MODE: ${{ needs.checks-scope.outputs.mode }}
         run: |
           echo "scope=$SCOPE mode=$MODE static=$STATIC e2e=$E2E"
           [[ "$SCOPE" == success && "$STATIC" == success && "$E2E" == success ]]
+          [[ "$RUST" == true && "$WINDOWS" == success || "$RUST" == false && "$WINDOWS" == skipped ]]
           [[ "$MODE" == full || "$MODE" == light ]]

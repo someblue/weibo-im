@@ -16,7 +16,7 @@ import { DownloadScope, observeDownload, startDownload } from "@/client/im/attac
 import { isDesktopApp } from "@/client/desktop/login";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
-import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES, type DownloadProgress } from "@/domain/im/file-download";
 import { TextActionMenu } from "./TextActionMenu";
 
 /**
@@ -102,6 +102,10 @@ function downloadFailureHint(payload: unknown): string {
       return "\u4fdd\u5b58\u4f4d\u7f6e\u6216\u6587\u4ef6\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9";
     case "FILE_RECOVERY":
       return "\u672a\u80fd\u66ff\u6362\uff0c\u8bf7\u5728\u6240\u9009\u76ee\u5f55\u7684 Weibo-Recovery- \u6587\u4ef6\u5939\u4e2d\u67e5\u627e previous \u6587\u4ef6";
+    case "FILE_TARGET_FULL":
+      return "磁盘空间不足，请清理空间或选择其他位置";
+    case "FILE_TARGET_DENIED":
+      return "没有写入权限，请选择其他位置";
     case "FILE_TARGET_ERROR":
       return "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u4f4d\u7f6e\u7684\u6587\u4ef6\u3001\u6743\u9650\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5";
     case "FILE_TARGET_RECORD_ERROR":
@@ -145,6 +149,15 @@ function formatFileSize(byteLength: number): string {
   if (byteLength < 1024) return `${byteLength} B`;
   if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`;
   return `${(byteLength / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function progressText(progress?: DownloadProgress) {
+  if (!progress) return isDesktopApp() ? "请选择保存位置…" : "正在下载并保存…";
+  if (progress.phase === "saving") return "正在保存…";
+  const received = formatFileSize(progress.received);
+  return progress.total
+    ? `已下载 ${received} / ${formatFileSize(progress.total)}（${Math.floor(progress.received * 100 / progress.total)}%）`
+    : `已下载 ${received}`;
 }
 
 interface FileResponsePayload {
@@ -207,6 +220,13 @@ function FileSegment({
 }) {
   const accountId = React.useContext(MessageImageAccount);
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
+  const [progress, setProgress] = React.useState<DownloadProgress>();
+  const [cancelled, setCancelled] = React.useState(false);
+  React.useEffect(() => {
+    if (!cancelled) return;
+    const timer = window.setTimeout(() => setCancelled(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [cancelled]);
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
   const [details, setDetails] = React.useState<NonNullable<FileResponsePayload["file"]> | null>(null);
@@ -222,6 +242,8 @@ function FileSegment({
   React.useLayoutEffect(() => observeDownload(downloadKey, update => {
     ++requestRevisionRef.current;
     busyRef.current = update.state === "downloading";
+    setProgress(update.state === "downloading" ? update.progress : undefined);
+    setCancelled(update.state === "idle");
     setError(update.state === "failed" ? update.error : "");
     if (update.state === "idle") setMetadataState(current => current === "loading" ? "ready" : current);
     if (update.state === "saved") {
@@ -294,7 +316,11 @@ function FileSegment({
 
   function saveFile() {
     if (busyRef.current) return;
-    void startDownload(downloadKey, () => downloadFile(accountId, messageId, url, details?.filename || (compact ? "video.mp4" : label)));
+    void startDownload(
+      downloadKey,
+      () => downloadFile(accountId, messageId, url, details?.filename || (compact ? "video.mp4" : label)),
+      isDesktopApp() ? downloadUrl(url, messageId, accountId) + "&progressOnly=1" : undefined,
+    );
   }
 
   async function openFile() {
@@ -333,12 +359,12 @@ function FileSegment({
     }
   }
 
-  const statusText = error || (state === "downloading"
-    ? "正在下载并保存…"
+  const statusText = error || (cancelled && "已取消，本次没有保存") || (state === "downloading"
+    ? progressText(progress)
     : state === "opening"
       ? "正在系统文件管理器中定位…"
       : state === "saved"
-        ? `${details?.selected ? "\u5df2\u4fdd\u5b58" : "已保存到下载文件夹"} · ${formatFileSize(details?.byteLength || 0)}`
+        ? `${details?.selected ? "\u5df2\u4fdd\u5b58" : "已保存到下载文件夹"} · ${formatFileSize(details?.byteLength || 0)}${details?.selected || isDesktopApp() ? "" : "（网页服务所在电脑）"}`
         : metadataState === "loading"
           ? "正在读取文件信息…"
           : metadataState === "failed"
@@ -351,6 +377,11 @@ function FileSegment({
     const actionLabel = state !== "saved" ? "下载视频" : details?.selected
       ? `\u5728\u6587\u4ef6\u7ba1\u7406\u5668\u4e2d\u663e\u793a ${filename}` : "在访达中显示视频";
     return <>
+      {!error && (cancelled || state === "downloading" || state === "saved") &&
+        <span role="status" className="min-w-0 max-w-64 text-xs break-all">
+          {state === "saved" && <span className="block truncate" title={filename}>{filename}</span>}
+          {statusText}
+        </span>}
       {error && <span role="alert" className="max-w-56 text-xs">{error}</span>}
       <button type="button" aria-label={actionLabel} title={actionLabel}
         disabled={state === "downloading" || state === "opening"}
@@ -390,7 +421,7 @@ function FileSegment({
         {state === "downloading" || state === "opening"
           ? <LoaderCircle className="animate-spin" />
           : state === "saved" ? <ExternalLink /> : <Download />}
-        {state === "saved" ? "打开" : "下载"}
+        {state === "saved" ? (details?.selected ? "定位文件" : "打开") : error && isDesktopApp() ? "重新选择并下载" : "下载"}
       </Button>
     </span>
   );

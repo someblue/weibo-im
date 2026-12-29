@@ -1,3 +1,4 @@
+import type { DownloadProgress } from "@/domain/im/file-download";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -13,6 +14,7 @@ import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { validateFileUrl } from "./validator";
 import { downloadDirectory, downloadFile, saveDownloadedFile, type SavedFile } from "./service";
 import { revealInExplorer } from "./windows-reveal";
+import { rememberDirectory } from "./save-directory";
 import { saveAs } from "./save-as";
 import { isSelectedDownload } from "@/server/store/downloads";
 import { fileIdentity } from "./file-identity";
@@ -153,26 +155,46 @@ function registerDownload(
   }
 }
 
-const activeDialogs = new Map<string, Promise<DownloadedAttachment | null>>();
+interface ActiveSave {
+  operation: Promise<DownloadedAttachment | null>;
+  progress?: DownloadProgress;
+}
+const activeDialogs = new Map<string, ActiveSave>();
+
+function downloadKey({ accountId, messageId, attachmentUrl }: DownloadIdentity) {
+  return JSON.stringify([accountId, messageId, attachmentUrl]);
+}
+
+export function downloadProgress(identity: DownloadIdentity) {
+  validateIdentity(identity);
+  return activeDialogs.get(downloadKey(identity))?.progress ?? null;
+}
 
 export function downloadAs(identity: DownloadIdentity, suggestion: string, acquireCookie: () => string) {
   validateIdentity(identity);
-  const key = JSON.stringify([identity.accountId, identity.messageId, identity.attachmentUrl]);
+  const key = downloadKey(identity);
   const active = activeDialogs.get(key);
-  if (active) return active;
+  if (active) return active.operation;
   let superseded: DownloadedFileRecord | null;
   const operation = saveAs(suggestion, async () => {
     superseded = getDownloadedFile(identity.messageId, identity.attachmentUrl);
-    const downloaded = await downloadFile(identity.attachmentUrl, acquireCookie());
+    task.progress = { phase: "receiving", received: 0, total: null };
+    const downloaded = await downloadFile(identity.attachmentUrl, acquireCookie(), (received, total) => {
+      task.progress = { phase: "receiving", received, total };
+    });
+    task.progress = { phase: "saving" };
     acquireCookie();
     return downloaded;
   }).then(result => {
     if (!result) return null;
-    return publicAttachment(registerDownload(
+    const record = registerDownload(
       identity, result.saved, result.contentType, `save-as:${randomUUID()}`, superseded,
-    ));
+    );
+    rememberDirectory(path.dirname(record.localPath));
+    return publicAttachment(record);
   }).finally(() => activeDialogs.delete(key));
-  activeDialogs.set(key, operation);
+  const task: ActiveSave = { operation };
+  activeDialogs.set(key, task);
   return operation;
 }
 
@@ -183,7 +205,7 @@ export function downloadRecordedAttachment(
   directory = downloadDirectory()
 ): Promise<DownloadedFileRecord> {
   validateIdentity(identity);
-  const key = JSON.stringify([identity.accountId, identity.messageId, identity.attachmentUrl]);
+  const key = downloadKey(identity);
   const active = activeDownloads.get(key);
   if (active) return active;
 

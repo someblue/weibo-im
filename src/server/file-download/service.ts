@@ -48,6 +48,18 @@ function fallbackFilename(target: URL): string {
   return fid ? `weibo-file-${fid}` : "weibo-file";
 }
 
+export function suggestedFilename(name: string) {
+  const safe = name.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, "_").trim().replace(/[. ]+$/, "");
+  const extension = safe.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? "";
+  if (!safe || /^(con|prn|aux|nul|com\d|lpt\d) *(\.|$)/i.test(safe)) return "附件" + extension;
+  let stem = "";
+  for (const character of safe.slice(0, safe.length - extension.length)) {
+    if (Buffer.byteLength(stem + character + extension) > 180) break;
+    stem += character;
+  }
+  return (stem || "附件") + extension;
+}
+
 /** Prevent a hostile upstream header from choosing a path, an empty name, or a response header. */
 export function safeFilename(contentDisposition: string | null, fallback: string): string {
   // Only match complete parameters, never x-filename or text inside another quoted value.
@@ -79,7 +91,8 @@ export function safeFilename(contentDisposition: string | null, fallback: string
     candidate = decodePercentEncoding(legacy, 1) || legacy;
   }
   candidate = candidate.replace(/[\u0000-\u001f\u007f]/g, "").replace(/[\\/]/g, "").trim();
-  return candidate.length > 0 && candidate.length <= 180 ? candidate : fallback;
+  if (!candidate) return fallback;
+  return Buffer.byteLength(candidate) > 180 ? suggestedFilename(candidate) : candidate;
 }
 
 async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | null): Promise<IncomingMessage> {
@@ -101,7 +114,9 @@ async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | n
   }
 }
 
-async function readBoundedFile(opened: OpenedFileResponse): Promise<Uint8Array> {
+type ReportBytes = (received: number, total: number | null) => void;
+
+async function readBoundedFile(opened: OpenedFileResponse, report?: ReportBytes): Promise<Uint8Array> {
   const { response, byteLength: declaredLength } = opened;
   const chunks: Buffer[] = [];
   let byteLength = 0;
@@ -112,6 +127,7 @@ async function readBoundedFile(opened: OpenedFileResponse): Promise<Uint8Array> 
         throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
       }
       chunks.push(chunk);
+      report?.(byteLength, declaredLength);
     }
   } catch (error: unknown) {
     if (error instanceof WeiboApiError) throw error;
@@ -245,12 +261,13 @@ export async function inspectFile(
 /** Downloads the validated attachment into bounded server memory. */
 export async function downloadFile(
   rawUrl: string,
-  sessionCookie?: string | null
+  sessionCookie?: string | null,
+  report?: ReportBytes,
 ): Promise<DownloadedFile> {
   const opened = await openFileResponse(rawUrl, sessionCookie);
 
   return {
-    bytes: await readBoundedFile(opened),
+    bytes: await readBoundedFile(opened, report),
     contentType: opened.contentType,
     filename: opened.filename,
   };

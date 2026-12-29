@@ -19,6 +19,7 @@ import { storedMessage, upsertMessages } from "@/server/store/messages";
 import { listRanges, mergeRange } from "@/server/store/ranges";
 import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/store/downloads";
 import { downloadRecordedAttachment } from "@/server/file-download/download-records";
+import { initialDirectory, rememberDirectory } from "@/server/file-download/save-directory";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import type { ServerSession } from "@/server/weibo/session";
 
@@ -422,6 +423,10 @@ describe("portable backup", () => {
           maxOrd: BigInt(id),
           reachedStart: id === a,
         });
+      const privateFolder = path.join(root, "private-location-46");
+      mkdirSync(privateFolder);
+      rememberDirectory(privateFolder);
+      expect(await initialDirectory()).toBe(privateFolder);
       const archive = path.join(root, "backup.zip");
       const m = await exportArchive(archive, session, password, false, op);
       expect(m.coverage).toEqual({ original: 1, thumbnail: 0, missing: 0 });
@@ -429,10 +434,10 @@ describe("portable backup", () => {
       const reader = new ZipReader(new BlobReader(new Blob([readFileSync(archive)])));
       for (const entry of await reader.getEntries()) {
         expect(entry.encrypted).toBe(Boolean(password));
-        expect(entry.filename).not.toMatch(/fixture|101|202/);
-        if (!entry.directory && entry.filename.endsWith(".json")) {
+        expect(entry.filename).not.toMatch(/fixture|101|202|save-directory|private-location-46/);
+        if (!entry.directory) {
           const contents = await entry.getData(new TextWriter(), { password, useWebWorkers: false });
-          expect(contents).not.toMatch(/fictional-excluded|another-account|local_path|local-operation|file_identity/);
+          expect(contents).not.toMatch(/private-location-46|save-directory|fictional-excluded|another-account|local_path|local-operation|file_identity/);
           expect(contents).not.toContain(download.fileIdentity);
         }
       }

@@ -21,6 +21,7 @@ test("the chat tries the original and the viewer retries, zooms and saves it", a
   });
   let savedUrl: string | undefined;
   await page.route("**/api/file", async route => {
+    expect(route.request().postDataJSON().action).toBe("saveImage");
     savedUrl = route.request().postDataJSON().source.url;
     await route.fulfill({ json: { ok: true, file: { filename: "picture.png" } } });
   });
@@ -39,6 +40,7 @@ test("the chat tries the original and the viewer retries, zooms and saves it", a
   await viewer.getByRole("button", { name: "放大 (+)", exact: true }).click();
   await expect.poll(() => photo.evaluate((im: HTMLImageElement) => im.clientWidth)).toBeGreaterThan(fitted * 1.2);
   expect(originalRequests).toBe(3);
+  await page.evaluate(() => Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {} }) && undefined);
   await viewer.getByRole("button", { name: "保存图片" }).click();
   await expect.poll(() => savedUrl).toBe(imageUrl + "&imageType=origin");
   await viewer.getByRole("button", { name: "关闭 (ESC)" }).click();

@@ -382,6 +382,47 @@ it.each([undefined, "bad"])("does not use an unread fallback as an explicit grou
   }
 });
 
+it.each([false, true])("retires the earlier mention after filter undo (switch %s)", async switchGroup => {
+  const { source, reads, alerts, controller, contact } = groupStream(5);
+  try {
+    Object.assign(source, { head: 4, preview: 4, read: 4, otherGroup: true });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(4000);
+    Object.assign(source, { head: 5, preview: 5, unread: 1 });
+    await vi.advanceTimersByTimeAsync(4000);
+    Object.assign(source, { preview: 6, filterHead: 6, unread: 2 });
+    const off = { enabled: false, keys: [] };
+    const on = saveBannerFilter(account, group.id, { enabled: true, keys: ["known:receipt"] }, off);
+    controller.bannerFilterSaved(account, group.id, on);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(contact()).toMatchObject({ unread_count: 2, hasMention: true });
+    controller.bannerFilterSaved(account, group.id, saveBannerFilter(account, group.id, off, on));
+    await vi.advanceTimersByTimeAsync(500);
+    if (switchGroup) {
+      for (const target of ["group:902", key]) {
+        const loading = controller.selectConversation(target);
+        await vi.advanceTimersByTimeAsync(500);
+        await loading;
+      }
+    }
+    expect(contact()).toMatchObject({ unread_count: 2, hasMention: true });
+    source.recall = 5;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(contact()).toMatchObject({ unread_count: 1, hasMention: false });
+    await controller.acknowledge();
+    expect(reads).not.toHaveBeenCalled();
+    source.head = 6;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(contact()).toMatchObject({ unread_count: 1, hasMention: false });
+    expect(alerts).toEqual([5, 6]);
+    await controller.acknowledge();
+    expect(reads).toHaveBeenCalledOnce();
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+  }
+});
+
 it.each(["read", "next", "missing", "retry", "older", "split", "stale"])("hands the badge to a verified filtered contact once (%s)", async mode => {
   const { source, reads, alerts, controller, contact } = groupStream(5);
   try {

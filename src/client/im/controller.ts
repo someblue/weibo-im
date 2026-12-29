@@ -274,7 +274,7 @@ function pendingContactBody(
 }
 
 function groupPreview(contact?: WeiboContact) {
-  if (!contact || contact.user.type !== 2 || contact.bannerFilter || !hasBody(contact.message) ||
+  if (!contact || contact.user.type !== 2 || contact.bannerFilter?.enabled || !hasBody(contact.message) ||
       contact.message.isSelf || isMessageRecalled(contact.message)) return;
   const id = knownUnreadHead(contact);
   if (id) return { id, unread: contact.unread_count > 0, sender: getMessageSenderId(contact.message) };
@@ -302,6 +302,39 @@ function handOffPreviews(
   if (arrival) remaining.push({ id: getMessageId(arrival), message: arrival, hasMention: isMessageMention(arrival) });
   if (!remaining.length) return;
   return held?.length === remaining.length && remaining.every((item, i) => item === held[i]) ? held : remaining;
+}
+
+// Inspection includes bodies the open page may still lack. Keep their IDs
+// through undo, so delivery can notify without contributing a second badge.
+function transferFilterPreviews(view: ConversationViewState, previous: WeiboContact, contact: WeiboContact) {
+  const head = knownUnreadHead(contact);
+  const pending: UnreadPreview[] = [];
+  for (const item of view.pendingPreviews ?? []) {
+    if (!item.message.summaryOnly || (item.id === head && isMessageRecalled(contact.message))) continue;
+    pending.push({ ...item, countedByContact: true });
+  }
+  if (head && view.unreadPreviewId === head && contact.unread_count && !contact.message.summaryOnly &&
+      !contact.message.isSelf && !isMessageRecalled(contact.message) && !hidesBanner(contact.bannerFilter, contact.message) &&
+      !pending.some(item => item.id === head)) {
+    pending.push({ id: head, message: { ...contact.message, summaryOnly: true },
+      hasMention: isMessageMention(contact.message), countedByContact: true });
+  }
+  // Retain the identity of an earlier delivered mention so a recall or
+  // verified read can retire it independently of the last message.
+  if (contact.hasMention && head && contact.unread_count > 1) {
+    const mentions = view.pendingPreviews?.filter(item => item.hasMention && !item.message.summaryOnly) ?? [];
+    const id = getMessageId(previous.message);
+    if (previous.hasMention && isMessageMention(previous.message) && !previous.message.isSelf &&
+        !pending.some(item => item.id === id) && !mentions.some(item => item.id === id)) {
+      mentions.push({ id, message: previous.message, hasMention: true });
+    }
+    for (const item of mentions) {
+      if (pending.length >= contact.unread_count || !newerThan(head, item.id) ||
+          isMessageRecalled(item.message) || hidesBanner(contact.bannerFilter, item.message)) continue;
+      pending.push(item);
+    }
+  }
+  return pending;
 }
 
 // Only confirmed IDs contribute. Contact totals are not per-message evidence.
@@ -688,10 +721,10 @@ export class ImController {
             observed?.unread !== active.groupPreview?.unread || observed?.sender !== active.groupPreview?.sender) {
           // An older contact can retire a displaced summary, never a delivered body.
           const head = preview && getMessageId(preview.message);
-          const pendingPreviews = preview?.bannerFilter ? active.pendingPreviews : active.pendingPreviews?.filter(item => {
+          const pendingPreviews = preview?.bannerFilter?.enabled ? active.pendingPreviews : active.pendingPreviews?.filter(item => {
             if (!head || !/^[1-9]\d*$/.test(head)) return true;
             if (item.id === head) return !isMessageRecalled(preview.message);
-            return !item.message.summaryOnly || !newerThan(item.id, head);
+            return item.countedByContact || !item.message.summaryOnly || !newerThan(item.id, head);
           });
           conversations = { ...conversations, [selectedKey]: { ...active, messages, awaitingBodyId, unreadPreviewId, groupPreview: observed, pendingPreviews } };
         }
@@ -710,33 +743,45 @@ export class ImController {
         const selected = key === this.snapshot.selectedKey;
         const previousId = getMessageId(previous.message);
         const summaryId = getMessageId(contact.message);
-        const behindPoll = selected && contact.bannerFilter?.enabled && /^\d+$/.test(previousId) &&
+        // Undo can restore hidden rows. Accept that total once, then let ordinary
+        // polls own the active badge again, even with a saved disabled setting.
+        const undo = selected && contact.bannerFilter?.enabled === false &&
+          (recheckFilter || previous.bannerFilter?.enabled !== false);
+        const reconcileFilter = selected && (contact.bannerFilter?.enabled || undo);
+        const behindPoll = reconcileFilter && /^\d+$/.test(previousId) &&
           /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
-        const filtered = selected && contact.bannerFilter ? this.snapshot.conversations[key] : undefined;
+        const filtered = reconcileFilter ? this.snapshot.conversations[key] : undefined;
         const held = filtered?.pendingPreviews;
         const waiting = !previous.message.summaryOnly && filtered?.unreadPreviewId;
         // Failed filter inspections return summaryOnly with a fallback total.
         // Keep the current owner until a verified contact covers the held IDs.
         const fallback = selected && contact.bannerFilter?.enabled && contact.message.summaryOnly &&
           !previous.message.summaryOnly && (previous.unread_count > 0 || previous.hasMention);
-        const incomplete = (!!held?.length || waiting) && (filtered?.readState === "pending" ||
+        const incomplete = (undo || !!held?.length || waiting) && (filtered?.readState === "pending" ||
           !verifiesLatestPage(result.upstream) || !!result.upstream.error || contact.message.summaryOnly ||
           !knownUnreadHead(contact) || held?.some(item => newerThan(item.id, summaryId)));
         const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || fallback || incomplete ||
-          (selected && !contact.bannerFilter);
+          (selected && !reconcileFilter);
         // The unseen head may be ahead of the contact that still owns the badge.
         if (protectRead && waiting && conversations[key].unreadPreviewId !== waiting &&
             !newerThan(conversations[key].unreadPreviewId ?? "", waiting)) {
           conversations = { ...conversations, [key]: { ...conversations[key], unreadPreviewId: waiting } };
         }
-        if (held?.length && !protectRead) {
-          // Transfer both badge and mention in this same snapshot. A body seen by
-          // filter inspection still has to reach the open conversation before read.
-          const missing = held.filter(item => item.message.summaryOnly &&
-            !(item.id === summaryId && isMessageRecalled(contact.message)));
-          if (missing.length !== held.length || missing.some(item => !item.countedByContact)) {
-            conversations = { ...conversations, [key]: { ...conversations[key],
-              pendingPreviews: missing.length ? missing.map(item => ({ ...item, countedByContact: true })) : undefined } };
+        if (filtered && !protectRead) {
+          // An ordinary summary describes only the last message. Undo cannot
+          // disprove a mention in the same inspected batch.
+          const displayed = undo && this.displaySnapshot.contacts.find(row => getContactConversationKey(row) === key);
+          if (displayed && displayed.hasMention && previousId === summaryId &&
+              contact.unread_count >= displayed.unread_count && !isMessageRecalled(contact.message)) {
+            contact = { ...contact, hasMention: true };
+          }
+          const view = conversations[key];
+          const pending = transferFilterPreviews(view, previous, contact);
+          if (pending.length || held?.length) {
+            conversations = { ...conversations, [key]: { ...view, pendingPreviews: pending.length ? pending : undefined } };
+            const separate = pending.filter(item => !item.countedByContact);
+            if (separate.length) contact = { ...contact, unread_count: contact.unread_count - separate.length,
+              hasMention: !hidesBanner(contact.bannerFilter, contact.message) && isMessageMention(contact.message) };
           }
         }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
@@ -885,7 +930,7 @@ export class ImController {
       const index = contacts.findIndex(row => getContactConversationKey(row) === previous);
       const displayed = contacts[index];
       const base = this.snapshot.contacts[index];
-      const inactivePreviews = displayed && !displayed.bannerFilter ? {
+      const inactivePreviews = displayed && !displayed.bannerFilter?.enabled ? {
         head: getMessageId(displayed.message), total: displayed.unread_count,
         base: base.unread_count, hasMention: base.hasMention, items,
       } : undefined;
@@ -897,7 +942,7 @@ export class ImController {
       // the same batch. A different total cannot identify individual messages.
       const index = contacts.findIndex(row => getContactConversationKey(row) === key);
       const row = contacts[index];
-      const restore = row && !row.bannerFilter && !isMessageRecalled(row.message) &&
+      const restore = row && !row.bannerFilter?.enabled && !isMessageRecalled(row.message) &&
         knownUnreadHead(row) === saved.head && row.unread_count === saved.total;
       if (restore) {
         contacts = contacts.slice();
@@ -1480,7 +1525,7 @@ export class ImController {
       const summary = result.leadingPreview;
       const leading = summary?.summaryOnly && preview && getMessageId(summary) === preview.id &&
         String(summary.mid ?? summary.id) === preview.id ? summary : undefined;
-      const healthy = isGroup && !priorContact?.bannerFilter && verifiesLatestPage(result.upstream) && !result.upstream.error;
+      const healthy = isGroup && !priorContact?.bannerFilter?.enabled && verifiesLatestPage(result.upstream) && !result.upstream.error;
       const verified = healthy && mid && (!activeView.unreadPreviewId || newerThan(activeView.unreadPreviewId, mid)) &&
         (incoming.some(message => getMessageId(message) === mid) || (leading && preview?.id === mid && !preview.unread));
       // Eligibility of the displaced preview does not prove which history rows are read.
@@ -1493,12 +1538,13 @@ export class ImController {
         preview.sender && getMessageSenderId(leading) === preview.sender && !previousRows.has(preview.id) &&
         !heldById?.has(preview.id) ? leading : undefined;
       const fresh = incoming.filter(message => {
-        // Rows filling the opening gap were already counted in the contact summary.
-        if (activeView.awaitingBodyId && !newerThan(getMessageId(message), activeView.awaitingBodyId)) return false;
+        // A preview tracked across a switch may still need its first notification.
         const prior = previousRows.get(getMessageId(message));
         if (heldById?.has(getMessageId(message))) {
           return hasBody(message) && !isMessageRecalled(message) && (!prior || !hasBody(prior));
         }
+        // Rows filling the opening gap were already counted in the contact summary.
+        if (activeView.awaitingBodyId && !newerThan(getMessageId(message), activeView.awaitingBodyId)) return false;
         return !prior || (priorContact?.bannerFilter?.enabled && prior.summaryOnly && !message.summaryOnly);
       });
       // Recovered history fills the gap without counting it as fresh or moving
@@ -1693,7 +1739,7 @@ export class ImController {
     if (accountId !== this.snapshot.accountId) return;
     const key = "group:" + id;
     // Closing settings may expose the old tail before the filter refresh returns.
-    if (filter.enabled && key === this.snapshot.selectedKey) this.refreshingFilterKey = key;
+    if (key === this.snapshot.selectedKey) this.refreshingFilterKey = key;
     this.updateContact(key, contact => ({ ...contact, bannerFilter: filter }));
     void this.refreshContacts();
   };

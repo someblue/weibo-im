@@ -2723,3 +2723,51 @@ it("waits for a history-backed background message when its ID arrives first in c
   await controller.refreshContacts();
   expect(toasts.mock.calls.map(([toast]) => toast.body)).toEqual([expect.stringContaining("message-2025")]);
 });
+
+it.each(["before", "during", "after", "no mention"])(
+  "hands off an inspected unread head when its body arrives %s filter undo", async order => {
+    await controller.acknowledge();
+    vi.mocked(transport.postRead).mockClear();
+    const mention = order !== "no mention";
+    const first = { ...message("1015", 12), group_chat_xinfo: { at: mention ? 1 : 0 } };
+    const next = { ...message("1016", 13), sender_id: 202 };
+    const ok = { ok: true as const, accountId: "test-account", upstream: upstreamOk };
+    const poll = async (...newMessages: WeiboMessage[]) => {
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ...ok, conversationKey: "group:101", newMessages });
+      await vi.advanceTimersByTimeAsync(4000);
+    };
+    await poll(first);
+    const filtered = { enabled: true, keys: ["known:receipt"] };
+    const disabled = { enabled: false, keys: [] };
+    const response = (bannerFilter: typeof filtered) => ({ ...ok, contacts: [{ ...contacts[0], message: next,
+      bannerFilter, unread_count: 2, hasMention: bannerFilter.enabled && mention }, contacts[1]] });
+    vi.mocked(transport.fetchContacts).mockResolvedValue(response(filtered));
+    controller.bannerFilterSaved(ok.accountId, "101", filtered);
+    await vi.advanceTimersByTimeAsync(0);
+    const badge = () => {
+      const { unread_count, hasMention } = controller.getSnapshot().contacts[0];
+      return [unread_count, !!hasMention];
+    };
+    expect(badge()).toEqual([2, mention]);
+    if (order === "before") await poll(next);
+    const undo = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(undo.promise).mockResolvedValue(response(disabled));
+    controller.bannerFilterSaved(ok.accountId, "101", disabled);
+    if (order === "during") await poll(next);
+    undo.resolve(response(disabled));
+    await vi.advanceTimersByTimeAsync(0);
+    const states = [badge()];
+    if (order === "after" || !mention) await controller.acknowledge();
+    await poll(next);
+    states.push(badge());
+    await controller.refreshContacts();
+    states.push(badge());
+    expect(states).toEqual([[2, mention], [2, mention], [2, mention]]);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(toasts).toHaveBeenCalledTimes(2);
+    await poll(next, message("1017", 14));
+    expect(badge()).toEqual([3, mention]);
+    await controller.acknowledge();
+    expect(badge()).toEqual([0, false]);
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });

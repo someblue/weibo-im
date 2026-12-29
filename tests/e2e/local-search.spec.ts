@@ -462,10 +462,15 @@ test("a search jump checks the same long window it renders, including neighbours
   const offset = () => row(41).evaluate(element =>
     element.getBoundingClientRect().top - element.closest('[role="log"]')!.getBoundingClientRect().top);
   const original = await offset();
-  await select(61, () => {
+  // Let a stationary search refresh finish while the clicked window is in
+  // flight. The adjacent deletion must not cancel a still-valid destination.
+  await page.route("**/api/weibo/timeline", async route => {
     saved[58] = { ...saved[58], text: "updated adjacent 59" };
     saved.splice(59, 1);
-  });
+    await expect(page.getByTestId("message-search")).toContainText("299 条");
+    await route.fallback();
+  }, { times: 1 });
+  await select(61);
   await checkMounted();
   await expect(row(59)).toContainText("updated adjacent 59");
   await expect(row(60)).toHaveCount(0);

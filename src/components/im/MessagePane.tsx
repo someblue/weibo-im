@@ -299,11 +299,13 @@ export const MessagePane = React.memo(function MessagePane({
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery,
-    JSON.stringify(filter ?? null));
+  const filterKey = JSON.stringify(filter ?? null);
+  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery, filterKey);
   const { setCursor, refresh: refreshSearch } = search;
   const searchJump = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => searchJump.current?.abort(), [search.page?.revision]);
+  // A background revision can change a neighbour while a jump is in flight.
+  // visit rechecks the window and the selected text before it commits.
+  useLayoutEffect(() => () => searchJump.current?.abort(), [scope, filterKey]);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);

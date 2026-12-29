@@ -4,9 +4,22 @@
 
 交付前重新核对 main 的保护、规则集和 required contexts。若出现按旧名要求的检查，先报告并协调，不能直接删除门槛。
 
-- PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Linux 始终跑范围与 CI 证据测试、回归目录测试、发布说明、安装、类型、lint、Vitest 和 Playwright。Vitest 已通过 [delivery 契约](../tests/delivery-contract.test.ts) 调用管理单测。
+- PR 与 main push 都保留 [Checks](../.github/workflows/ci.yml) 的 `app` 和 [Backup exchange](../.github/workflows/backup-exchange.yml)。Checks 的 `app` 汇总范围判定、静态检查和浏览器矩阵，任一失败、取消或意外跳过都不能放行。两条工作流独立判定范围。
 - 备份保留 `scope`、`windows`、`windows-self`。轻量时后两项在 Ubuntu 明示豁免。全量时三个云端作业成功只说明云端部分通过，另按[验收范围](testing/README.md#验收范围)核本机结果。
 - 每个工作流独立按 PR 号分组。只有目标 main、非 `release*` 分支的普通 PR 首轮在 synchronize 时取消同组旧运行。重跑、主干和手动运行用独立 run ID。GitHub 的[并发控制](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 不保证调度顺序，验收仍要复核当前 head。[生产候选与晋升](releasing.md#标签发布)仅手动触发，Windows 打包仅手动或被调用，均不参与本策略。
+
+## Checks 如何分流
+
+`checks-scope` 用[应用规则](../scripts/ci/checks-scope.mjs)核对同仓 PR 的原始差异和实际合并树。main push 逐段查第一父链。改名看两端，删除也查，无法确定就跑全量。两条路径都跑 CI、回归目录单测和发布说明校验。
+
+- **轻量**仅限 `docs/**`、`CHANGELOG.md`、`scripts/release/**`、`tests/desktop_promotion.py` 和纯版本调整的组合。`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 只允许替换 weibo-im 自身的三段数字版本，仍须通过版本一致性校验。`static` 跑离线发布单测，`E2E exempt` 明示豁免，无需安装前端依赖或浏览器。
+- **全量**覆盖其余改动，包括前后端源码、依赖、工作流、Playwright 配置和 E2E 用例。`static` 增跑 typegen、tsc、lint 和 Vitest（含 [delivery 契约](../tests/delivery-contract.test.ts)）。同时启动三个独立 Ubuntu runner，各跑 `pnpm test:e2e --shard=N/3`，每片两个 worker，按文件并发，同一 spec 内顺序执行。按系统、架构、Playwright 实装版本缓存 Chromium headless shell 和 FFmpeg，每轮仍检查系统依赖。任一片报错，其他片继续跑完。
+
+本地默认单 worker。在同一工作区复验时依次运行 `CI=true pnpm test:e2e --shard=1/3`、`2/3`、`3/3`（替换分片参数）。同一进程组共享 Next 端口 3107、内存库和临时 Agent 目录，不要在同一机器直接并起三个服务。
+
+## 合入顺序
+
+共用文件排第二的 PR 先在本地跑单测和定向 E2E，备好 Draft 文案。GitHub 新开 Draft 也会触发 Checks，等前序合入后一次拉齐 main、复核组合差异，再推送并开 PR，正常只跑这一轮完整云端 CI。最后一笔业务 PR 合入 main 后可立即从合入提交准备定版分支，无需等主干全量 CI 跑完。继续跟进主干结果，失败先处理，定版与发布门槛照旧。
 
 ## 范围与产物
 
@@ -52,7 +65,7 @@ node "$ENTRY" export "$BATCH" "$PLAN"
 
 ## Manager 如何核实互通
 
-[证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。检查名、作业 ID、实际平台和成功步骤必须齐全。范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。收尾复读同头所有事件的运行索引，并按开放 PR 的每个头复读完整检查集。手动打包等额外检查的编号、应用、suite、名称、状态或结论变化时放弃本轮。
+[证据采集](../scripts/ci/evidence.mjs)只读最近 100 条运行元数据，所有候选共用这页索引。按仓库和工作流数字 ID、路径、事件、提交、分支和最新 run/attempt 查具体作业，每个需要核实的成功运行多读一次作业页。检查名、作业 ID、实际平台和成功步骤必须齐全。Checks 按受测 SHA 核对静态步骤和三片执行记录，轻量则核对离线单测、豁免标记并重算差异。备份范围步骤名记录 push 的 before 或 PR base 及实际测试 SHA，app 也记录测试 SHA。收尾复读同头所有事件的运行索引，并按开放 PR 的每个头复读完整检查集。手动打包等额外检查的编号、应用、suite、名称、状态或结论变化时放弃本轮。
 
 核证使用本地 Git 中实际受测版本的两份工作流，文件内容必须与已审 Git blob 对应。工作流有改动须审过实际命令再同步更新核证依据。五作业历史仅限切换前主干 `ade329c3` 及其第一父链上使用同一已审旧版工作流的 push，不能用于开放 PR 或后续主干。核实轻量沿用时也逐跳复核应用。缺少实际合并对象或本地历史时重新取得可信对象并对账，不凭同名步骤放行。
 

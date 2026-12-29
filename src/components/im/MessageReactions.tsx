@@ -24,9 +24,13 @@ export function ReactionChoices({ account, children }: { account?: string; child
   return <Choices value={choices}>{children}</Choices>;
 }
 
-export function useReactions(message: WeiboMessage, send?: ReactToMessage) {
+// Loading account choices must not rerender the entire history window.
+export function useReactionNames(actions: ReactionActions) {
   const choices = useContext(Choices);
-  const names = supportsReactionPicker(message) ? choices : shortcut;
+  return actions.canPick ? choices : shortcut;
+}
+
+export function useReactions(message: WeiboMessage, send?: ReactToMessage) {
   const reactions = message.reactions ?? [];
   const [pending, setPending] = useState<string[]>([]);
   const [failed, setFailed] = useState(false);
@@ -43,7 +47,7 @@ export function useReactions(message: WeiboMessage, send?: ReactToMessage) {
     }
   }
   return {
-    names, reactions, pending, failed,
+    canPick: supportsReactionPicker(message), reactions, pending, failed,
     toggle: (name: string) => submit(name, !reactions.some(item => item.name === name && item.selected)),
     refresh: () => submit("", null),
   };
@@ -68,7 +72,8 @@ export function reactionLabel(name: string, reaction?: WeiboReaction) {
 export const selectedStyle = "border-orange-500 bg-orange-100 text-orange-950 dark:bg-orange-950 dark:text-orange-100";
 
 export function MessageReactions({ actions, readOnly }: { actions: ReactionActions; readOnly: boolean }) {
-  const { reactions, names, pending, toggle } = actions;
+  const { reactions, pending, toggle } = actions;
+  const names = useReactionNames(actions);
   return (
     <ul aria-label="表情回应" data-slot="message-reactions" className="mt-1 flex flex-wrap gap-1">
       {reactions.map(item => {

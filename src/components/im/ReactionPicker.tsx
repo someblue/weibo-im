@@ -3,13 +3,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ThumbsUp } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { ReactionIcon, reactionLabel, selectedStyle, type ReactionActions } from "./MessageReactions";
+import { ReactionIcon, reactionLabel, selectedStyle, useReactionNames, type ReactionActions } from "./MessageReactions";
 
 export function ReactionPicker({ actions }: { actions: ReactionActions }) {
-  const { names, pending, reactions, toggle } = actions;
+  const names = useReactionNames(actions);
+  const { pending, reactions, toggle } = actions;
   const liked = reactions.some(item => item.name === "good" && item.selected);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -103,9 +104,10 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
   if (!names.length) return null;
   const label = !names.includes("good") ? "选择表情回应" : liked ? "取消点赞" : "点赞";
   return <>
-    <Button ref={anchor} type="button" variant="ghost" size="icon-xs"
+    <button ref={anchor} type="button" data-slot="button"
       title={label} aria-label={label} aria-pressed={liked} aria-expanded={hasMenu ? open : undefined}
-      className={liked ? "bg-orange-100 text-orange-600 hover:bg-orange-100 aria-expanded:bg-orange-100" : undefined}
+      className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }),
+        liked && "bg-orange-100 text-orange-600 hover:bg-orange-100 aria-expanded:bg-orange-100")}
       onMouseEnter={() => show(false)} onMouseLeave={leave}
       onKeyDown={event => {
         if (event.key === "ArrowDown" && hasMenu) {
@@ -113,7 +115,7 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
           show(true);
         } else if (event.key === "Tab") setOpen(false);
       }}
-      onClick={() => names.includes("good") ? choose("good") : show(true)}><ThumbsUp /></Button>
+      onClick={() => names.includes("good") ? choose("good") : show(true)}><ThumbsUp /></button>
     {open && createPortal(
       <div ref={panel} role="group" aria-label="选择表情回应" onMouseEnter={keep} onMouseLeave={leave}
         className="fixed z-50 flex w-[min(13.5rem,calc(100vw-16px))] flex-col py-1.5"

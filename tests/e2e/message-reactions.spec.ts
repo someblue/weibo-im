@@ -167,8 +167,10 @@ test("all 25 selected capsules wrap, and cancelling one preserves the other two 
   const chips = row.getByRole("list", { name: "表情回应" });
   await expect(chips.getByRole("button", { pressed: true })).toHaveCount(25);
   expect(await chips.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await like.focus();
-  await page.keyboard.press("ArrowDown");
+  // The new rows of capsules can move the shortcut out of view without blurring it.
+  await like.scrollIntoViewIfNeeded();
+  await expect(like).toBeInViewport();
+  await like.press("ArrowDown");
   await expect(picker.getByRole("button", { pressed: true })).toHaveCount(25);
   await picker.getByRole("button", { name: "取消我的点赞，2 次" }).click();
   await expect(picker).toHaveCount(0);

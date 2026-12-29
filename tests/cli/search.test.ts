@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { closeSearchWorker } from "@/server/store/search-worker";
+import { NextRequest } from "next/server";
+import { GET } from "@/app/api/weibo/search/route";
+import { toUpsert } from "@/server/im/history";
+import { getDatabase, resetStoreForTests, upsertMessages } from "@/server/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXIT_SESSION_EXPIRED, EXIT_SUCCESS, EXIT_USAGE } from "@/cli/errors";
 import { runCli } from "@/cli/run";
 import {
@@ -17,6 +25,77 @@ describe("weibo-im search", () => {
       await server.close();
       server = null;
     }
+  });
+
+  it("matches the displayed local body before and after an edit in both output formats", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-search-"));
+    vi.stubEnv("WEIBO_IM_DB", path.join(dir, "history.sqlite"));
+    vi.stubEnv("WEIBO_COOKIE", "synthetic");
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "9001");
+    try {
+      resetStoreForTests();
+      server = await startMockServer({
+        "/api/weibo/search": async ({ query }) => {
+          const response = await GET(new NextRequest("http://localhost/api/weibo/search?" + new URLSearchParams(query)));
+          return { status: response.status, json: await response.json() };
+        },
+      });
+      const url = server.url;
+      const save = (id: string, content: string, recalled = false) =>
+        upsertMessages("uid:9001", "group:123", [toUpsert({
+          id, content, time: 1700000000, ...(recalled && { type: 344, recall_status: 1 }),
+        })], 1700000000);
+      async function check(query: string, id?: string, recalled = false) {
+        const args = ["search", query, "--server", url];
+        const table = createTestContext({ isTty: true });
+        const json = createTestContext({ isTty: true });
+        expect(await runCli(args, table.context)).toBe(EXIT_SUCCESS);
+        expect(await runCli([...args, "--json"], json.context)).toBe(EXIT_SUCCESS);
+        const result = JSON.parse(json.stdout());
+        if (id) {
+          expect.soft(table.stdoutLines()).toEqual([expect.stringContaining("KEY"), expect.stringContaining(query)]);
+          expect.soft(result).toMatchObject({ count: 1, hits: [{ message: { id, text: query, recalled } }] });
+        } else {
+          expect.soft(table.stdout()).toContain("No matches");
+          expect.soft(result).toMatchObject({ count: 0, hits: [] });
+        }
+      }
+      save("1", "旧稿甲");
+      save("2", "对照丙");
+      save("3", "留存丁");
+      save("3", "对方撤回了一条消息", true);
+      await check("旧稿甲", "1");
+      await check("更正乙");
+      save("1", "更正乙");
+      await closeSearchWorker();
+      resetStoreForTests();
+      const rows = () => getDatabase().prepare("select * from messages order by message_id").all();
+      const before = rows();
+      expect(before[0]).toMatchObject({ preserved_text: "旧稿甲" });
+      await check("旧稿甲");
+      await check("更正乙", "1");
+      await check("对照丙", "2");
+      await check("留存丁", "3", true);
+      await check("对方撤回了一条消息");
+      expect(rows()).toEqual(before);
+      save("1", "对方撤回了一条消息", true);
+      await check("更正乙", "1", true);
+      await check("旧稿甲");
+    } finally {
+      await closeSearchWorker();
+      vi.unstubAllEnvs();
+      resetStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("explains local edits, recall archives and table truncation without connecting", async () => {
+    const captured = createTestContext();
+    expect(await runCli(["search", "--help"], captured.context)).toBe(EXIT_SUCCESS);
+    expect(captured.stdout()).toContain("current local message body");
+    expect(captured.stdout()).toContain("only the updated text matches");
+    expect(captured.stdout()).toContain("body saved before recall");
+    expect(captured.stdout()).toContain("--json for the full text");
   });
 
   it("forwards q, key and count and projects the hits", async () => {

@@ -213,8 +213,8 @@ function packages(t, sourceHead, releaseTag) {
     rmSync(dir, { recursive: true });
   });
   const sha = sourceHead ?? ordinary.sha, tag = releaseTag ?? "v" + ordinary.version;
-  const source = { sha, tag, run: 12, attempt: 3, main: sha, approval: "a".repeat(40) };
-  const batch = { schema: 2, workflow: ".github/workflows/release.yml", workflow_id: 437099190,
+  const source = { sha, tag, run: 12, attempt: 1, main: sha };
+  const batch = { schema: 3, workflow: ".github/workflows/release.yml", workflow_id: 437099190,
     repository: "someblue/weibo-im", repository_id: 1356000418, source, packages: {}, assets: {}, signer: 45 };
   const inputs = [];
   for (const [i, platform] of ["darwin-arm64", "darwin-x64", "win32-arm64", "win32-x64"].entries()) {
@@ -229,12 +229,12 @@ function packages(t, sourceHead, releaseTag) {
       writeFileSync(join(dir, key), key);
       files[key] = batch.assets[key] = { bytes: key.length, sha256: hash(key) };
     }
-    const producer = { job: 50 + i, attempt: i % 2 + 2, name: (mac ? "Mac " : "package-windows / Windows ") + arch };
+    const producer = { job: 50 + i, attempt: 1, name: (mac ? "Mac " : "package-windows / Windows ") + arch };
     batch.packages[name] = { files, producer, mode: mac ? "release-adhoc" : "unsigned-publisher",
       artifact: { name, id: i + 1, size_in_bytes: 300, digest: "sha256:" + hash(name),
         created_at: "2026-01-01T00:00:00Z", expires_at: "2999-01-01T00:00:00Z" },
       identity: { platform, job: producer.job, attempt: producer.attempt, revision: sha, tag, buildId: "test-build", run: source.run,
-        approval: source.approval, runtime: hash(readFileSync(runtime)) } };
+        main: source.main, runtime: hash(readFileSync(runtime)) } };
     inputs.push([runtime, join(dir, base + (mac ? ".dmg" : ".exe"))]);
   }
   put(original, batch);
@@ -746,6 +746,7 @@ test("a management round binds actual installer and runtime bytes to an independ
   assert.throws(() => frozenPackages({ ...meta, revision: "f".repeat(40) }));
   assert.throws(() => frozenPackages({ ...meta, version: meta.version + ".1" }));
   for (const change of [
+    b => { b.schema = 2; }, b => { b.packages["windows-release-arm64"].identity.main = "0".repeat(40); },
     b => { b.source.run++; }, b => { b.signer = ticket.job; },
     b => { b.packages["windows-release-arm64"].mode = "release-adhoc"; },
     b => {
@@ -831,10 +832,10 @@ test("local release cards separate live observations from isolated controls", t 
   assert.doesNotMatch(cards, /另机|空 VM|持有人完成登录|同账号手机|移动端分别|已有万条历史/);
 });
 
-test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a full pass", t => {
-  const { cwd, env, sha } = isolated("0.4.4");
+for (const version of ["0.4.4", "0.4.6", "0.5.0"]) test(version + " scoped evidence never yields a full pass", t => {
+  const { cwd, env, sha } = isolated(version);
   const actor = digest("fixture-actor");
-  const { ticketFile, original, inputs } = packages(t, sha, "v0.4.4");
+  const { ticketFile, original, inputs } = packages(t, sha, "v" + version);
   Object.assign(env, { IM_QA_TICKET: ticketFile, IM_QA_MANIFEST: original });
   function cli(code, ...args) {
     const res = spawnSync(process.execPath, ["scripts/qa/run.mjs", ...args], { cwd, env, encoding: "utf8" });
@@ -842,9 +843,11 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
     return res.stdout.trim();
   }
   const base = ["release", "--full", "--round", round, "--actor", actor];
-  cli(64, ...base); // no scope variables: still no ordinary promotion on this exact tag
+  if (version === "0.4.4") cli(64, ...base); // no scope variables: still no ordinary promotion on this exact tag
   cli(64, ...base, "--mac", "mac-x64", "--plan-044");
   const plan = JSON.parse(cli(0, ...base, "--plan-044"));
+  assert.equal(plan.tag, "v" + version);
+  assert.equal(plan.policy, "local-mac-arm64-scoped");
   assert.deepEqual(plan.cancelled, ["mac.in-app-auto-upgrade"]);
   assert.deepEqual(plan.deferred, ["mac-to-windows", "windows-to-mac"]);
   for (const key of ["cloud.win-x64.restore", "mac-x64.artifact", "win-arm64.inbox.read#7", "mac-x64.backup.upgrade#4"])
@@ -875,17 +878,23 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   const decision = originalFile("IM_QA_DECISION_044", ["decision", round]);
   const risk = originalFile("IM_QA_RISK_044", ["risk", round]);
   Object.assign(plan, { decision, risk, until: "2999-01-01T00:00:00.000Z" });
-  for (const patch of [{ policy: "v0.4.4-win-local-v1" }, { tag: "v0.4.5" }, { round: risk }, { actor: digest("other") }, { decision: risk },
-    { until: "2000-01-01T00:00:00.000Z" }, { actions: plan.actions.slice(1) }, { extra: true }]) {
-    supply({ ...plan, ...patch });
+  if (version !== "0.4.4") {
+    supply({ ...plan, policy: "v0.4.4-mac-arm64-v2" });
     cli(64, ...open);
+    supply(plan);
+  } else {
+    for (const patch of [{ policy: "v0.4.4-win-local-v1" }, { tag: "v0.4.5" }, { round: risk }, { actor: digest("other") }, { decision: risk },
+      { until: "2000-01-01T00:00:00.000Z" }, { actions: plan.actions.slice(1) }, { extra: true }]) {
+      supply({ ...plan, ...patch });
+      cli(64, ...open);
+    }
+    supply(plan);
+    env.IM_QA_SCOPE_044_SHA256 = digest("wrong");
+    cli(64, ...open);
+    supply(plan);
+    cli(64, ...base);
+    cli(64, ...base, "--risk", "win-x64:inbox.read", "--scope-044");
   }
-  supply(plan);
-  env.IM_QA_SCOPE_044_SHA256 = digest("wrong");
-  cli(64, ...open);
-  supply(plan);
-  cli(64, ...base);
-  cli(64, ...base, "--risk", "win-x64:inbox.read", "--scope-044");
   const dir = cli(0, ...open), meta = load(join(dir, "run.json"));
   cli(64, ...open);
   assert.doesNotMatch(readFileSync(join(dir, "cards.md"), "utf8"), /^### (?:win-|mac-x64)/m);
@@ -916,6 +925,22 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   assert.equal(source("fixture-actor"), actor);
   const controls = source([meta.scope044, plan.independent.filter(k => k.includes("#"))]);
   const checks = plan.independent.map(k => [k, k.includes("#") ? controls : source([meta.scope044, k])]);
+  const index = { plan: meta.scope044, checks };
+  const supplyChecks = value => env.IM_QA_CHECKS_044_SHA256 = originalFile("IM_QA_CHECKS_044", value);
+  // Exercise the complete receipt for later versions without rerunning every legacy fault injection.
+  if (version !== "0.4.4") {
+    supplyChecks(index);
+    const event = join(results, transfer[0].key + ".json"), good = load(event);
+    put(event, { ...good, details: { ...good.details, 角色: "旧版/mac-arm64/0.4.5" } });
+    const { regression } = JSON.parse(inspect(5));
+    assert.equal(regression.result, "scoped");
+    assert.equal(regression.unverified, windows.length + intel.length + transfer.length);
+    assert.deepEqual(regression.scope, { policy: plan.policy, applicableUnverified: 0,
+      decision, risk, plan: env.IM_QA_SCOPE_044_SHA256 });
+    put(event, { ...good, details: { ...good.details, 角色: "旧版/mac-arm64/" + version } });
+    inspect(64);
+    return;
+  }
   const cloud = new Map(checks).get("cloud.win-x64.restore");
   const key = "mac-arm64.core.private", eventPath = join(results, key + ".json");
   const d = load(eventPath).details;
@@ -944,8 +969,6 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   cli(64, "status", dir);
   rmSync(eventPath);
   submit(cloud, 0); // Index not received yet. The conflict must surface on re-read.
-  const index = { plan: meta.scope044, checks };
-  const supplyChecks = value => env.IM_QA_CHECKS_044_SHA256 = originalFile("IM_QA_CHECKS_044", value);
   supplyChecks(index);
   cli(64, "status", dir);
   inspect(64);
@@ -974,7 +997,7 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
     put(file, original);
   }
   const receipt = JSON.parse(inspect(5)), { regression } = receipt;
-  assert.deepEqual(regression.scope, { policy: "v0.4.4-mac-arm64-v2", applicableUnverified: 0,
+  assert.deepEqual(regression.scope, { policy: "local-mac-arm64-scoped", applicableUnverified: 0,
     decision, risk, plan: env.IM_QA_SCOPE_044_SHA256 });
   assert.equal(regression.result, "scoped");
   assert.equal(regression.unverified, windows.length + intel.length + transfer.length);
@@ -989,6 +1012,7 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   assert.equal(verify(null), "false");
   const { scope, ...bareReceipt } = regression;
   for (const edited of [{ ...bareReceipt, result: "pass", unverified: 0 }, { ...regression, scope: { ...scope, risk: digest("other") } },
+    { ...regression, scope: { ...scope, applicableUnverified: 1 } },
     { ...regression, scope: { ...scope, applicableUnverified: false } }, { ...regression, extra: true }])
     assert.equal(verify({ ...receipt, regression: edited }), "false");
   const raw = join(folder, cloud), bytes = readFileSync(raw);
@@ -1008,7 +1032,7 @@ test("only a separately pinned v0.4.4 matrix can report scoped evidence, never a
   inspect(64);
   originalFile("IM_QA_RISK_044", ["risk", round]);
   const event = join(results, transfer[0].key + ".json"), good = load(event);
-  for (const role of ["旧版/0.4.3", "旧版/mac-arm64/0.4.4", ...["mac-x64", "win-x64"].map(p => "同头/" + p + "/" + sha + "/test-build")]) {
+  for (const role of ["旧版/0.4.3", "旧版/mac-arm64/" + version, ...["mac-x64", "win-x64"].map(p => "同头/" + p + "/" + sha + "/test-build")]) {
     put(event, { ...good, details: { ...good.details, 角色: role } });
     inspect(64);
   }

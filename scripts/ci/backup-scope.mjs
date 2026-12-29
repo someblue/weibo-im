@@ -35,6 +35,12 @@ function withoutManagementCommands(revision, read) {
 
 // Evidence uses isolated Git and must see any read error before accepting full scope.
 export function lightDiff(from, to, read = git) {
+  return everyChange(from, to, file => file === "package.json"
+    ? withoutManagementCommands(from, read) === withoutManagementCommands(to, read)
+    : exempt(file), read);
+}
+
+export function everyChange(from, to, allowed, read = git) {
   const raw = read("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
     "--ignore-submodules=none", from, to, "--");
   const fields = new TextDecoder("utf-8", { fatal: true }).decode(raw).split("\0");
@@ -43,9 +49,7 @@ export function lightDiff(from, to, read = git) {
     // Only ordinary files. A rename must qualify at both the old and new paths.
     if (!/^:(000000|100644) (000000|100644) [0-9a-f]+ [0-9a-f]+ [ADM]$/.test(fields[i])) return false;
     const file = fields[i + 1];
-    if (file === "package.json") {
-      if (withoutManagementCommands(from, read) !== withoutManagementCommands(to, read)) return false;
-    } else if (/[\x00-\x1f\x7f\\]/u.test(file) || !exempt(file)) return false;
+    if (/[\x00-\x1f\x7f\\]/u.test(file) || !allowed(file, read)) return false;
   }
   return true;
 }
@@ -54,7 +58,7 @@ const sha = s => typeof s === "string" && /^[a-f0-9]{40}$/.test(s) && !/^0+$/.te
 
 // Verify every first-parent transition. A risky change followed by a revert
 // cannot be hidden by comparing only the two endpoint trees.
-export function lightPush(before, after) {
+export function lightPush(before, after, diff = lightDiff) {
   try {
     if (!sha(before) || !sha(after) || before === after) return false;
     const commits = git("rev-list", "--first-parent", "--parents", before + ".." + after)
@@ -62,7 +66,7 @@ export function lightPush(before, after) {
     let current = after;
     for (const row of commits) {
       const [child, parent] = row.split(" ");
-      if (child !== current || !sha(parent) || !lightDiff(parent, child)) return false;
+      if (child !== current || !sha(parent) || !diff(parent, child)) return false;
       current = parent;
     }
     return current === before;
@@ -71,22 +75,22 @@ export function lightPush(before, after) {
   }
 }
 
-export function lightPR(base, head) {
+export function lightPR(base, head, diff = lightDiff) {
   try {
     if (!sha(base) || !sha(head)) return false;
     const ancestor = git("merge-base", "--all", base, head).toString().trim();
-    return sha(ancestor) && lightDiff(ancestor, head);
+    return sha(ancestor) && diff(ancestor, head);
   } catch {
     return false;
   }
 }
 
-export function lightChange(name, event, revision) {
+export function lightChange(name, event, revision, diff = lightDiff) {
   try {
     if (!sha(revision) || git("rev-parse", "HEAD").toString().trim() !== revision) return false;
     if (name === "push") {
       return event.ref === "refs/heads/main" && event.forced === false && event.after === revision &&
-        lightPush(event.before, revision);
+        lightPush(event.before, revision, diff);
     }
     if (name !== "pull_request") return false;
     const { base, head } = event.pull_request;
@@ -95,7 +99,7 @@ export function lightChange(name, event, revision) {
     // Verify the checkout matches both event parents, then check the PR and actual merge trees.
     const parents = git("show", "-s", "--format=%P", revision).toString().trim();
     if (parents !== base.sha + " " + head.sha) return false;
-    return lightPR(base.sha, head.sha) && lightDiff(base.sha, revision);
+    return lightPR(base.sha, head.sha, diff) && diff(base.sha, revision);
   } catch {
     return false;
   }

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lightChange } from "./backup-scope.mjs";
+import { checksDiff } from "./checks-scope.mjs";
 
 function repo(t) {
   const cwd = process.cwd();
@@ -210,4 +211,36 @@ test("daily backups keep Windows x64 and its own archive, without a hosted Mac o
   assert.match(producer, /BACKUP_EXCHANGE: export[\s\S]+Upload archive/);
   assert.match(consumer, /name: \$\{\{ needs.windows.outputs.archive \}\}[\s\S]+Restore from Windows[\s\S]+BACKUP_SOURCE: win32/);
   assert.match(workflow("release"), /runner: macos-/);
+});
+
+test("Checks accepts release metadata but never a mixed dependency or product change", t => {
+  const { commit } = repo(t);
+  const files = version => ({
+    "package.json": `{\n  "name": "weibo-im",\n  "version": "${version}",\n  "dependencies": {"next":"1"}\n}\n`,
+    "src-tauri/Cargo.toml": `[package]\nname = "weibo-im"\nversion = "${version}"\n[dependencies]\nfoo = "1"\n`,
+    "src-tauri/Cargo.lock": `[[package]]\nname = "foo"\nversion = "1.2.3"\n\n[[package]]\nname = "weibo-im"\nversion = "${version}"\n`,
+  });
+  const base = commit(files("0.4.4"));
+  const light = (before, after) => lightChange("push", {
+    before, after, ref: "refs/heads/main", forced: false,
+  }, after, checksDiff);
+  const next = files("0.4.5");
+  const pkg = commit({ "package.json": next["package.json"] });
+  assert.ok(light(base, pkg));
+  const release = commit({ ...next, "CHANGELOG.md": "release" });
+  assert.ok(light(base, release));
+  const docs = commit({ "docs/data.json": "{}", "scripts/release/run.py": "", "tests/desktop_promotion.py": "" });
+  assert.ok(light(release, docs));
+  let before = docs;
+  for (const [file, body] of [
+    ["package.json", next["package.json"].replace('"next":"1"', '"next":"2"')],
+    ["src-tauri/Cargo.lock", next["src-tauri/Cargo.lock"].replace("1.2.3", "1.2.4")],
+    ["src-tauri/Cargo.toml", next["src-tauri/Cargo.toml"].replace('"1"', '"2"')],
+    ...["src/a.ts", "src-tauri/src/lib.rs", "tests/e2e/a.spec.ts", "playwright.config.ts",
+      "pnpm-lock.yaml", ".github/workflows/ci.yml", "scripts/ci/checks-scope.mjs", "unknown"].map(f => [f, ""]),
+  ]) {
+    const after = commit({ [file]: body, "docs/test.md": file });
+    assert.equal(light(before, after), false, file);
+    before = after;
+  }
 });

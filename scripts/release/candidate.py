@@ -24,6 +24,7 @@ WINDOWS = ".github/workflows/windows.yml"
 WORKFLOW_ID = 437099190
 OWNER_ID = 5562124
 BUNDLE = "desktop-candidate"
+UPLOAD_LAG_SECONDS = 5
 KEY_HASH = "d2408c5cba30b5797f8abf32fa64ab57f04a5771ff855c31d697e206c42ade4f"
 TARGETS = {
     "macos-release-arm64": ("darwin-aarch64", "darwin-arm64", "macOS-arm64", "Mac arm64"),
@@ -109,6 +110,10 @@ def inventory(api, source, sealed, *, building=False):
     run_id, sha, attempt = source["run"], source["main"], source["attempt"]
     path = f"/actions/runs/{run_id}"
     run = api.get(path)
+    allowed = {("completed", "success")} if sealed else {("in_progress", None)}
+    if building and not sealed:
+        # A sibling can still be queued. start_producer checks this job is running.
+        allowed.add(("queued", None))
     require(run["id"] == run_id and run["run_attempt"] == attempt and
             run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID and
             run["repository"]["full_name"] == REPO and
@@ -116,7 +121,7 @@ def inventory(api, source, sealed, *, building=False):
             run["head_branch"] == "main" and
             run["head_sha"] == sha and run["event"] == "workflow_dispatch" and
             run["path"] == WORKFLOW and run["workflow_id"] == WORKFLOW_ID and
-            (run["status"], run["conclusion"]) == (("completed", "success") if sealed else ("in_progress", None)),
+            (run["status"], run["conclusion"]) in allowed,
             "wrong source run")
     refs = run["referenced_workflows"]
     require(len(refs) == 1 and refs[0]["sha"] == sha and refs[0]["ref"] == "refs/heads/main"
@@ -143,11 +148,11 @@ def inventory(api, source, sealed, *, building=False):
 
 def history(api, source, job_name):
     run, attempt = source["run"], source["attempt"]
-    require(2 <= number(attempt) <= 4, "production retry limit exceeded")
+    require(1 <= number(attempt) <= 3, "production retry limit exceeded")
     if job_name:
         require(job_name in {v[-1] for v in TARGETS.values()}, "unknown producer")
     originals = {}
-    for prior in range(2, attempt):
+    for prior in range(1, attempt):
         path = f"/actions/runs/{run}/attempts/{prior}"
         previous = api.get(path)
         require(previous["id"] == run and previous["run_attempt"] == prior and
@@ -180,7 +185,7 @@ def history(api, source, job_name):
 
 def job_window(api, source, name, attempt):
     # Reruns can expose inherited successes with new IDs but the old start and steps.
-    require(2 <= number(attempt) <= source["attempt"], "invalid production attempt")
+    require(1 <= number(attempt) <= source["attempt"], "invalid production attempt")
     path = f"/actions/runs/{source['run']}/attempts/{attempt}"
     origin = api.get(path)
     require(origin["id"] == source["run"] and origin["run_attempt"] == attempt and
@@ -219,7 +224,9 @@ def producer(api, source, item, job_name, attempt):
                 timestamp(check["completed_at"]) <= timestamp(step["started_at"]), "missing upload check")
         receipt = completed_step(job, f"Sealed {item['id']} {item['digest'][7:]}")
         require(timestamp(step["completed_at"]) <= timestamp(receipt["started_at"]), "invalid upload receipt")
-    require(timestamp(step["started_at"]) <= timestamp(item["created_at"]) <= timestamp(step["completed_at"]),
+    # GitHub can timestamp the artifact just after the runner reports upload completion.
+    require(timestamp(step["started_at"]) <= timestamp(item["created_at"]) <=
+            timestamp(step["completed_at"]) + UPLOAD_LAG_SECONDS,
             "artifact outside successful upload")
     return {"job": number(job["id"]), "name": job_name, "attempt": attempt}
 
@@ -239,8 +246,8 @@ def native_package(api, source, name, item):
     raw = unpack(api, item, files | {"SHA256SUMS", "identity.json"})
     check_sums(raw, files)
     identity = parse(raw["identity.json"])
-    require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "approval"}
-            and identity["approval"] == source["approval"] and identity["revision"] == source["sha"]
+    require(set(identity) == {"revision", "platform", "tag", "run", "attempt", "buildId", "runtime", "job", "main"}
+            and identity["main"] == source["main"] and identity["revision"] == source["sha"]
             and identity["platform"] == runtime and identity["tag"] == source["tag"]
             and identity["run"] == source["run"] and re.fullmatch(r"[A-Za-z0-9_-]{6,128}", identity["buildId"])
             and re.fullmatch(HEX, identity["runtime"]), "wrong producer identity")
@@ -432,7 +439,7 @@ def signed_feed(api, source, key, assets, records, notes, signed):
 
 
 def manifest(source, records, assets, body, key, signer):
-    return encode({"schema": 2, "repository": REPO, "repository_id": REPO_ID, "workflow": WORKFLOW,
+    return encode({"schema": 3, "repository": REPO, "repository_id": REPO_ID, "workflow": WORKFLOW,
                    "workflow_id": WORKFLOW_ID, "source": source, "packages": records, "signer": signer,
                    "updaterKey": digest(key), "assets": summary(assets), "body": summary({"notes.md": body})})
 
@@ -448,7 +455,7 @@ def freeze(api, source, key, signed):
 
 
 def verify(api, ticket, key, adhoc):
-    source = {k: ticket[k] for k in ("tag", "sha", "main", "run", "attempt", "approval")}
+    source = {k: ticket[k] for k in ("tag", "sha", "main", "run", "attempt")}
     items = inventory(api, source, True)
     bundle = items[BUNDLE]
     require(bundle["id"] == ticket["bundle"] and bundle["digest"] == "sha256:" + ticket["zip"] and

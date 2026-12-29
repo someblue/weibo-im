@@ -13,23 +13,116 @@ concurrency:
     ${{ github.event_name == 'pull_request' && github.base_ref == 'main' &&
     github.event.action == 'synchronize' && github.run_attempt == '1' && !startsWith(github.head_ref, 'release') }}
 jobs:
-  app:
+  checks-scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.20.0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - name: Check ${{ github.sha }}
+      - id: scope
+        name: Classify ${{ github.event.pull_request.base.sha || github.event.before }} ${{ github.sha }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mode=full
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-ext-diff --no-textconv "$BASE" "$GITHUB_SHA" -- .github/workflows scripts/ci &&
+             [[ "$(node scripts/ci/checks-scope.mjs)" == light ]]; then
+            mode=light
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+  static:
+    needs: checks-scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *node
+      - name: CI and regression tests
         run: node --test scripts/ci/*.test.mjs scripts/qa/regression.test.mjs
-      - run: node scripts/release-notes.mjs > /dev/null
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec next typegen && pnpm exec tsc --noEmit
-      - run: pnpm lint
-      - run: pnpm test
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
+      - name: Validate release notes
+        run: node scripts/release-notes.mjs > /dev/null
+      - name: Offline release tests
+        if: needs.checks-scope.outputs.mode == 'light'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y minisign
+          python3 -IB tests/desktop_promotion.py -v
+      - &pnpm
+        if: needs.checks-scope.outputs.mode != 'light'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &install
+        if: needs.checks-scope.outputs.mode != 'light'
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        if: needs.checks-scope.outputs.mode != 'light'
+        run: pnpm exec next typegen && pnpm exec tsc --noEmit
+      - if: needs.checks-scope.outputs.mode != 'light'
+        run: pnpm lint
+      - if: needs.checks-scope.outputs.mode != 'light'
+        run: pnpm test
+
+  e2e:
+    needs: checks-scope
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.checks-scope.outputs.mode == 'light' && '[0]' || '[1,2,3]') }}
+    name: ${{ matrix.shard == 0 && 'E2E exempt' || format('E2E {0}/3', matrix.shard) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Exempt browser tests
+        if: matrix.shard == 0
+        run: echo "No browser changes"
+      - if: matrix.shard != 0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.shard != 0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+      - *pnpm
+      - *install
+      - id: playwright
+        if: matrix.shard != 0
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - if: matrix.shard != 0
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium and system dependencies
+        if: matrix.shard != 0
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Playwright ${{ matrix.shard }}/3
+        if: matrix.shard != 0
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/3
+
+  app:
+    if: always()
+    needs: [checks-scope, static, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check ${{ github.sha }}
+        env:
+          SCOPE: ${{ needs.checks-scope.result }}
+          STATIC: ${{ needs.static.result }}
+          E2E: ${{ needs.e2e.result }}
+          MODE: ${{ needs.checks-scope.outputs.mode }}
+        run: |
+          echo "scope=$SCOPE mode=$MODE static=$STATIC e2e=$E2E"
+          [[ "$SCOPE" == success && "$STATIC" == success && "$E2E" == success ]]
+          [[ "$MODE" == full || "$MODE" == light ]]

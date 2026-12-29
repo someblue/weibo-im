@@ -17,9 +17,9 @@ if (Object.hasOwn(manifest, "qaSlot") || Object.hasOwn(manifest, "qaPort")) {
   throw new Error("QA runtime in production build");
 }
 const { revision, dirty, platform, buildId } = manifest;
-const { GITHUB_RUN_ATTEMPT, GITHUB_RUN_ID, SOURCE_SHA, RELEASE_TAG, PRODUCER_JOB, PLANNED_APPROVAL } = process.env;
+const { GITHUB_RUN_ATTEMPT, GITHUB_RUN_ID, SOURCE_SHA, RELEASE_TAG, PRODUCER_JOB, GITHUB_SHA } = process.env;
 if (![GITHUB_RUN_ATTEMPT, GITHUB_RUN_ID, PRODUCER_JOB].every(id => /^[1-9][0-9]*$/.test(id)) ||
-    ![SOURCE_SHA, PLANNED_APPROVAL].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !RELEASE_TAG) {
+    ![SOURCE_SHA, GITHUB_SHA].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !RELEASE_TAG) {
   throw new Error("Missing producer metadata");
 }
 if (dirty !== false || revision !== SOURCE_SHA || platform !== process.platform + "-" + process.arch ||
@@ -28,7 +28,7 @@ if (dirty !== false || revision !== SOURCE_SHA || platform !== process.platform 
   throw new Error("Unexpected runtime identity");
 }
 if (!checkOnly) writeFileSync("dist/release/identity.json", JSON.stringify({
-  revision, platform, buildId, approval: PLANNED_APPROVAL, tag: RELEASE_TAG, run: Number(GITHUB_RUN_ID),
+  revision, platform, buildId, main: GITHUB_SHA, tag: RELEASE_TAG, run: Number(GITHUB_RUN_ID),
   job: Number(PRODUCER_JOB), attempt: Number(GITHUB_RUN_ATTEMPT),
   runtime: createHash("sha256").update(raw).digest("hex"),
 }), { flag: "wx" });

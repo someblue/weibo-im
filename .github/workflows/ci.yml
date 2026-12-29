@@ -108,7 +108,11 @@ jobs:
         run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: Playwright ${{ matrix.shard }}/3
         if: matrix.shard != 0
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/3
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/3 --grep-invert 'PERF-01:'
+      # Keep the timed search off the other Chromium worker's CPU budget.
+      - name: Isolated PERF-01
+        if: matrix.shard == 3
+        run: pnpm test:e2e --grep 'PERF-01:' --workers=1
 
   app:
     if: always()

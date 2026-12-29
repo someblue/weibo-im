@@ -17,7 +17,7 @@ const ubuntu = "ubuntu-latest";
 
 // A PR can retain every job/step name while changing what the steps do.
 // Pin the reviewed workflow blobs at the actual checkout, never at local HEAD.
-const approved = { ci: "7050489fe92242f00631ea092804196fa203d00f",
+const approved = { ci: "44e9b4280fe5e85057d20aff0996bfcb74ff0808",
   "backup-exchange": "3b9f2734a32161b6950ab1638d5368e0edaa0051" };
 const previous = "ade329c3a8a9e8074ee7ce5d7e5201d6ba782930";
 function trustedWorkflow(name, tested, legacy) {
@@ -197,7 +197,8 @@ function checksSteps(jobs, run, tested, pr, main) {
       lightPR(main, pr.head.sha, checksDiff) && lightPR(main, tested, checksDiff);
   }
   return jobs.size === 6 && ["Typecheck", "Run pnpm lint", "Run pnpm test"].every(s => completed(unit, s)) &&
-    [1, 2, 3].every(n => completed(jobs.get("E2E " + n + "/3"), "Playwright " + n + "/3"));
+    [1, 2, 3].every(n => completed(jobs.get("E2E " + n + "/3"), "Playwright " + n + "/3")) &&
+    completed(jobs.get("E2E 3/3"), "Isolated PERF-01");
 }
 
 function readJobs(api, r, checks, diverged) {

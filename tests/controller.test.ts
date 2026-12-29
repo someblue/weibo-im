@@ -2771,3 +2771,17 @@ it.each(["before", "during", "after", "no mention"])(
     expect(badge()).toEqual([0, false]);
     expect(transport.postRead).toHaveBeenCalledOnce();
   });
+
+it("serializes different reactions per row and ignores the same pending selection", async () => {
+  const first = deferred<{ name: string; count: number; selected: boolean }[]>();
+  const both = ["good", "点赞"].map(name => ({ name, count: 1, selected: true }));
+  const send = vi.spyOn(transport, "postLike").mockReturnValueOnce(first.promise).mockResolvedValueOnce(both);
+  const good = controller.setLike("1013", true, "good");
+  const other = controller.setLike("1013", true, "点赞");
+  await controller.setLike("1013", true, "good");
+  expect(send).toHaveBeenCalledTimes(1);
+  first.resolve(both.slice(0, 1));
+  await Promise.all([good, other]);
+  expect(send.mock.calls.map(call => call[4])).toEqual(["good", "点赞"]);
+  expect(controller.getSnapshot().conversations["group:101"].messages[0].reactions).toEqual(both);
+});

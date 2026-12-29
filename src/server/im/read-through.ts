@@ -161,7 +161,7 @@ export async function readGroupReactions(session: ServerSession, gid: string, mi
     id: gid, isGroup: true, maxMid: String(messageOrdFromId(mid) + BigInt(1)), count: 2,
   });
   const message = raw.find(row => messageIdOf(row) === mid);
-  if (!message) throw new UpstreamProtocolError("未能回读这条消息的点赞状态");
+  if (!message) throw new UpstreamProtocolError("未能回读这条消息的回应状态");
   upsertMessages(session.accountId, `group:${gid}`, [toUpsert(message)], nowSeconds());
   return normalizeMessage(message).reactions ?? [];
 }

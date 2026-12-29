@@ -1,3 +1,4 @@
+import { configuredReactions, groupReactions } from "@/domain/im/group-reactions";
 import { describe, expect, it } from "vitest";
 import { mergeMessages } from "@/domain/im/message";
 import { getWeiboEmotionUrl } from "@/domain/im/weibo-emotions";
@@ -32,4 +33,14 @@ describe("Weibo reactions", () => {
     expect(() => validateImageUrl(good!.replace("good_mobile.png", "unknown.png"))).toThrow();
     expect(getWeiboEmotionUrl("constructor")).toBeUndefined();
   });
+});
+
+it("keeps the official order, all three likes and 25 distinct icons in the proxy allowlist", () => {
+  expect(groupReactions).toHaveLength(25);
+  const icons = groupReactions.map(name => getWeiboEmotionUrl(name)!);
+  expect(new Set(icons).size).toBe(25);
+  for (const url of icons) expect(validateImageUrl(url).category).toBe("public-avatar");
+  expect(configuredReactions(["good", "赞啊", "未知", "点赞", "good"])).toEqual(["点赞", "good", "赞啊"]);
+  expect(configuredReactions(undefined)).toEqual(["good"]);
+  expect(configuredReactions([])).toEqual([]);
 });

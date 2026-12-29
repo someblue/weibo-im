@@ -51,10 +51,21 @@ function assertMessageList(messages: unknown): asserts messages is WeiboMessage[
   }
 }
 
-export async function postLike(accountId: string, conversationKey: string, messageId: string, selected: boolean): Promise<WeiboReaction[]> {
+export async function reactionChoices(accountId: string, signal: AbortSignal) {
+  const response = await fetch("/api/weibo/like", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ accountId, action: "choices" }),
+  });
+  if (!response.ok) throw new Error("无法获取回应配置");
+  const payload = await response.json();
+  assertIdentity(payload, accountId);
+  return payload.names;
+}
+
+export async function postLike(accountId: string, conversationKey: string, messageId: string, selected: boolean | null, name: string): Promise<WeiboReaction[]> {
   const response = await fetch("/api/weibo/like", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ accountId, conversationKey, messageId, selected }),
+    body: JSON.stringify({ accountId, conversationKey, messageId, selected, name, action: selected === null ? "refresh" : "toggle" }),
   });
   if (!response.ok) {
     const details = await extractErrorDetails(response);
@@ -63,7 +74,7 @@ export async function postLike(accountId: string, conversationKey: string, messa
   const payload = await response.json();
   assertIdentity(payload, accountId, conversationKey);
   if (payload.ok !== true || payload.messageId !== messageId || !Array.isArray(payload.reactions)) {
-    throw new ImTransportError("未收到消息的点赞状态", 502, "PROTOCOL_ERROR");
+    throw new ImTransportError("未收到消息的回应状态", 502, "PROTOCOL_ERROR");
   }
   return payload.reactions;
 }

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Page, Route, Request } from "@playwright/test";
+import { groupReactions } from "../../../src/domain/im/group-reactions";
 import { mergeMessages } from "../../../src/domain/im/message";
 import type { WeiboMessage } from "../../../src/types/im";
 import {
@@ -37,6 +38,10 @@ export async function setupDeterministicMocks(
   options: NetworkMockOptions = {}
 ) {
   const recordedReads: RecordedReadCall[] = [];
+  await page.route("**/api/weibo/like", route => {
+    const { accountId, action } = route.request().postDataJSON();
+    return action === "choices" ? route.fulfill({ json: { accountId, names: groupReactions } }) : route.abort();
+  });
 
   const defaultMessagesMap: Record<string, Record<string, unknown>> = {
     "101": SYNTHETIC_MESSAGES_GROUP_101,

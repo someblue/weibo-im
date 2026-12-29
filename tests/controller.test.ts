@@ -646,6 +646,50 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).not.toHaveBeenCalled();
   });
 
+  it("keeps a recovered quote in the exhausted history across a pending poll and re-entry", async () => {
+    const rows = Array.from({ length: 24 }, (_, i) => message(String(i + 1), i + 1));
+    const [first, target, middle, reply] = rows;
+    target.group_chat_xinfo = { at: 1 };
+    middle.quote = { id: "2", text: "second", sender: "" };
+    reply.quote = { id: "3", text: "third", sender: "" };
+    const head = { ...page("202", rows.slice(4)), nextCursor: "5" };
+    const fetch = vi.mocked(transport.fetchMessages).mockResolvedValueOnce(head)
+      .mockResolvedValueOnce({ ...page("202", [first, middle, reply]), nextCursor: "1", hasMore: false });
+    await controller.selectConversation("group:202");
+    await controller.loadHistory();
+    fetch.mockClear();
+    const pending = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(pending.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(transport.fetchPoll).toHaveBeenCalledTimes(1);
+
+    const probe = vi.spyOn(transport, "fetchQuoteRecord").mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValueOnce({ messages: [target] });
+    const locate = (row: WeiboMessage) => controller.locateQuote(row, new AbortController().signal, vi.fn());
+    expect(await locate(reply)).toBe("3");
+    expect(await locate(middle)).toBe("2");
+    pending.resolve({ ok: true, accountId: "test-account", conversationKey: "group:202",
+      newMessages: [], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(0);
+    const view = () => controller.getSnapshot().conversations["group:202"];
+    expect(view()).toMatchObject({ messages: rows, nextCursor: "1", hasMoreHistory: false, pollAfter: "24" });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const read = vi.spyOn(transport, "fetchTimelineWindow").mockImplementation(async (_, key, ids) => ({
+      revision: "1", messages: key === "group:202" ? rows.filter(row => ids.includes(String(row.id))) : [message("1013")],
+    }));
+    await controller.selectConversation("group:101");
+    fetch.mockResolvedValueOnce(head);
+    await controller.selectConversation("group:202");
+    expect(read).toHaveBeenLastCalledWith("test-account", "group:202", rows.map(row => row.id), expect.any(AbortSignal));
+    expect(view().messages).toEqual(rows);
+    expect(await locate(middle)).toBe("2");
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
   it("refreshes loaded quote neighbours without importing a second hole or an unvisited quote", async () => {
     const rows = Array.from({ length: 301 }, (_, i) => message(String(i + 1), i + 1));
     const reply = rows[298], target = rows[244];

@@ -833,7 +833,7 @@ async function coverArrival(page: Page, surface: "settings" | "nested settings" 
   if (await sound.isChecked()) await sound.click();
   await expect(sound).not.toBeChecked();
   if (surface !== "settings") {
-    await page.getByRole("button", { name: "完成", exact: true }).click();
+    await page.getByRole("button", { name: "返回", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     if (surface === "menu") {
       await openTextMenu(page);
@@ -956,7 +956,7 @@ for (const [surface, count, delayed] of [
     expect(getRecordedReads()).toHaveLength(0);
 
     if (surface !== "settings") await page.keyboard.press("Escape");
-    else await page.getByRole("button", { name: "完成", exact: true }).click();
+    else await page.getByRole("button", { name: "返回", exact: true }).click();
     await expect(page.getByRole(role)).toHaveCount(0);
     if (delayed) {
       await expect(page.locator('[data-slot="dialog-portal"]')).toHaveCount(0);

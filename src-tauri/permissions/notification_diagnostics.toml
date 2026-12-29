@@ -7,3 +7,8 @@ commands.allow = ["record_notification_diagnostic"]
 identifier = "allow-send-desktop-notification"
 description = "Allows the main app window to send an immediate text notification."
 commands.allow = ["send_desktop_notification"]
+
+[[permission]]
+identifier = "allow-take-notification-click"
+description = "Lets the main window consume the latest notification navigation once."
+commands.allow = ["take_notification_click"]

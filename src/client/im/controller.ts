@@ -1757,7 +1757,10 @@ export class ImController {
     if (settings.soundEnabled && toastSession && toastSession === this.snapshot.toastSession) {
       this.sounds.play({ key: getContactConversationKey(contact), message });
     }
-    if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });
+    if (settings.desktopNotification) notifyDesktop(contact.user.name, {
+      body, tag: identity,
+      target: { accountId: this.snapshot.accountId, key: getContactConversationKey(contact), messageId: getMessageId(message) },
+    });
     if (toastSession === this.snapshot.toastSession) this.contactToast(contact.user.name, body, mention);
   }
 }

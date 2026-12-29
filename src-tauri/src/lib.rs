@@ -7,6 +7,9 @@ mod login_flow;
 mod login_validation;
 #[cfg(target_os = "macos")]
 mod message_sound;
+mod notification_click;
+#[cfg(target_os = "macos")]
+mod notification_mac;
 mod notification_delivery;
 mod notification_diagnostics;
 mod runtime;
@@ -28,8 +31,9 @@ async fn weibo_logout(app: tauri::AppHandle) -> Result<(), String> {
             sounds.logout(true);
         }
     }).await;
-    #[cfg(target_os = "macos")]
     if result.is_ok() {
+        notification_click::clear(&app);
+        #[cfg(target_os = "macos")]
         if let Some(sounds) = sounds {
             sounds.logout(false);
         }
@@ -94,8 +98,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            windows_desktop::show_main(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // The single-instance plugin transfers foreground permission before this callback.
+            if let [_, url] = args.as_slice() {
+                if notification_click::activate(app, url) { return; }
+            }
+            windows_desktop::show_main(app);
         }))
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -109,6 +117,7 @@ pub fn run() {
         );
     let app = builder
         .manage(image_clipboard::ClipboardFile::default())
+        .manage(notification_click::Clicks::default())
         .manage(update::PendingUpdate::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -127,6 +136,7 @@ pub fn run() {
             message_sound_page,
             #[cfg(target_os = "macos")]
             message_sound,
+            notification_click::take_notification_click,
             notification_delivery::send_desktop_notification,
             notification_diagnostics::record_notification_diagnostic
         ])
@@ -148,6 +158,10 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Desktop startup failed; see application data directory desktop.log");
+    #[cfg(target_os = "macos")]
+    if app.try_state::<notification_click::Clicks>().is_some() {
+        notification_mac::observe_launch(app.handle().clone());
+    }
     app.run(|app, event| match event {
         #[cfg(any(windows, target_os = "macos"))]
         tauri::RunEvent::WindowEvent {
@@ -196,10 +210,6 @@ pub fn run() {
 }
 
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // The notification backend's NSUserNotificationCenter delegate omits the optional
-    // foreground-presentation callback. macOS therefore records notifications while the
-    // app is frontmost but suppresses their banners. Install that one callback before the
-    // main window can send anything; failure leaves the backend's original behavior intact.
     let _ = notification_diagnostics::enable_foreground_notification_presentation();
     let (url, owner) = if cfg!(debug_assertions) {
         // The CLI can override `build.devUrl` for a parallel instance. Reading the merged
@@ -263,6 +273,10 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     #[cfg(windows)]
     windows_desktop::install(app)?;
     window.show()?;
+    #[cfg(windows)]
+    if let [_, url] = std::env::args().collect::<Vec<_>>().as_slice() {
+        notification_click::activate(app.handle(), url);
+    }
     login::start_renewal(app.handle().clone());
     Ok(())
 }

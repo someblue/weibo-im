@@ -11,6 +11,7 @@
  */
 
 import { isDesktopApp } from "@/client/desktop/login";
+import type { ConversationKey } from "@/types/api";
 import { IMSettings } from "@/types/im";
 
 // Keep a burst bounded even if the media backend never settles. Do not queue late
@@ -154,7 +155,43 @@ const DIAGNOSTIC_RESULT_BY_FAILURE: Record<NativeFailureReason, NativeDiagnostic
   "native-error": "native_error",
 };
 
+export interface NotificationTarget {
+  accountId: string;
+  key: ConversationKey;
+  messageId: string;
+}
+
+/** Listen first, then drain a click from before mount. Never navigate from event data. */
+export function watchNotificationClicks(open: (target: NotificationTarget) => void) {
+  if (!isDesktopApp()) return;
+  let stopped = false;
+  let unlisten: (() => void) | undefined;
+  void (async () => {
+    const [{ invoke }, { listen }] = await Promise.all([
+      import("@tauri-apps/api/core"), import("@tauri-apps/api/event"),
+    ]);
+    if (stopped) return;
+    let pending = Promise.resolve();
+    const drain = () => {
+      pending = pending.then(async () => {
+        if (stopped) return;
+        const target = await invoke<NotificationTarget | null>("take_notification_click");
+        if (!stopped && target && /^(dm|group):[0-9]{1,32}$/.test(target.key) &&
+            /^[0-9]{1,32}$/.test(target.messageId)) open(target);
+      }).catch(() => {});
+    };
+    unlisten = await listen("notification-click", drain, { target: "main" });
+    if (stopped) unlisten();
+    else drain();
+  })().catch(() => {}); // Isolated QA and older hosts have no notification bridge.
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
 export interface NotificationContent {
+  target?: NotificationTarget;
   body: string;
   icon?: string;
   /** Browser-only key for collapsing repeats of the same message. */
@@ -218,7 +255,7 @@ async function sendNativeNotification(
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        invoke("send_desktop_notification", { title, body: content.body }),
+        invoke("send_desktop_notification", { title, body: content.body, ...(content.target && { target: content.target }) }),
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new NotificationBridgeTimeout()), 5_000);
         }),

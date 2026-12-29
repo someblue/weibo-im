@@ -3,7 +3,7 @@
 import React, { useState, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
-import { DEFAULT_SETTINGS } from "@/client/im/notifications";
+import { DEFAULT_SETTINGS, watchNotificationClicks, type NotificationTarget } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
@@ -42,6 +42,7 @@ export default function Home() {
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [messageJump, setMessageJump] = useState<{ key: ConversationKey; messageId: string } | null>(null);
   const [archivedJump, setArchivedJump] = useState<{ account: string; key: string; id: string } | null>(null);
+  const [notification, setNotification] = useState<NotificationTarget | null>(null);
   const messageJumpRequest = useRef(0);
   const composer = useRef<ComposerActions>(null);
   const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
@@ -68,6 +69,7 @@ export default function Home() {
   const {
     accountId,
     toastSession,
+    readVerification,
     contacts,
     contactsLoading,
     contactsError,
@@ -120,6 +122,8 @@ export default function Home() {
       .then((outcome) => {
         if (outcome.status === "ok") {
           // Discard old account requests before loading the newly verified session.
+          ++messageJumpRequest.current;
+          setNotification(null);
           sessionChanged();
           return;
         }
@@ -147,6 +151,8 @@ export default function Home() {
         return;
       }
       // Clear visible account data now, even if the next request is offline.
+      ++messageJumpRequest.current;
+      setNotification(null);
       sessionChanged(true);
     });
   }, [addToast, sessionChanged]);
@@ -159,7 +165,8 @@ export default function Home() {
   }, [accountId]);
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
   const agentConversationKey = toConversationKey(selectedKey);
-  const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
+  const handleOpenMessage = useCallback((key: ConversationKey, messageId: string) => {
+    setNotification(null);
     const request = ++messageJumpRequest.current;
     setMessageJump(null);
     void locateMessage(key, messageId).then(async outcome => {
@@ -182,6 +189,30 @@ export default function Home() {
       }
     });
   }, [accountId, addToast, locateMessage]);
+  React.useEffect(() => watchNotificationClicks(target => {
+    ++messageJumpRequest.current;
+    setNotification(target);
+  }), []);
+  const waitingForHistory = activeState.loading || activeState.loadingHistory || activeState.searchExtending;
+  React.useEffect(() => {
+    if (!notification || contactsLoading || readVerification === "checking") return;
+    if (notification.key === selectedKey && waitingForHistory) return;
+    const request = messageJumpRequest.current;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || request !== messageJumpRequest.current) return;
+      if (!toastSession || readVerification || notification.accountId !== accountId) {
+        setNotification(null);
+        return;
+      }
+      setSettingsOpen(false);
+      setRowSettings(null);
+      setArchivedJump(null);
+      handleOpenMessage(notification.key, notification.messageId);
+    });
+    return () => { cancelled = true; };
+  }, [notification, contactsLoading, readVerification, selectedKey, waitingForHistory, toastSession, accountId, handleOpenMessage]);
+
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
   return (
@@ -191,12 +222,16 @@ export default function Home() {
         contacts={contacts}
         conversationKey={agentConversationKey}
         conversationName={selectedContact?.user.name ?? null}
-        onOpenMessage={handleOpenAgentMessage}
+        onOpenMessage={handleOpenMessage}
         conversations={
           <ConversationList
             contacts={contacts}
             selectedKey={selectedKey}
-            onSelectKey={selectConversation}
+            onSelectKey={key => {
+              ++messageJumpRequest.current;
+              setNotification(null);
+              selectConversation(key);
+            }}
             onGroupSettings={openRowSettings}
             filter={filter}
             onFilterChange={setFilter}

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const listen = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 
 class FakeNotification {
   static permission: NotificationPermission = "granted";
@@ -338,4 +340,35 @@ describe("operating-system notifications", () => {
     ));
     warn.mockRestore();
   });
+});
+
+it("keeps the precise desktop click target out of the diagnostic", async () => {
+  runInDesktopShell();
+  const { sendDesktopNotification } = await import("@/client/im/notifications");
+  const target = { accountId: "uid:42", key: "dm:303" as const, messageId: "3001" };
+  await sendDesktopNotification("same", { body: "same", target });
+  expect(invoke.mock.calls[0]).toEqual(["send_desktop_notification", { title: "same", body: "same", target }]);
+  expect(invoke.mock.calls[1][1]).not.toHaveProperty("target");
+});
+
+it("pulls after subscribing, ignores event payloads and refuses malformed click targets", async () => {
+  runInDesktopShell();
+  const { watchNotificationClicks } = await import("@/client/im/notifications");
+  const open = vi.fn();
+  const remove = vi.fn();
+  listen.mockResolvedValue(remove);
+  const target = { accountId: "uid:42", key: "dm:303", messageId: "3001" };
+  invoke.mockResolvedValueOnce(target).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...target, key: "dm:303:400" })
+    .mockResolvedValueOnce({ ...target, messageId: "../123" });
+  const stop = watchNotificationClicks(open);
+  await vi.waitFor(() => expect(open).toHaveBeenCalledWith(target));
+  expect(listen).toHaveBeenCalledWith("notification-click", expect.any(Function), { target: "main" });
+  expect(listen).toHaveBeenCalledBefore(invoke);
+  const wake = listen.mock.calls[0][1];
+  for (let i = 0; i < 3; i++) wake({ payload: target });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+  expect(open).toHaveBeenCalledTimes(1);
+  stop?.();
+  expect(remove).toHaveBeenCalledOnce();
 });

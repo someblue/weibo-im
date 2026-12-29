@@ -27,7 +27,7 @@ function nativeBindings(read) {
   }
   const updated = once(lock, /name = "weibo-im"\n[^[]*\[[^\]]+\]/, block =>
     once(once(block, ' "serde_json",', ' "serde_json",\n "sha2",'),
-      ' "windows-sys 0.61.2",', ' "webview2-com",\n "windows-core 0.61.2",\n "windows-sys 0.61.2",'));
+      /( "windows",\n)? "windows-sys 0\.61\.2",/, ' "webview2-com",\n$1 "windows-core 0.61.2",\n "windows-sys 0.61.2",'));
   return { cargo, updated };
 }
 
@@ -47,6 +47,12 @@ export function generate(revision) {
   const config = JSON.parse(read("src-tauri/tauri.conf.json"));
   const windows = JSON.parse(read("src-tauri/tauri.windows.conf.json"));
   assert.equal(config.identifier, "com.someblue.weibo-im");
+  if (Object.hasOwn(windows, "plugins")) {
+    assert.deepEqual(windows.plugins, { "deep-link": { desktop: { schemes: ["weibo-im-notification"] } } });
+    // Never let an isolated NSIS install claim the production activation protocol.
+    delete windows.plugins;
+    fs.writeFileSync(join(src, "src-tauri/tauri.windows.conf.json"), JSON.stringify(windows, null, 2) + "\n");
+  }
   assert.deepEqual(Object.keys(windows), ["bundle"]);
   assert.deepEqual(Object.keys(windows.bundle).sort(), ["targets", "useLocalToolsDir", "windows"]);
   assert.deepEqual(windows.bundle.targets, ["nsis"]);

@@ -94,7 +94,7 @@ export function MessageSearch({
       role="search"
       aria-busy={searching}
       onKeyDown={handleKeyDown}
-      className="flex flex-shrink-0 flex-col border-b border-border bg-surface-raised px-4 py-2"
+      className="message-search flex flex-shrink-0 flex-col border-b border-border bg-surface-raised px-4 py-2"
     >
       <div className="flex items-center gap-2">
         <Search className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />

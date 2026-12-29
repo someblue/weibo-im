@@ -242,7 +242,8 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}
         {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending} onRemove={removeAttachment} />}
-        <ComposerEditor ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
+        <ComposerEditor accountId={accountId} groupId={conversationKey.startsWith("group:") ? conversationKey.slice(6) : undefined}
+          ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
           enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />
         <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">

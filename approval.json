@@ -1,1 +1,1 @@
-{"acceptance":"c932dda4d1e574673526d452613af8968aefa79753f633300b1b8166d08e3611","action":"publish","expires":"2026-12-30T12:52:27Z","main":"f29b8b5fc031ff833dc44b5980735a1f7024847b","manifest":"65f0c9dd9ba4390321b2f98be43831f9339ee4fe776d21f0a56d351c25a79b04","request":"2fdae2fc30322e0ae80b076ee6c7fee0b3c4675575c24d361084e62f16953e94","run":52725176753,"sha":"f29b8b5fc031ff833dc44b5980735a1f7024847b","signing":{"Windows":"unsigned-publisher","exception":"v0.5.1","macOS":"release-adhoc"},"tag":"v0.5.1"}
+{}

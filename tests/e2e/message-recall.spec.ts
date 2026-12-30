@@ -132,10 +132,11 @@ for (const state of ["expired", "rejected", "pending"]) {
   });
 }
 
-test("own summaries, local placeholders and quoted replies have no recall action", async ({ page }) => {
+test("summaries, local placeholders and other people's replies have no recall action", async ({ page }) => {
   const fixture = SYNTHETIC_MESSAGES_GROUP_101;
-  const rows = [{ id: "pending-1" }, { id: "failed-1" }, { id: "1014", summaryOnly: true },
-    { id: "1015", quote: { text: "引用", sender: "作者" } }].map((fields, index) => ({
+  const quote = { text: "引用", sender: "作者" };
+  const rows = [{ id: "pending-1", quote }, { id: "failed-1" }, { id: "1014", summaryOnly: true },
+    { id: "1015", isSelf: false, quote }].map((fields, index) => ({
     ...fixture.messages[0], isSelf: true, time: 1700000100 + index, mid: fields.id, ...fields,
   }));
   await setupDeterministicMocks(page, { messagesMap: { "101": { ...fixture, messages: rows } } });

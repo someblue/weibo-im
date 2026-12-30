@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
 
 let root: string;
@@ -19,19 +19,23 @@ function file(name: string, content = "fixture") {
 
 function discover(platform: NodeJS.Platform = "win32") {
   return discoverLocalAgents({
-    platform, bridgeDirectory: root,
+    platform, bridgeDirectory: root, applicationDirectories: [],
     searchPath: [root, path.join(root, "second")].join(path.delimiter),
   });
 }
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "npm global "));
+  vi.stubEnv("APPDATA", root);
   file("claude.mjs");
   file("codex.mjs");
   file("claude.cmd", `@ECHO off\r\n"%dp0%\\${claude.replaceAll("/", "\\")}"   %*\r\n`);
   file("codex.cmd", `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${codex.replaceAll("/", "\\")}" %*\r\n`);
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 it("pairs the npm native and Node targets with their respective bridges", () => {
   const native = file(claude);

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { vi } from "vitest";
+import * as windowsEnvironment from "@/server/acp/windows-environment";
 import * as localAgents from "@/server/acp/local-agents";
 import { acpGlobals, resetProbeCache, shutdownAllProcesses } from "@/server/acp";
 import type { EventSink } from "@/server/acp/sse";
@@ -100,6 +101,7 @@ function restoreEnv(saved: Record<string, string | undefined>): void {
 }
 
 export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
+  const registry = vi.spyOn(windowsEnvironment, "refreshWindowsEnvironment").mockResolvedValue(undefined);
   const discovery = vi.spyOn(localAgents, "discoverLocalAgents").mockReturnValue([]);
   // Canonical path: the adapter reports `process.cwd()` with symlinks resolved (`/private/tmp` on macOS).
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "weibo-im-acp-")));
@@ -155,6 +157,7 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
     cleanup: async () => {
       await shutdownAllProcesses();
       discovery.mockRestore();
+      registry.mockRestore();
       restoreEnv(saved);
       fs.rmSync(root, { recursive: true, force: true });
     },

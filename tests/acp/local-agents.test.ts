@@ -11,6 +11,7 @@ describe("local ACP Agent discovery", () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "weibo-im-acp-"));
+    vi.stubEnv("APPDATA", root);
   });
 
   afterEach(() => {
@@ -46,13 +47,15 @@ describe("local ACP Agent discovery", () => {
   it("discovers Windows native executables and ignores extensionless scripts", () => {
     const command = executable(root, "codex-acp.exe");
     executable(root, "claude-agent-acp");
-    expect(discoverLocalAgents({ searchPath: root, platform: "win32" })).toMatchObject([{ id: "codex", command }]);
+    expect(discoverLocalAgents({ searchPath: root, platform: "win32", applicationDirectories: [] })).toMatchObject([
+      { id: "codex", command },
+    ]);
   });
 
   it("uses the bundled Node to launch a Windows npm-installed ACP entry point", () => {
     const script = executable(path.join(root, "node_modules", "fake-agent"), "index.mjs");
     fs.writeFileSync(path.join(root, "codex-acp.cmd"), '"%_prog%" "%dp0%\\node_modules\\fake-agent\\index.mjs" %*');
-    expect(discoverLocalAgents({ searchPath: root, platform: "win32" })).toMatchObject([
+    expect(discoverLocalAgents({ searchPath: root, platform: "win32", applicationDirectories: [] })).toMatchObject([
       { id: "codex", command: process.execPath, args: [script] },
     ]);
   });
@@ -174,14 +177,24 @@ describe("local ACP Agent discovery", () => {
       args: ["--expose-internals", path.join(fs.realpathSync(archive), cli), "--profile", "acp"] }]);
   });
 
+  function writeDshShim(prefix: string) {
+    fs.writeFileSync(path.join(prefix, "dsh.cmd"), '"%_prog%" "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*');
+  }
+
   it("skips unrelated dsh commands and validates the npm bin declaration", () => {
+    const win = process.platform === "win32";
     const bin = path.join(root, "bin");
-    executable(root, "dsh");
-    const pkg = path.join(root, "lib/node_modules/@deepseek-ai/dsh");
+    executable(root, win ? "dsh.cmd" : "dsh");
+    const prefix = win ? bin : path.join(root, "lib");
+    const pkg = path.join(prefix, "node_modules/@deepseek-ai/dsh");
     const entry = executable(path.join(pkg, "lib"), "bin.js");
-    fs.mkdirSync(bin);
-    fs.symlinkSync(entry, path.join(bin, "dsh"));
-    const find = () => discoverLocalAgents({ platform: "darwin", homeDirectory: root,
+    if (win) {
+      writeDshShim(bin);
+    } else {
+      fs.mkdirSync(bin);
+      fs.symlinkSync(entry, path.join(bin, "dsh"));
+    }
+    const find = () => discoverLocalAgents({ platform: win ? "win32" : "darwin", homeDirectory: root,
       searchPath: [root, bin].join(path.delimiter), applicationDirectories: [], macSystemDirectories: [] });
     const manifest = path.join(pkg, "package.json");
     const meta = { name: "@deepseek-ai/dsh", version: "1", bin: { dsh: "other.js" } };
@@ -193,18 +206,19 @@ describe("local ACP Agent discovery", () => {
   });
 
   it("uses the verified AppData npm target without PATH and rejects escaped links", () => {
-    vi.stubEnv("APPDATA", root);
     const prefix = path.join(root, "npm");
     const pkg = path.join(prefix, "node_modules/@deepseek-ai/dsh");
     const entry = executable(path.join(pkg, "lib"), "bin.js");
     fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({
       name: "@deepseek-ai/dsh", version: "2", bin: { dsh: "lib/bin.js" },
     }));
-    fs.writeFileSync(path.join(prefix, "dsh.cmd"), '"%_prog%" "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*');
+    writeDshShim(prefix);
     const find = () => discoverLocalAgents({ platform: "win32", searchPath: "", applicationDirectories: [] });
     expect(find()).toMatchObject([{ command: process.execPath, args: [fs.realpathSync(entry), "--profile", "acp"] }]);
-    fs.unlinkSync(entry);
-    fs.symlinkSync(executable(root, "unrelated"), entry);
+    const outside = path.join(root, "unrelated");
+    fs.renameSync(path.dirname(entry), outside);
+    fs.symlinkSync(outside, path.dirname(entry), "junction");
+    expect(fs.statSync(entry).isFile()).toBe(true);
     expect(find()).toEqual([]);
   });
 

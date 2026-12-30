@@ -2,6 +2,7 @@ import { DEEPSEEK_ID, discoverLocalAgents } from "@/server/acp/local-agents";
 import { getAdapterSpec } from "@/server/acp/adapters";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   answerSessionPermission,
@@ -127,6 +128,7 @@ describe("ACP runtime against the fake agent", () => {
 
   it("rejects other ACP identities and uses the validated DSH entry for sessions", async () => {
     harness = setupAcpHarness();
+    fs.rmSync(path.join(harness.dataDir, "agent-profiles.json"));
     const wrong = {
       id: DEEPSEEK_ID as typeof DEEPSEEK_ID, name: "DeepSeek Harness", version: "1", command: process.execPath,
       args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")], env: {},
@@ -163,7 +165,8 @@ describe("ACP runtime against the fake agent", () => {
       expect(await listAgents(true)).toEqual([]);
       expect(fs.readFileSync(count, "utf8")).toBe("x");
       expect(warn).not.toHaveBeenCalledWith(expect.stringContaining(id));
-      fs.writeFileSync(script, `import(${JSON.stringify(path.resolve("tests/fixtures/fake-acp-agent.mjs"))})`);
+      const replacement = pathToFileURL(path.resolve("tests/fixtures/fake-acp-agent.mjs"));
+      fs.writeFileSync(script, `import(${JSON.stringify(replacement.href)})`);
       expect(await listAgents(true)).toMatchObject([{ id, available: true }]);
     } finally {
       warn.mockRestore();

@@ -1,5 +1,7 @@
 "use client";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import { favoritePattern, matchesFavorite } from "@/client/im/favorite-search";
+import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Crosshair, FileText, ImageIcon, Play, Search, Users, User, X } from "lucide-react";
 import type { Favorite } from "@/server/backup/favorites";
 import { favoritePreview } from "@/client/im/favorite-preview";
@@ -13,7 +15,7 @@ const filters = ["全部", "文本", "图片", "视频", "文件", "引用"];
 export type Browse = {
   query: string;
   kind: string;
-  anchor?: { order: string[]; index: number; top: number };
+  anchor?: { order: string[]; index: number; top: number; offset: number; sizes: VirtualItem<string>[] };
 };
 export function ReturnBar({ browse, resume, end }: { browse: Browse; resume(): void; end(): void }) {
   const label = [
@@ -24,7 +26,11 @@ export function ReturnBar({ browse, resume, end }: { browse: Browse; resume(): v
     .join(" / ");
   return (
     <div className="flex shrink-0 items-center border-b border-orange-200 bg-orange-50 px-3 text-sm text-orange-800">
-      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left" onClick={resume}>
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left"
+        onClick={resume}
+      >
         <ArrowLeft className="size-4 shrink-0" />
         <strong className="shrink-0">返回收藏消息</strong>
         {label && <span className="truncate opacity-80 @max-[23rem]/chat:hidden">· {label}</span>}
@@ -36,34 +42,53 @@ export function ReturnBar({ browse, resume, end }: { browse: Browse; resume(): v
   );
 }
 
-function Preview({ item, account }: { item: Favorite; account: string }) {
+function highlight(value: string, pattern: RegExp | null) {
+  if (!pattern) return value;
+  return value.split(pattern).map((part, index) =>
+    index % 2 ? (
+      <mark key={index} className="rounded-xs bg-amber-200 text-amber-950">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
+function Preview({ item, account, pattern }: { item: Favorite; account: string; pattern: RegExp | null }) {
   if (item.unavailable)
     return (
-      <span className="text-muted-foreground">原消息已{item.unavailable === "deleted" ? "删除" : "撤回"}</span>
+      <span className="text-muted-foreground">
+        原消息已{item.unavailable === "deleted" ? "删除" : "撤回"}
+      </span>
     );
   if (!("kind" in item)) return <span>暂时无法定位</span>;
   const cached = favoritePreview(account, item.key, item.id);
   const preview = cached?.image || item.preview;
   const seconds = cached?.seconds;
+  const extra = item.kind === "文件" ? item.text : item.filename;
   const Icon =
     item.kind === "文件" ? FileText : item.kind === "图片" ? ImageIcon : item.kind === "视频" ? Play : null;
   return (
-    <span className="flex min-w-0 items-center gap-3">
+    <span className="flex min-w-0 items-center gap-1 wrap-anywhere @min-[48rem]:gap-3">
       {preview ? (
         // eslint-disable-next-line @next/next/no-img-element -- local cache only
         <img
           src={preview}
           alt={item.kind}
           loading="lazy"
-          className="h-12 w-20 shrink-0 rounded-md object-cover"
+          className="h-10 w-10 @min-[48rem]:h-12 @min-[48rem]:w-20 shrink-0 rounded-md object-cover"
         />
       ) : (
         Icon && <Icon className="size-7 shrink-0 text-primary" />
       )}
       <span className="min-w-0">
         <span className="line-clamp-3 wrap-anywhere whitespace-pre-wrap">
-          {item.kind === "文件" ? item.filename : item.text || item.kind}
+          {highlight(item.kind === "文件" ? item.filename : item.text || item.kind, pattern)}
         </span>
+        {extra && item.filename !== item.text && pattern?.test(extra) && (
+          <small className="line-clamp-1">{highlight(extra, pattern)}</small>
+        )}
         {item.kind === "文件" && (
           <small className="text-muted-foreground">
             {item.size == null ? "本机无原件" : (item.size / 1024).toFixed(1) + " KB"}
@@ -75,7 +100,9 @@ function Preview({ item, account }: { item: Favorite; account: string }) {
           </small>
         )}
         {item.summary && (
-          <small className="line-clamp-1 border-l-2 pl-2 text-muted-foreground">{item.summary}</small>
+          <small className="line-clamp-1 wrap-anywhere border-l-2 pl-2 text-muted-foreground">
+            {highlight(item.summary, pattern)}
+          </small>
         )}
       </span>
     </span>
@@ -112,7 +139,7 @@ export function Favorites({
   const [pending, setPending] = useState(false);
   const task = useRef<AbortController | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  const anchor = useRef(browse.anchor);
+  const [anchor, setAnchor] = useState(browse.anchor);
   useLayoutEffect(() => () => task.current?.abort(), []);
   useEffect(() => {
     const abort = new AbortController();
@@ -130,54 +157,31 @@ export function Favorites({
     void refresh();
     return () => abort.abort();
   }, [account, revision, retry, updates]);
-  const match = query.trim().toLocaleLowerCase();
-  const rows =
-    items?.filter(
-      (item) =>
-        (kind === "全部" || ("kind" in item && item.kind === kind)) &&
-        [item.sender, item.name, ...("kind" in item ? [item.text, item.filename, item.summary] : [])].some(
-          (s) => s?.toLocaleLowerCase().includes(match),
-        ),
-    ) ?? [];
-  useLayoutEffect(() => {
-    const a = anchor.current,
-      el = list.current;
-    if (!items || !a || !el) return;
-    anchor.current = undefined;
-    const available = new Map(
-      Array.from(el.querySelectorAll<HTMLElement>("[data-star]"), (r) => [r.dataset.star, r]),
-    );
-    const target = [...a.order.slice(a.index), ...a.order.slice(0, a.index).reverse()]
-      .map((id) => available.get(id))
-      .find(Boolean);
-    if (target) {
-      el.scrollTop = target.offsetTop - a.top;
-      const button = target.querySelector<HTMLButtonElement>("button:not(:disabled)");
-      const frame = requestAnimationFrame(() => button?.focus({ preventScroll: true }));
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [items]);
+  const pattern = useMemo(() => favoritePattern(query), [query]);
+  const rows = useMemo(
+    () =>
+      items?.filter(
+        (item) =>
+          (kind === "全部" || ("kind" in item && item.kind === kind)) && matchesFavorite(item, pattern),
+      ) ?? [],
+    [items, kind, pattern],
+  );
   function reset(q: string, k: string) {
     task.current?.abort();
     setPending(false);
     setError("");
-    anchor.current = undefined;
+    setAnchor(undefined);
     setQuery(q);
     setKind(k);
     if (list.current) list.current.scrollTop = 0;
   }
-  async function open(item: Favorite, index: number, el: HTMLElement) {
+  async function open(item: Favorite, anchor: Browse["anchor"]) {
     if (pending) return;
-    const top = el.offsetTop - list.current!.scrollTop;
     const request = new AbortController();
     task.current = request;
     setPending(true);
     setError("");
-    const ok = await locate(
-      item,
-      { query, kind, anchor: { order: rows.map(identity), index, top } },
-      request.signal,
-    ).catch(() => false);
+    const ok = await locate(item, { query, kind, anchor }, request.signal).catch(() => false);
     if (!ok && !request.signal.aborted) {
       setPending(false);
       setError(identity(item));
@@ -208,7 +212,7 @@ export function Favorites({
               autoFocus
               type="search"
               aria-label="搜索收藏"
-              placeholder="搜索正文、文件名、发送者或会话名称"
+              placeholder="搜索正文、引用、文件名、发送者或会话名称"
               className="h-9 bg-card pl-9"
               value={query}
               onChange={(e) => reset(e.target.value, kind)}
@@ -234,13 +238,13 @@ export function Favorites({
         <div
           ref={list}
           aria-busy={pending}
-          className="relative min-h-0 flex-1 overflow-y-auto rounded-lg border bg-card"
+          className="relative min-h-0 flex-1 scroll-pt-10 overflow-y-auto [overflow-anchor:none] rounded-lg border bg-card"
         >
-          <div className="sticky top-0 hidden grid-cols-[21%_21%_1fr_11rem] bg-muted px-4 py-2 text-xs text-muted-foreground @min-[55rem]:grid">
+          <div className={columns + " sticky top-0 z-10 bg-muted py-2 text-xs text-muted-foreground"}>
             <span>所属会话</span>
             <span>发送者 / 发送时间</span>
             <span>消息内容</span>
-            <span className="text-right">操作</span>
+            <span className="col-span-2">操作</span>
           </div>
           {items && !rows.length && (
             <div className="p-8 text-center text-muted-foreground">
@@ -256,68 +260,167 @@ export function Favorites({
               )}
             </div>
           )}
-          {rows.map((item, i) => (
-            <article
-              key={identity(item)}
-              data-star={identity(item)}
-              className="grid grid-cols-[minmax(0,1fr)] items-center gap-y-2 border-b px-4 py-3 last:border-0 hover:bg-muted/50 @min-[55rem]:grid-cols-[1fr_5rem]"
-            >
-              <button
-                type="button"
-                disabled={!!item.unavailable}
-                className="grid min-w-0 grid-cols-2 items-center gap-y-2 text-left enabled:cursor-pointer @min-[55rem]:grid-cols-[25%_25%_1fr_6rem]"
-                onClick={(e) => open(item, i, e.currentTarget.parentElement!)}
-              >
-                <span className="flex min-w-0 items-center gap-2 pr-2">
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                    {item.key.startsWith("group:") ? <Users className="size-4" /> : <User className="size-4" />}
-                  </span>
-                  <span className="min-w-0">
-                    <strong title={item.name} className="block truncate">
-                      {item.name}
-                    </strong>
-                    <small className="text-muted-foreground">
-                      {item.key.startsWith("group:") ? "群聊" : "私信"}
-                    </small>
-                  </span>
-                </span>
-                <span className="min-w-0 pr-2">
-                  <span className="block truncate">{item.sender}</span>
-                  <small className="text-muted-foreground">
-                    {new Date(item.sent * 1000).toLocaleString("zh-CN", {
-                      year: "numeric",
-                      month: "numeric",
-                      day: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </small>
-                </span>
-                <span className="col-span-2 min-w-0 @min-[55rem]:col-span-1">
-                  <Preview account={account} item={item} />
-                </span>
-                {!item.unavailable && (
-                  <span className="col-span-2 flex items-center gap-1 text-xs text-primary @min-[55rem]:col-span-1 @min-[55rem]:justify-end">
-                    <Crosshair className="size-3.5" />
-                    {error === identity(item) ? "暂时无法定位 · 重试" : "定位原消息"}
-                  </span>
-                )}
-              </button>
-              <button
-                className="justify-self-end text-xs text-muted-foreground hover:text-primary"
-                onClick={() => {
-                  task.current?.abort();
-                  setPending(false);
-                  change(item.key, item.id, false);
-                }}
-              >
-                取消收藏
-              </button>
-            </article>
-          ))}
+          {items && (
+            <FavoriteRows
+              {...{ list, account, rows, pattern, anchor, open, error }}
+              cancel={(item) => {
+                task.current?.abort();
+                setPending(false);
+                change(item.key, item.id, false);
+              }}
+            />
+          )}
         </div>
         {notice}
       </section>
     </FullscreenPage>
+  );
+}
+
+// Both grids live inside the same scrollport, including its scrollbar gutter.
+// The locate button spans the first four tracks and inherits them via subgrid.
+const columns =
+  "grid items-center px-2 grid-cols-[min(17%,13rem)_min(19%,10rem)_minmax(0,1fr)_2rem_3.75rem] @min-[42rem]:grid-cols-[min(18%,13rem)_min(17%,10rem)_minmax(0,1fr)_6.25rem_3.75rem] @min-[42rem]:px-4";
+
+function FavoriteRows({
+  list,
+  account,
+  rows,
+  pattern,
+  anchor,
+  open,
+  error,
+  cancel,
+}: {
+  list: React.RefObject<HTMLDivElement | null>;
+  account: string;
+  rows: Favorite[];
+  pattern: RegExp | null;
+  anchor: Browse["anchor"];
+  open(item: Favorite, anchor: Browse["anchor"]): void;
+  error: string;
+  cancel(item: Favorite): void;
+}) {
+  const getItemKey = useCallback((i: number) => identity(rows[i]), [rows]);
+  // The virtualizer owns mutable measurements. Keep its reads local to this render.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtual = useVirtualizer<HTMLDivElement, HTMLElement, string>({
+    count: rows.length,
+    getScrollElement: () => list.current,
+    getItemKey,
+    estimateSize: () => 104,
+    overscan: 5,
+    initialMeasurementsCache: anchor?.sizes,
+    initialOffset: anchor?.offset,
+    measureElement: (element, entry) => entry?.borderBoxSize[0]?.blockSize ?? element.offsetHeight,
+  });
+  const visible = virtual.getVirtualItems();
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el || !anchor || restored.current || !visible.length) return;
+    // The collection may have changed while reading the original message.
+    const available = new Map(rows.map((item, i) => [identity(item), i]));
+    const index = [...anchor.order.slice(anchor.index), ...anchor.order.slice(0, anchor.index).reverse()]
+      .map((key) => available.get(key))
+      .find((i) => i !== undefined);
+    if (index === undefined) return;
+    const row = el.querySelector<HTMLElement>(`[data-index="${index}"]`);
+    if (!row) {
+      virtual.scrollToIndex(index, { align: "center" });
+      return;
+    }
+    restored.current = true;
+    el.scrollTop = row.offsetTop - anchor.top;
+    row.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [anchor, list, rows, virtual, visible]);
+
+  return (
+    <div
+      style={{
+        paddingTop: visible[0]?.start ?? 0,
+        paddingBottom: virtual.getTotalSize() - (visible.at(-1)?.end ?? 0),
+      }}
+    >
+      {visible.map(({ index: i }) => {
+        const item = rows[i];
+        return (
+          <article
+            key={identity(item)}
+            ref={virtual.measureElement}
+            data-index={i}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              const row = event.currentTarget;
+              const next = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
+              next?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+            }}
+            data-star={identity(item)}
+            className={columns + " border-b py-3 hover:bg-muted/50"}
+          >
+            <button
+              type="button"
+              disabled={!!item.unavailable}
+              className="col-span-4 grid min-w-0 grid-cols-subgrid items-center text-left enabled:cursor-pointer"
+              onClick={(e) =>
+                open(item, {
+                  order: rows.map(identity),
+                  index: i,
+                  top: e.currentTarget.parentElement!.offsetTop - list.current!.scrollTop,
+                  offset: list.current!.scrollTop,
+                  sizes: virtual.takeSnapshot(),
+                })
+              }
+            >
+              <span className="flex min-w-0 items-center gap-2 pr-2">
+                <span className="hidden @min-[48rem]:flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                  {item.key.startsWith("group:") ? <Users className="size-4" /> : <User className="size-4" />}
+                </span>
+                <span className="min-w-0">
+                  <strong title={item.name} className="block truncate">
+                    {highlight(item.name, pattern)}
+                  </strong>
+                  <small className="wrap-anywhere text-muted-foreground">
+                    {item.key.startsWith("group:") ? "群聊" : "私信"}
+                  </small>
+                </span>
+              </span>
+              <span className="min-w-0 pr-2">
+                <span title={item.sender} className="block truncate">
+                  {highlight(item.sender, pattern)}
+                </span>
+                <small className="wrap-anywhere text-muted-foreground">
+                  {new Date(item.sent * 1000).toLocaleString("zh-CN", {
+                    year: "numeric",
+                    month: "numeric",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </small>
+              </span>
+              <span className="min-w-0 pr-2">
+                <Preview account={account} item={item} pattern={pattern} />
+              </span>
+              {!item.unavailable && (
+                <span title="定位原消息" className="flex items-center gap-1 text-xs text-primary">
+                  {error !== identity(item) && <Crosshair className="size-3.5" />}
+                  <span className={error === identity(item) ? "wrap-anywhere" : "@max-[42rem]:sr-only"}>
+                    {error === identity(item) ? "暂时无法定位 · 重试" : "定位原消息"}
+                  </span>
+                </span>
+              )}
+            </button>
+            <button
+              className="justify-self-end whitespace-nowrap text-xs text-muted-foreground hover:text-primary"
+              onClick={() => cancel(item)}
+            >
+              取消收藏
+            </button>
+          </article>
+        );
+      })}
+    </div>
   );
 }

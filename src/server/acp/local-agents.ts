@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { deepSeekCandidates } from "./deepseek";
+import { windowsAgentPath } from "./windows-environment";
+import { acpGlobals } from "./globals";
 import type { LocalAgentProfile } from "./profiles";
 
 interface StdioAgent {
@@ -10,13 +13,10 @@ interface StdioAgent {
   executable: string;
   args: readonly string[];
   macHomeBin?: string;
-  macApp?: {
-    name: string;
-    launcher: string;
-    host: string;
-    archive: string;
-  };
 }
+
+const deepSeek = { slug: "deepseek-harness", name: "DeepSeek Harness", executable: "dsh", args: ["--profile", "acp"] } as const;
+export const DEEPSEEK_ID = `custom-detected-${deepSeek.slug}` as const;
 
 // Cursor's official installer exposes both agent and cursor-agent. Only the distinct
 // executable name is suitable for discovery, since other software can also install agent.
@@ -43,19 +43,7 @@ const STDIO_AGENTS: readonly StdioAgent[] = [
   { slug: "codebuddy-code", name: "CodeBuddy Code", executable: "codebuddy", args: ["--acp"] },
   { slug: "qoder-cn", name: "Qoder CN CLI", executable: "qodercn", args: ["--acp"] },
   { slug: "qoder", name: "Qoder CLI", executable: "qoder", args: ["--acp"] },
-  {
-    slug: "deepseek-harness",
-    name: "DeepSeek Harness",
-    executable: "dsh",
-    args: ["--profile", "acp"],
-    macApp: {
-      name: "DeepSeek Harness.app",
-      // The vendor's terminal shim dispatches the CLI using the app's own installed runtime.
-      launcher: "Contents/Resources/runtime/cli/bin/dsh",
-      host: "Contents/MacOS/DeepSeek Harness",
-      archive: "Contents/Resources/app.asar",
-    },
-  },
+  deepSeek,
 ];
 
 interface DiscoveryEnvironment {
@@ -77,22 +65,18 @@ function isAccessibleFile(filename: string, mode: number): boolean {
   }
 }
 
-function findMacAppLauncher(
-  app: NonNullable<StdioAgent["macApp"]>,
-  applicationDirectories: readonly string[],
-): string | undefined {
-  for (const directory of applicationDirectories.filter(path.isAbsolute)) {
-    const bundle = path.join(directory, app.name);
-    const launcher = path.join(bundle, app.launcher);
-    if (
-      isAccessibleFile(launcher, fs.constants.X_OK) &&
-      isAccessibleFile(path.join(bundle, app.host), fs.constants.X_OK) &&
-      isAccessibleFile(path.join(bundle, app.archive), fs.constants.R_OK)
-    ) {
-      return launcher;
-    }
+function copilotStub(file: string): boolean {
+  try {
+    const real = fs.realpathSync(file);
+    if ([file, real].some(name => /(?:^|[\\/])copilot-shim[\\/]/i.test(name))) return true;
+    const size = fs.statSync(real).size;
+    if (!size) return true;
+    if (size > 65536) return false;
+    const text = fs.readFileSync(real, "utf8");
+    return /GitHub Copilot CLI was not found|Run copilot in a terminal to install it|\bgh\s+copilot\b|\bnpx\s+(?:-y\s+)?@github\/copilot\b/i.test(text);
+  } catch {
+    return true;
   }
-  return undefined;
 }
 
 // npm installs Node CLIs as .cmd launchers. Resolve their package entry point without a shell.
@@ -138,25 +122,53 @@ function windowsNpmCli(directory: string, id: "claude" | "codex"): string | unde
 
 /** Resolves known local ACP commands without starting them or using an installer. */
 export function discoverLocalAgents({
-  searchPath = process.env.PATH ?? "",
+  searchPath = windowsAgentPath(),
   homeDirectory = os.homedir(),
   platform = process.platform,
-  applicationDirectories = ["/Applications", path.join(homeDirectory, "Applications")],
+  applicationDirectories = platform === "win32" ? [
+    acpGlobals().windows?.desktop ?? "",
+    path.join(process.env.LOCALAPPDATA ?? "", "Programs", "DeepSeek Harness"),
+    path.join(process.env.ProgramFiles ?? "", "DeepSeek Harness"),
+  ] : ["/Applications", path.join(homeDirectory, "Applications")],
   macSystemDirectories = ["/opt/homebrew/bin", "/usr/local/bin"],
   bridgeDirectory = process.env.WEIBO_IM_BRIDGE_DIR ?? path.join(process.cwd(), "dist", "acp"),
 }: DiscoveryEnvironment = {}): LocalAgentProfile[] {
   const pathDirectories = searchPath.split(path.delimiter).filter(path.isAbsolute);
-  const macDirectories = macSystemDirectories.filter(path.isAbsolute);
+  if (platform === "win32" && process.env.APPDATA && path.isAbsolute(process.env.APPDATA)) {
+    pathDirectories.push(path.join(process.env.APPDATA, "npm"));
+  }
+  const common = new Set(pathDirectories);
+  if (platform === "darwin") common.add(path.join(homeDirectory, ".local/bin"));
+  const macDirectories = platform === "darwin" ? macSystemDirectories.filter(path.isAbsolute) : [];
   const agents: LocalAgentProfile[] = [];
 
   for (const entry of STDIO_AGENTS) {
-    const directories = new Set(pathDirectories);
+    const directories = new Set(common);
     if (platform === "darwin") {
-      directories.add(path.join(homeDirectory, ".local/bin"));
       if (entry.macHomeBin && path.isAbsolute(homeDirectory)) {
         directories.add(path.join(homeDirectory, entry.macHomeBin));
       }
       for (const directory of macDirectories) directories.add(directory);
+    }
+    if (entry === deepSeek) {
+      for (const launch of deepSeekCandidates(directories, platform, applicationDirectories)) {
+        agents.push({ ...launch, id: DEEPSEEK_ID, name: entry.name, args: [...launch.args, ...entry.args] });
+      }
+      continue;
+    }
+    if (entry.executable === "copilot") {
+      // A launcher earlier on PATH must not mask a real npm or native install.
+      for (const directory of directories) {
+        const native = path.join(directory, platform === "win32" ? "copilot.exe" : "copilot");
+        const script = platform === "win32" ? windowsNodeEntry(directory, "copilot") : undefined;
+        for (const file of [native, script]) {
+          if (!file || !isAccessibleFile(file, file === native ? fs.constants.X_OK : fs.constants.R_OK) || copilotStub(file)) continue;
+          agents.push({ id: "custom-detected-github-copilot-cli", name: entry.name,
+            command: file === native ? native : process.execPath,
+            args: file === native ? [...entry.args] : [file, ...entry.args], env: {}, version: "local" });
+        }
+      }
+      continue;
     }
     let command: string | undefined;
     let nodeEntry: string | undefined;
@@ -173,9 +185,6 @@ export function discoverLocalAgents({
           break;
         }
       }
-    }
-    if (!command && platform === "darwin" && entry.macApp) {
-      command = findMacAppLauncher(entry.macApp, applicationDirectories);
     }
     const env: Record<string, string> = {};
     if (!command && entry.legacyId) {

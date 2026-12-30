@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mergeWindowsPath } from "@/server/acp/windows-environment";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAdapter } from "@/server/acp/adapters";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
 
@@ -13,6 +14,7 @@ describe("local ACP Agent discovery", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -125,7 +127,7 @@ describe("local ACP Agent discovery", () => {
     const codebuddy = executable(root, "codebuddy");
     const qodercn = executable(root, "qodercn");
     const qoder = executable(root, "qoder");
-    const deepseek = executable(root, "dsh");
+    executable(root, "dsh");
     executable(root, "workbuddy");
     executable(root, "zcode");
 
@@ -134,31 +136,93 @@ describe("local ACP Agent discovery", () => {
       { id: "custom-detected-codebuddy-code", command: codebuddy, args: ["--acp"] },
       { id: "custom-detected-qoder-cn", command: qodercn, args: ["--acp"] },
       { id: "custom-detected-qoder", command: qoder, args: ["--acp"] },
-      { id: "custom-detected-deepseek-harness", command: deepseek, args: ["--profile", "acp"] },
     ]);
   });
 
-  it("finds the complete DeepSeek desktop CLI bundle, behind an explicit PATH install", () => {
-    const applicationDirectory = path.join(root, "Applications");
-    const bundle = path.join(applicationDirectory, "DeepSeek Harness.app", "Contents");
-    const resources = path.join(bundle, "Resources");
-    const launcher = executable(path.join(resources, "runtime", "cli", "bin"), "dsh");
-    executable(path.join(bundle, "MacOS"), "DeepSeek Harness");
-    const discovery = {
-      searchPath: "",
-      homeDirectory: root,
-      platform: "darwin",
-      applicationDirectories: [applicationDirectory],
-      macSystemDirectories: [],
-    } satisfies Parameters<typeof discoverLocalAgents>[0];
-    const discoveredDeepSeek = (searchPath: string) =>
-      discoverLocalAgents({ ...discovery, searchPath })
-        .find(({ id }) => id === "custom-detected-deepseek-harness");
+  it.each(["darwin", "win32"] as const)("checks desktop package and host before launching %s Electron", platform => {
+    const win = platform === "win32";
+    const contents = win ? root : path.join(root, "DeepSeek Harness.app/Contents");
+    const host = win ? executable(contents, "DeepSeek Harness.exe") :
+      executable(path.join(contents, "MacOS"), "DeepSeek Harness");
+    const archive = executable(path.join(contents, win ? "resources" : "Resources"), "app.asar");
+    const find = () => discoverLocalAgents({ platform, homeDirectory: root, searchPath: root,
+      applicationDirectories: [root], macSystemDirectories: [] });
+    executable(root, win ? "dsh.exe" : "dsh");
+    expect(find()).toEqual([]);
+    const cli = "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js";
+    function pack(name: string) {
+      const manifest = JSON.stringify({ name, version: "1.2.3" });
+      const files: Record<string, unknown> = { "package.json": { offset: "0", size: manifest.length } };
+      let directory = files;
+      for (const part of cli.split("/").slice(0, -1)) {
+        const nested = {};
+        directory[part] = { files: nested };
+        directory = nested;
+      }
+      directory["cli.js"] = { size: 1 };
+      const index = JSON.stringify({ files });
+      const header = Buffer.alloc(16);
+      header.writeUInt32LE(8 + index.length, 4);
+      header.writeUInt32LE(index.length, 12);
+      fs.writeFileSync(archive, Buffer.concat([header, Buffer.from(index + manifest)]));
+    }
+    pack("wrong");
+    expect(find()).toEqual([]);
+    pack("@deepseek-ai/dsh-desktop");
+    expect(find()).toMatchObject([{ command: fs.realpathSync(host), version: "1.2.3",
+      env: { ELECTRON_RUN_AS_NODE: "1" },
+      args: ["--expose-internals", path.join(fs.realpathSync(archive), cli), "--profile", "acp"] }]);
+  });
 
-    const pathCommand = executable(root, "dsh");
-    expect(discoveredDeepSeek(root)?.command).toBe(pathCommand);
-    expect(discoveredDeepSeek("")).toBeUndefined();
-    fs.writeFileSync(path.join(resources, "app.asar"), "packaged runtime");
-    expect(discoveredDeepSeek("")?.command).toBe(launcher);
+  it("skips unrelated dsh commands and validates the npm bin declaration", () => {
+    const bin = path.join(root, "bin");
+    executable(root, "dsh");
+    const pkg = path.join(root, "lib/node_modules/@deepseek-ai/dsh");
+    const entry = executable(path.join(pkg, "lib"), "bin.js");
+    fs.mkdirSync(bin);
+    fs.symlinkSync(entry, path.join(bin, "dsh"));
+    const find = () => discoverLocalAgents({ platform: "darwin", homeDirectory: root,
+      searchPath: [root, bin].join(path.delimiter), applicationDirectories: [], macSystemDirectories: [] });
+    const manifest = path.join(pkg, "package.json");
+    const meta = { name: "@deepseek-ai/dsh", version: "1", bin: { dsh: "other.js" } };
+    fs.writeFileSync(manifest, JSON.stringify(meta));
+    expect(find()).toEqual([]);
+    meta.bin.dsh = "lib/bin.js";
+    fs.writeFileSync(manifest, JSON.stringify(meta));
+    expect(find()).toMatchObject([{ args: [fs.realpathSync(entry), "--profile", "acp"] }]);
+  });
+
+  it("uses the verified AppData npm target without PATH and rejects escaped links", () => {
+    vi.stubEnv("APPDATA", root);
+    const prefix = path.join(root, "npm");
+    const pkg = path.join(prefix, "node_modules/@deepseek-ai/dsh");
+    const entry = executable(path.join(pkg, "lib"), "bin.js");
+    fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({
+      name: "@deepseek-ai/dsh", version: "2", bin: { dsh: "lib/bin.js" },
+    }));
+    fs.writeFileSync(path.join(prefix, "dsh.cmd"), '"%_prog%" "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*');
+    const find = () => discoverLocalAgents({ platform: "win32", searchPath: "", applicationDirectories: [] });
+    expect(find()).toMatchObject([{ command: process.execPath, args: [fs.realpathSync(entry), "--profile", "acp"] }]);
+    fs.unlinkSync(entry);
+    fs.symlinkSync(executable(root, "unrelated"), entry);
+    expect(find()).toEqual([]);
+  });
+
+  it("combines process, machine and user directories without duplicate or relative entries", () => {
+    expect(mergeWindowsPath('C:\\Bin;.;"C:\\With Space"', "c:\\bin\\;D:\\Tools", "D:/tools;E:\\用户"))
+      .toBe("C:\\Bin;C:\\With Space;D:\\Tools;E:\\用户");
+  });
+
+  it("skips editor and install shims while preserving a real Copilot npm entry", () => {
+    const editor = path.join(root, "VS Code/bin/copilot-shim");
+    executable(editor, "copilot.exe");
+    fs.writeFileSync(executable(root, "copilot.exe"), "GitHub Copilot CLI was not found");
+    const script = executable(path.join(root, "node_modules/@github/copilot"), "npm-loader.js");
+    fs.writeFileSync(path.join(root, "copilot.cmd"), '"%dp0%\\node_modules\\@github\\copilot\\npm-loader.js" %*');
+    const find = () => discoverLocalAgents({ platform: "win32", searchPath: [editor, root].join(path.delimiter),
+      applicationDirectories: [] });
+    expect(find()).toMatchObject([{ command: process.execPath, args: [script, "--acp", "--stdio"] }]);
+    fs.writeFileSync(script, "gh copilot install");
+    expect(find()).toEqual([]);
   });
 });

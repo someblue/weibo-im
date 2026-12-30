@@ -268,7 +268,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           {mixedMedia ? bubble : <TextActionMenu trigger={bubble} text={bodyText}>
             {!recalled && canRecall(message) && (!recallStatus || recallStatus.state === "rejected") &&
               <ContextMenu.Item className={menuItemStyle} onClick={() => onRecall(getMessageId(message), false)}>
-                撤回<span aria-hidden className="text-xs text-muted-foreground">3 分钟内</span>
+                撤回
               </ContextMenu.Item>}
             {!bodyText && !recalled && <ContextMenu.Item className={menuItemStyle} onClick={() => onReply(message)}>引用回复</ContextMenu.Item>}
           </TextActionMenu>}

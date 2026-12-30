@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/weibo/recall/route";
+import { groupReplyDivider } from "@/domain/im/message-quote";
 import { canRecall, editableOriginal } from "@/domain/im/recall";
 import { toUpsert, visibleMessage } from "@/server/im/history";
 import { resetStoreForTests, upsertMessages } from "@/server/store";
@@ -54,14 +55,37 @@ for (const key of ["group:101", "dm:303"]) {
     });
   });
 
-  it(`${key} rejects wrong account, target, sender, summary, quote, attachment and notices before POST`, async () => {
+  it(`${key} recalls only the reply and restores its complete body without the quoted text`, async () => {
+    const source = { id: "44", sender_id: "303", text: "几点见？", time: 99 };
+    const reply = "三点见 [微笑]\n老地方！";
+    upsertMessages(account, key, [toUpsert(source)], 100);
+    const before = storedMessage(account, key, source.id);
+    expect(before?.isRecalled).toBe(false);
+    save(key, group
+      ? { gid: "101", content: "「" + source.text + groupReplyDivider + reply, group_chat_xinfo: { source_mid: source.id } }
+      : { recipient_id: "303", text: reply, source_msg: source, source_msg_id: source.id });
+    const info = { id: mid, recall_text: notice };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(group ? { result: true, info: { ...info, gid: "101" } } : info));
+    const response = await (await request(key)).json();
+    expect(response).toMatchObject({ state: "confirmed", message: { id: mid, kind: "recalled",
+      hasRecallArchive: true, content: reply, quote: { id: source.id, text: source.text } } });
+    expect(editableOriginal(response.message)).toBe(reply);
+    expect(canRecall(response.message)).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(Object.fromEntries(vi.mocked(fetch).mock.calls[0][1]?.body as URLSearchParams)).toEqual({
+      source: "209678993", ...(group ? { gid: "101", mid } : { id: mid }),
+    });
+    expect(storedMessage(account, key, source.id)).toEqual(before);
+  });
+
+  it(`${key} rejects wrong account, target, sender, summary, attachment and notices before POST`, async () => {
     save(key, {}, true);
     expect((await request(key)).status).toBe(400);
     save(key);
     expect((await request(key, "recall", { accountId: "uid:8" })).status).toBe(409);
     expect((await request(key, "recall", { messageId: Number(mid) })).status).toBe(400);
     for (const fields of [{ sender_id: "2" }, { from_uid: "2" }, { gid: "999" }, { media_type: 5 },
-      { type: 322 }, { sub_type: 101 }, { source_msg_id: "44" }]) {
+      { type: 322 }, { sub_type: 101 }, { source_msg_id: "44", sender_id: "2" }]) {
       save(key, fields);
       expect((await request(key)).status).toBe(400);
     }
@@ -104,8 +128,9 @@ it.each([
 it("never offers local placeholders, foreign messages or unarchived notices", () => {
   const own = { id: mid, text: "test", isSelf: true };
   for (const fields of [{ id: "pending-1" }, { id: "" }, { summaryOnly: true }, { isSelf: false },
-    { imageUrl: "image" }, { quote: { sender: "A", text: "test" } }, { isRecalled: true }]) {
+    { imageUrl: "image" }, { isRecalled: true }]) {
     expect(canRecall({ ...own, ...fields })).toBeFalsy();
+    expect(canRecall({ ...own, ...fields, quote: { sender: "A", text: "test" } })).toBeFalsy();
   }
   expect(editableOriginal({ ...own, kind: "recalled", hasRecallArchive: false })).toBeUndefined();
 });

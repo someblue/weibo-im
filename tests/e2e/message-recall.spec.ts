@@ -2,11 +2,12 @@ import { expect, test, type Page } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 import { SYNTHETIC_MESSAGES_DM_303, SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/synthetic-data";
 
-async function openChat(page: Page, group: boolean) {
+async function openChat(page: Page, group: boolean, quoted = false) {
   const fixture = group ? SYNTHETIC_MESSAGES_GROUP_101 : SYNTHETIC_MESSAGES_DM_303;
   const other = fixture.messages[0];
   const text = "三点见 [微笑]";
   const own = { ...other, id: "9007199254740993", mid: "9007199254740993", isSelf: true,
+    ...(quoted ? { quote: { id: other.id, sender: other.sender_screen_name, text: other.text } } : {}),
     text, content: text, time: other.time + 1, sender_id: "123", from_uid: "123" };
   await setupDeterministicMocks(page, { pollResponseMap: {
     "303": { accountId: fixture.accountId, conversationKey: "dm:303", newMessages: [] },
@@ -33,11 +34,13 @@ async function openChat(page: Page, group: boolean) {
   return { row, other, text, menu, open, editor, confirmed, request };
 }
 
-for (const [scale, group] of [[90, true], [100, false], [115, true], [140, false]] as const) {
-  test(`own text only, archive and restore at ${scale}%`, async ({ page }) => {
+for (const [scale, group, quoted] of [[90, true, false], [100, false, false], [115, true, true], [140, false, true]] as const) {
+  test(`recall old ${group ? "group" : "DM"} ${quoted ? "reply" : "text"}, archive and restore at ${scale}%`, async ({ page }) => {
     await page.setViewportSize({ width: 840, height: 560 });
     await page.addInitScript(percent => localStorage.setItem("weibo-im.display-scale", String(percent)), scale);
-    const { row, other, text, menu, open, editor, confirmed, request } = await openChat(page, group);
+    const { row, other, text, menu, open, editor, confirmed, request } = await openChat(page, group, quoted);
+    expect(confirmed.message.time).toBeLessThan(Date.now() / 1000 - 7 * 86400);
+    if (quoted) await expect(row.locator('[data-slot="message-quote"]')).toContainText(other.text);
     await open(other.id);
     await expect(menu).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -47,10 +50,14 @@ for (const [scale, group] of [[90, true], [100, false], [115, true], [140, false
       return route.fulfill({ json: confirmed });
     });
     await open();
+    await expect(menu).toHaveText("撤回");
     await expect(menu).toBeInViewport({ ratio: 1 });
     await menu.click();
     await expect(row.getByText("已撤回")).toBeVisible();
     await expect(row).toContainText("三点见");
+    const source = page.getByTestId("message-" + other.id);
+    await expect(source).toContainText(other.text);
+    await expect(source).not.toContainText("已撤回");
     expect(calls).toEqual([{ ...request, action: "recall" }]);
     await open();
     await expect(menu).toHaveCount(0);
@@ -60,6 +67,7 @@ for (const [scale, group] of [[90, true], [100, false], [115, true], [140, false
     await restore.click();
     await expect(editor).toBeFocused();
     await expect(editor).toContainText("三点见");
+    await expect(editor).not.toContainText(other.text);
     await editor.fill("保留已有草稿");
     const copy = row.getByRole("button", { name: "复制原文" });
     await copy.click();

@@ -25,7 +25,7 @@ async function recall(session: ServerSession, key: ConversationKey, mid: string,
       (raw.gid != null && (!isGroup || referenceId(raw.gid) !== id)) ||
       (!isGroup && raw.recipient_id != null && referenceId(raw.recipient_id) !== id) ||
       (Array.isArray(raw.att_ids) && raw.att_ids.length)) {
-    throw new InvalidParamsError("只能撤回自己已发送的普通文字");
+    throw new InvalidParamsError("只能撤回自己已发送的普通文字或引用回复");
   }
 
   let result: RecallResult = { state: "pending" };

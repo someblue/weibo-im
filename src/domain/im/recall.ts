@@ -4,7 +4,7 @@ import { classifyMessage } from "./message-kind";
 
 function ownPlainText(message: WeiboMessage) {
   const id = getMessageId(message);
-  return message.isSelf === true && !message.quote && !message.offlineAttachments?.length &&
+  return message.isSelf === true && !message.offlineAttachments?.length &&
     /^[1-9]\d{0,18}$/.test(id) && (typeof message.id !== "number" || Number.isSafeInteger(message.id)) &&
     (message.mid == null || String(message.mid) === id) &&
     isPlainText(message);

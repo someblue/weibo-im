@@ -1,4 +1,4 @@
-import { DEEPSEEK_ID } from "./deepseek";
+import { DEEPSEEK_ID } from "./local-agents";
 import { refreshWindowsEnvironment } from "./windows-environment";
 import { sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AgentDescriptor, AgentId } from "@/types/agent";

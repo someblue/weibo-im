@@ -2,10 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { LocalAgentProfile } from "./profiles";
 
-export const DEEPSEEK_ID = "custom-detected-deepseek-harness";
+type Launch = Omit<LocalAgentProfile, "id" | "name">;
 const CLI = "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js";
-const base = { id: DEEPSEEK_ID, name: "DeepSeek Harness" } as const;
-const args = ["--profile", "acp"];
 
 function installedFile(root: string, relative: string): string {
   const file = path.join(root, relative);
@@ -51,7 +49,7 @@ function desktopVersion(archive: string): string | undefined {
   }
 }
 
-function desktop(root: string, windows: boolean): LocalAgentProfile | undefined {
+function desktop(root: string, windows: boolean): Launch | undefined {
   const contents = fs.realpathSync(root);
   const command = installedFile(contents, windows ? "DeepSeek Harness.exe" : "MacOS/DeepSeek Harness");
   fs.accessSync(command, fs.constants.X_OK);
@@ -59,11 +57,11 @@ function desktop(root: string, windows: boolean): LocalAgentProfile | undefined 
   const archive = installedFile(contents, resources + "/app.asar");
   const version = desktopVersion(archive);
   if (!version) return;
-  return { ...base, version, command, args: ["--expose-internals", path.join(archive, CLI), ...args],
+  return { version, command, args: ["--expose-internals", path.join(archive, CLI)],
     env: { ELECTRON_RUN_AS_NODE: "1" } };
 }
 
-function npm(directory: string, windows: boolean): LocalAgentProfile | undefined {
+function npm(directory: string, windows: boolean): Launch | undefined {
   let command = process.execPath;
   let script: string;
   if (windows) {
@@ -94,11 +92,11 @@ function npm(directory: string, windows: boolean): LocalAgentProfile | undefined
   const root = path.dirname(path.dirname(script));
   const pkg = JSON.parse(readSmall(installedFile(root, "package.json")));
   if (pkg.name !== "@deepseek-ai/dsh" || pkg.bin?.dsh !== "lib/bin.js" || typeof pkg.version !== "string") return;
-  return { ...base, version: pkg.version, command, args: [script, ...args], env: {} };
+  return { version: pkg.version, command, args: [script], env: {} };
 }
 
 export function deepSeekCandidates(directories: Set<string>, platform: NodeJS.Platform, applications: readonly string[]) {
-  const candidates = new Map<string, LocalAgentProfile>();
+  const candidates = new Map<string, Launch>();
   const windows = platform === "win32";
   const roots = new Set(applications.filter(path.isAbsolute).map(dir =>
     windows ? dir : path.join(dir, "DeepSeek Harness.app/Contents")));

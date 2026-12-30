@@ -1,4 +1,4 @@
-import { DEEPSEEK_ID } from "./deepseek";
+import { DEEPSEEK_ID } from "./local-agents";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";

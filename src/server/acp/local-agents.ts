@@ -15,6 +15,9 @@ interface StdioAgent {
   macHomeBin?: string;
 }
 
+const deepSeek = { slug: "deepseek-harness", name: "DeepSeek Harness", executable: "dsh", args: ["--profile", "acp"] } as const;
+export const DEEPSEEK_ID = `custom-detected-${deepSeek.slug}` as const;
+
 // Cursor's official installer exposes both agent and cursor-agent. Only the distinct
 // executable name is suitable for discovery, since other software can also install agent.
 const STDIO_AGENTS: readonly StdioAgent[] = [
@@ -40,6 +43,7 @@ const STDIO_AGENTS: readonly StdioAgent[] = [
   { slug: "codebuddy-code", name: "CodeBuddy Code", executable: "codebuddy", args: ["--acp"] },
   { slug: "qoder-cn", name: "Qoder CN CLI", executable: "qodercn", args: ["--acp"] },
   { slug: "qoder", name: "Qoder CLI", executable: "qoder", args: ["--acp"] },
+  deepSeek,
 ];
 
 interface DiscoveryEnvironment {
@@ -146,6 +150,12 @@ export function discoverLocalAgents({
       }
       for (const directory of macDirectories) directories.add(directory);
     }
+    if (entry === deepSeek) {
+      for (const launch of deepSeekCandidates(directories, platform, applicationDirectories)) {
+        agents.push({ ...launch, id: DEEPSEEK_ID, name: entry.name, args: [...launch.args, ...entry.args] });
+      }
+      continue;
+    }
     if (entry.executable === "copilot") {
       // A launcher earlier on PATH must not mask a real npm or native install.
       for (const directory of directories) {
@@ -210,6 +220,5 @@ export function discoverLocalAgents({
     });
   }
 
-  for (const directory of macDirectories) common.add(directory);
-  return [...agents, ...deepSeekCandidates(common, platform, applicationDirectories)];
+  return agents;
 }

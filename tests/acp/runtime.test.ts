@@ -1,6 +1,5 @@
-import { discoverLocalAgents } from "@/server/acp/local-agents";
+import { DEEPSEEK_ID, discoverLocalAgents } from "@/server/acp/local-agents";
 import { getAdapterSpec } from "@/server/acp/adapters";
-import { DEEPSEEK_ID } from "@/server/acp/deepseek";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

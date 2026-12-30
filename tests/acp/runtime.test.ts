@@ -1,3 +1,6 @@
+import { discoverLocalAgents } from "@/server/acp/local-agents";
+import { getAdapterSpec } from "@/server/acp/adapters";
+import { DEEPSEEK_ID } from "@/server/acp/deepseek";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -121,6 +124,51 @@ describe("ACP runtime against the fake agent", () => {
       errorCode: "INVALID_PARAMS",
       statusCode: 400,
     });
+  });
+
+  it("rejects other ACP identities and uses the validated DSH entry for sessions", async () => {
+    harness = setupAcpHarness();
+    const wrong = {
+      id: DEEPSEEK_ID as typeof DEEPSEEK_ID, name: "DeepSeek Harness", version: "1", command: process.execPath,
+      args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")], env: {},
+    };
+    const valid = { ...wrong, env: { FAKE_ACP_NAME: "deepseek-harness-acp" } };
+    const find = async () => (await listAgents(true)).find(agent => agent.id === DEEPSEEK_ID);
+    expect(await find()).toBeUndefined();
+    vi.mocked(discoverLocalAgents).mockReturnValue([wrong]);
+    expect(await find()).toBeUndefined();
+    vi.mocked(discoverLocalAgents).mockReturnValue([{ ...valid, env: { ...valid.env, FAKE_ACP_AUTH_REQUIRED: "1" } }]);
+    expect(await find()).toMatchObject({ available: false, reasonCode: "AUTH_REQUIRED", reason: expect.stringContaining("需要登录") });
+    vi.mocked(discoverLocalAgents).mockReturnValue([{ ...valid, env: { FAKE_ACP_EXIT_ON_START: "1" } }]);
+    expect(await find()).toMatchObject({ available: false, reason: expect.stringContaining("连接失败") });
+    vi.mocked(discoverLocalAgents).mockReturnValue([wrong, valid]);
+    expect(await find()).toMatchObject({ available: true, configOptions: expect.any(Array) });
+    expect(getAdapterSpec(DEEPSEEK_ID)?.env).toEqual(valid.env);
+    expect((await createSession({ agentId: DEEPSEEK_ID })).session.agentId).toBe(DEEPSEEK_ID);
+  });
+
+  it("shares concurrent Copilot misses, quiets repeated refreshes and detects a replacement", async () => {
+    harness = setupAcpHarness();
+    fs.rmSync(path.join(harness.dataDir, "agent-profiles.json"));
+    const script = path.join(harness.root, "loader.cjs");
+    const count = path.join(harness.root, "starts");
+    fs.writeFileSync(script, `require("fs").appendFileSync(${JSON.stringify(count)}, "x");
+      console.error("GitHub Copilot CLI was not found"); process.exitCode = 127;`);
+    const id = "custom-detected-github-copilot-cli";
+    vi.mocked(discoverLocalAgents).mockReturnValue([{
+      id, name: "GitHub Copilot CLI", version: "1", command: process.execPath, args: [script], env: {},
+    }]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await Promise.all(Array.from({ length: 14 }, () => listAgents(true)));
+      expect(await listAgents(true)).toEqual([]);
+      expect(fs.readFileSync(count, "utf8")).toBe("x");
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining(id));
+      fs.writeFileSync(script, `import(${JSON.stringify(path.resolve("tests/fixtures/fake-acp-agent.mjs"))})`);
+      expect(await listAgents(true)).toMatchObject([{ id, available: true }]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("probes adapters, caches by adapter version, and reports auth failures", async () => {

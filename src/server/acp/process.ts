@@ -1,3 +1,4 @@
+import { DEEPSEEK_ID } from "./deepseek";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
@@ -255,7 +256,9 @@ function appendStderr(managed: ManagedProcess, chunk: string): void {
     }
     const clipped = rawLine.length > STDERR_LINE_LIMIT ? rawLine.slice(0, STDERR_LINE_LIMIT) : rawLine;
     const line = sanitizeErrorMessage(clipped);
-    console.warn(`[acp:${managed.adapter.id}] ${line}`);
+    const probingCopilot = managed.adapter.source === "detected" &&
+      managed.adapter.id === "custom-detected-github-copilot-cli" && managed.key.startsWith("probe:");
+    if (!probingCopilot) console.warn(`[acp:${managed.adapter.id}] ${line}`);
     managed.stderrTail.push(line);
     if (managed.stderrTail.length > STDERR_TAIL_LINES) {
       managed.stderrTail.splice(0, managed.stderrTail.length - STDERR_TAIL_LINES);
@@ -508,6 +511,10 @@ export async function initializeAgent(managed: ManagedProcess, timeoutMs = INITI
   );
   if (response.protocolVersion !== PROTOCOL_VERSION) {
     throw new AgentUnavailableError(`Unsupported ACP protocol version ${response.protocolVersion}`);
+  }
+  if (managed.adapter.source === "detected" && managed.adapter.id === DEEPSEEK_ID &&
+      response.agentInfo?.name !== "deepseek-harness-acp") {
+    throw new AcpError("Unexpected DeepSeek Harness ACP identity", 422, "AGENT_IDENTITY_MISMATCH");
   }
   managed.initializeResponse = response;
   return response;

@@ -1,3 +1,4 @@
+import { windowsAgentPath } from "./windows-environment";
 import fs from "node:fs";
 import path from "node:path";
 import { AgentUnavailableError } from "./errors";
@@ -133,6 +134,7 @@ export function buildChildEnvironment(
       environment[key] = value;
     }
   }
+  if (process.platform === "win32") environment.PATH = windowsAgentPath();
   Object.assign(environment, extra);
   for (const name of SECRET_VARIABLES) {
     delete environment[name];

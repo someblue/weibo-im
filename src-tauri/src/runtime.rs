@@ -82,6 +82,12 @@ impl DesktopRuntime {
         };
         // Only the provenance and the count are logged; the variables themselves stay private.
         if let Some(file) = log.as_mut() {
+            #[cfg(windows)]
+            let _ = writeln!(
+                file,
+                "Login environment: inherited Windows process environment"
+            );
+            #[cfg(unix)]
             let _ = writeln!(
                 file,
                 "Login environment: {} ({} variables)",

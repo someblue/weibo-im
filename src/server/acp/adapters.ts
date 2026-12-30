@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentId } from "@/types/agent";
+import { acpGlobals } from "./globals";
 import { discoverLocalAgents } from "./local-agents";
 import { isProfileId, readLocalAgentProfiles, type LocalAgentProfile } from "./profiles";
 
@@ -27,8 +28,12 @@ export function listAdapterSpecs(): AdapterSpec[] {
 }
 
 export function getAdapterSpec(agentId: string): AdapterSpec | null {
-  const listed = listAdapterSpecs().find((spec) => spec.id === agentId);
-  if (listed) return listed;
+  const matches = listAdapterSpecs().filter(spec => spec.id === agentId);
+  if (matches.length > 1) {
+    const preferred = acpGlobals().preferred.get(matches[0].id);
+    return matches.find(spec => resolutionFingerprint(resolveAdapter(spec)) === preferred) ?? matches[0];
+  }
+  if (matches.length) return matches[0];
   if (agentId === "claude" || agentId === "codex") {
     const installed = discoverLocalAgents().find((profile) => profile.id === agentId);
     if (installed) return { ...installed, source: "detected" };
@@ -41,15 +46,21 @@ export function isAgentId(value: unknown): value is AgentId {
 }
 
 export function resolutionFingerprint(adapter: ResolvedAdapter): string {
-  const observedPath = adapter.command;
-  let observed: fs.Stats | undefined;
-  try {
-    if (path.isAbsolute(observedPath)) observed = fs.statSync(observedPath, { throwIfNoEntry: false });
-  } catch {
-    // Launch reports the actual error if the configured executable cannot be accessed.
+  const files = [adapter.command];
+  if (adapter.source === "detected" && adapter.command === process.execPath && adapter.args[0]) {
+    files.push(adapter.args[0]);
   }
+  const stamps = files.map(file => {
+    try {
+      if (!path.isAbsolute(file)) return;
+      const stat = fs.statSync(file);
+      return [stat.ino, stat.mtimeMs, stat.size];
+    } catch {
+      // Launch reports inaccessible executables.
+    }
+  });
   return createHash("sha256")
-    .update(JSON.stringify([adapter, observed?.ino, observed?.mtimeMs]))
+    .update(JSON.stringify([adapter, stamps]))
     .digest("hex");
 }
 

@@ -1,3 +1,5 @@
+import { DEEPSEEK_ID } from "./deepseek";
+import { refreshWindowsEnvironment } from "./windows-environment";
 import { sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AgentDescriptor, AgentId } from "@/types/agent";
 import { getAdapterSpec, listAdapterSpecs, resolutionFingerprint, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
@@ -25,16 +27,37 @@ const PROBE_TTL_SECONDS = 120;
  * every server start does not accumulate empty sessions in the agent's own history.
  */
 export async function listAgents(refresh: boolean): Promise<AgentDescriptor[]> {
-  const specs = listAdapterSpecs();
-  const configured = new Set(specs.map((spec) => spec.id));
-  for (const id of acpGlobals().probes.keys()) {
-    if (!configured.has(id)) acpGlobals().probes.delete(id);
+  await refreshWindowsEnvironment(refresh);
+  const globals = acpGlobals();
+  const groups = new Map<AgentId, AdapterSpec[]>();
+  for (const spec of listAdapterSpecs()) {
+    const group = groups.get(spec.id) ?? [];
+    group.push(spec);
+    groups.set(spec.id, group);
   }
-  const descriptors = await Promise.all(specs.map((spec) => describeAgent(spec, refresh)));
-  return descriptors.filter(agent => agent.source !== "detected" || agent.available);
+  for (const id of globals.preferred.keys()) {
+    if (!groups.has(id)) globals.preferred.delete(id);
+  }
+  const active = new Set<string>();
+  const descriptors = await Promise.all([...groups.values()].map(async candidates => {
+    let failure: AgentDescriptor | undefined;
+    for (const spec of candidates) {
+      const descriptor = await describeAgent(spec, refresh, active);
+      if (descriptor.available || spec.source !== "detected") return descriptor;
+      if (spec.id === DEEPSEEK_ID && descriptor.reasonCode !== "AGENT_IDENTITY_MISMATCH") {
+        const status = descriptor.reasonCode === "AUTH_REQUIRED" ? "需要登录" : "连接失败";
+        failure ??= { ...descriptor, reason: `已找到 DeepSeek Harness，${status}：${descriptor.reason}` };
+      }
+    }
+    return failure;
+  }));
+  for (const key of globals.probes.keys()) {
+    if (!active.has(key)) globals.probes.delete(key);
+  }
+  return descriptors.filter((item): item is AgentDescriptor => !!item);
 }
 
-async function describeAgent(spec: AdapterSpec, refresh: boolean): Promise<AgentDescriptor> {
+async function describeAgent(spec: AdapterSpec, refresh: boolean, active: Set<string>): Promise<AgentDescriptor> {
   const globals = acpGlobals();
   let adapter: ResolvedAdapter;
   try {
@@ -51,28 +74,30 @@ async function describeAgent(spec: AdapterSpec, refresh: boolean): Promise<Agent
       reasonCode: error instanceof AcpError ? error.errorCode : undefined,
       probedAt: nowSeconds(),
     };
-    globals.probes.delete(spec.id);
     return descriptor;
   }
 
   const fingerprint = resolutionFingerprint(adapter);
-  const cached = globals.probes.get(spec.id);
-  if (!refresh && cached?.fingerprint === fingerprint &&
-      nowSeconds() - cached.descriptor.probedAt < PROBE_TTL_SECONDS) {
-    return cached.descriptor;
-  }
+  active.add(fingerprint);
+  const cached = globals.probes.get(fingerprint);
   const key = `probe:${spec.id}:${fingerprint}`;
   const inflight = globals.probing.get(key);
-  if (inflight) {
-    return inflight;
+  if (inflight) return inflight;
+  // Repeated forced refreshes must not relaunch a missing CLI. A replaced
+  // executable or npm entry changes the fingerprint immediately.
+  const ttl = !refresh ? PROBE_TTL_SECONDS :
+    spec.source === "detected" && spec.id === "custom-detected-github-copilot-cli" && !cached?.available ? 30 : 0;
+  if (cached && nowSeconds() - cached.probedAt < ttl) {
+    if (cached.available) globals.preferred.set(spec.id, fingerprint);
+    return cached;
   }
-  const probe = runProbe(adapter, key).finally(() => {
-    globals.probing.delete(key);
-  });
+  const probe = runProbe(adapter, key).then(descriptor => {
+    globals.probes.set(fingerprint, descriptor);
+    if (descriptor.available) globals.preferred.set(spec.id, fingerprint);
+    return descriptor;
+  }).finally(() => globals.probing.delete(key));
   globals.probing.set(key, probe);
-  const descriptor = await probe;
-  globals.probes.set(spec.id, { fingerprint, descriptor });
-  return descriptor;
+  return probe;
 }
 
 export async function optionsForAgentModel(agentId: AgentId, model: string) {
@@ -106,8 +131,9 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
   let reason: string | null = null;
   let reasonCode: string | undefined;
   try {
-    const handshakeOnly = adapter.source === "detected" && requestedModel === undefined;
-    const initialized = await initializeAgent(managed, handshakeOnly ? 8000 : undefined);
+    const deepSeek = adapter.source === "detected" && adapter.id === DEEPSEEK_ID;
+    const handshakeOnly = adapter.source === "detected" && !deepSeek && requestedModel === undefined;
+    const initialized = await initializeAgent(managed, deepSeek ? 20000 : handshakeOnly ? 8000 : undefined);
     agentVersion = initialized.agentInfo?.version ?? null;
     if (!handshakeOnly) await createAgentSession(managed, workspace);
     if (requestedModel !== undefined) {
@@ -141,6 +167,7 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
 
 export function resetProbeCache(): void {
   acpGlobals().probes.clear();
+  acpGlobals().preferred.clear();
 }
 
 function nowSeconds(): number {

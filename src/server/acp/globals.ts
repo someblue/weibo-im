@@ -9,10 +9,13 @@ import type { ManagedProcess } from "./process";
  * held. Each entry here owns a child process, so losing the map means leaking processes.
  */
 export interface AcpGlobals {
+  windows?: { machine: string; user: string; desktop: string };
+  readingWindows?: Promise<void>;
+  windowsAttempt?: number;
   /** App session id (or `probe:<agentId>`) -> the adapter process bound to it. */
   processes: Map<string, ManagedProcess>;
-  /** Agent id -> the descriptor of the last probe and the launch configuration used. */
-  probes: Map<AgentId, { fingerprint: string; descriptor: AgentDescriptor }>;
+  probes: Map<string, AgentDescriptor>;
+  preferred: Map<AgentId, string>;
   /** Launch key -> in-flight probe, so concurrent requests share one adapter spawn. */
   probing: Map<string, Promise<AgentDescriptor>>;
   /** Workspace path whose `AGENTS.md` and `CLAUDE.md` were written by this process. */
@@ -30,6 +33,7 @@ export function acpGlobals(): AcpGlobals {
     holder.__weiboImAcpGlobals__ = {
       processes: new Map(),
       probes: new Map(),
+      preferred: new Map(),
       probing: new Map(),
       preparedWorkspace: null,
       exitHookInstalled: false,

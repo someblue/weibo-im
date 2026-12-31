@@ -2,7 +2,7 @@ import { DEEPSEEK_ID } from "./local-agents";
 import { refreshWindowsEnvironment } from "./windows-environment";
 import { sanitizeErrorMessage } from "@/server/weibo/errors";
 import type { AgentDescriptor, AgentId } from "@/types/agent";
-import { getAdapterSpec, listAdapterSpecs, resolutionFingerprint, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
+import { listAdapterSpecs, resolutionFingerprint, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
 import { findConfigOption, selectOffersValue } from "./config";
 import { ensureAgentWorkspace } from "./env";
 import { AcpError, AgentUnavailableError } from "./errors";
@@ -100,26 +100,64 @@ async function describeAgent(spec: AdapterSpec, refresh: boolean, active: Set<st
   return probe;
 }
 
-export async function optionsForAgentModel(agentId: AgentId, model: string) {
-  const spec = getAdapterSpec(agentId);
-  if (!spec) throw new AgentUnavailableError("The selected Agent is unavailable");
-  const adapter = resolveAdapter(spec);
-  const key = `model-options:${agentId}:${resolutionFingerprint(adapter)}:${model}`;
-  const inflight = acpGlobals().probing;
-  let pending = inflight.get(key);
-  if (!pending) {
-    pending = runProbe(adapter, key, model).finally(() => inflight.delete(key));
-    inflight.set(key, pending);
+/** The picker needs a list of installed entries, not a background launch of every CLI. */
+export async function installedAgents(refresh: boolean): Promise<AgentDescriptor[]> {
+  await refreshWindowsEnvironment(refresh);
+  const entries = new Map<AgentId, AgentDescriptor>();
+  for (const { id, name, source, version } of listAdapterSpecs()) {
+    if (!entries.has(id)) entries.set(id, {
+      id, name, source, adapterVersion: version, agentVersion: null,
+      available: true, unchecked: true, probedAt: 0, reason: null,
+    });
   }
-  const descriptor = await pending;
-  if (!descriptor.available) {
-    throw new AcpError(descriptor.reason ?? "Failed to read the selected model options", 422,
-      descriptor.reasonCode ?? "MODEL_OPTIONS_UNAVAILABLE");
-  }
-  return descriptor.configOptions ?? [];
+  return [...entries.values()];
 }
 
-async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: string): Promise<AgentDescriptor> {
+export async function optionsForAgentModel(agentId: AgentId, model?: string, refresh = false) {
+  const globals = acpGlobals();
+  const candidates = listAdapterSpecs().filter(spec => spec.id === agentId);
+  const preferred = globals.preferred.get(agentId);
+  if (preferred) candidates.sort((a, b) =>
+    Number(resolutionFingerprint(resolveAdapter(b)) === preferred) -
+    Number(resolutionFingerprint(resolveAdapter(a)) === preferred));
+  let failure: AgentDescriptor | undefined;
+  for (const [key, cached] of globals.catalogs) {
+    if (nowSeconds() - cached.probedAt >= PROBE_TTL_SECONDS) globals.catalogs.delete(key);
+  }
+  for (const spec of candidates) {
+    const adapter = resolveAdapter(spec);
+    const launchId = resolutionFingerprint(adapter);
+    const key = "probe:" + JSON.stringify(["options", launchId, model ?? null]);
+    const cached = globals.catalogs.get(key);
+    const cooldown = agentId === "custom-detected-github-copilot-cli" && cached &&
+      !cached.available && nowSeconds() - cached.probedAt < 30;
+    let descriptor = (!refresh || cooldown) ? cached : undefined;
+    if (!descriptor) {
+      let pending = globals.probing.get(key);
+      if (!pending) {
+        globals.catalogs.delete(key);
+        pending = runProbe(adapter, key, { model }).then(result => {
+          if (result.available || agentId === "custom-detected-github-copilot-cli") globals.catalogs.set(key, result);
+          return result;
+        }).finally(() => globals.probing.delete(key));
+        globals.probing.set(key, pending);
+      }
+      descriptor = await pending;
+    }
+    if (descriptor.available) {
+      globals.preferred.set(agentId, launchId);
+      return { launchId, configOptions: descriptor.configOptions ?? [], agentVersion: descriptor.agentVersion };
+    }
+    failure ??= descriptor;
+    // Never switch installations to satisfy a specific model request.
+    if (model !== undefined) break;
+  }
+  if (!failure) throw new AgentUnavailableError("找不到这个 Agent，请重新检查安装。");
+  throw new AcpError(failure.reason ?? "无法读取模型", 422, failure.reasonCode ?? "MODEL_OPTIONS_UNAVAILABLE");
+}
+
+async function runProbe(adapter: ResolvedAdapter, key: string, catalog?: { model?: string }): Promise<AgentDescriptor> {
+  const requestedModel = catalog?.model;
   const workspace = ensureAgentWorkspace();
   const managed = spawnAgentProcess({
     key,
@@ -132,7 +170,7 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
   let reasonCode: string | undefined;
   try {
     const deepSeek = adapter.source === "detected" && adapter.id === DEEPSEEK_ID;
-    const handshakeOnly = adapter.source === "detected" && !deepSeek && requestedModel === undefined;
+    const handshakeOnly = adapter.source === "detected" && !deepSeek && !catalog;
     const initialized = await initializeAgent(managed, deepSeek ? 20000 : handshakeOnly ? 8000 : undefined);
     agentVersion = initialized.agentInfo?.version ?? null;
     if (!handshakeOnly) await createAgentSession(managed, workspace);
@@ -142,6 +180,9 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
         throw new AcpError("The selected model is no longer available from this Agent", 422, "MODEL_UNAVAILABLE");
       }
       if (option.currentValue !== requestedModel) await setConfigOption(managed, option.id, requestedModel);
+      if (findConfigOption(managed.configOptions, "model")?.currentValue !== requestedModel) {
+        throw new AcpError("模型已变化，请刷新后重选。", 422, "MODEL_UNAVAILABLE");
+      }
     }
   } catch (error: unknown) {
     reason = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
@@ -166,6 +207,7 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
 }
 
 export function resetProbeCache(): void {
+  acpGlobals().catalogs.clear();
   acpGlobals().probes.clear();
   acpGlobals().preferred.clear();
 }

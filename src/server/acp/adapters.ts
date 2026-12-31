@@ -50,6 +50,9 @@ export function resolutionFingerprint(adapter: ResolvedAdapter): string {
   if (adapter.source === "detected" && adapter.command === process.execPath && adapter.args[0]) {
     files.push(adapter.args[0]);
   }
+  for (const key of ["CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "WEIBO_IM_CODEX_NODE_ENTRY"]) {
+    if (adapter.extraEnv[key]) files.push(adapter.extraEnv[key]);
+  }
   const stamps = files.map(file => {
     try {
       if (!path.isAbsolute(file)) return;

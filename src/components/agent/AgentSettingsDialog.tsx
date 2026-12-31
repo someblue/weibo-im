@@ -110,7 +110,7 @@ function SettingsBody({ agents, onChanged }: AgentSettingsDialogProps) {
             <div className="min-w-0">
               <p className="truncate">{agent.name}</p>
               <p className="break-words text-xs text-muted-foreground">
-                {agent.available ? (agent.agentVersion ?? "可用") : (agent.reason ?? "不可用")}
+                {agent.unchecked ? "已找到" : agent.available ? (agent.agentVersion ?? "可用") : (agent.reason ?? "不可用")}
               </p>
             </div>
             {settings.agents.some((item) => item.id === agent.id) && (

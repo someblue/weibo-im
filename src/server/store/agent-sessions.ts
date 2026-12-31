@@ -69,13 +69,33 @@ export function getAgentSession(id: string): AgentSessionRecord | null {
   return record ? toRecord(record) : null;
 }
 
-export function insertAgentSession(record: AgentSessionRecord): void {
+export interface SessionSelection {
+  launchId: string;
+  model?: string;
+  effort?: string;
+}
+
+/** Kept off the public history wire shape. Legacy sessions are bound on first load. */
+export function getSessionSelection(id: string): SessionSelection | null {
+  const row = getDatabase().prepare("select launch_id, selected_model, selected_effort from agent_sessions where id = ?")
+    .get(id) as { launch_id: string | null; selected_model: string | null; selected_effort: string | null } | undefined;
+  return row?.launch_id ? {
+    launchId: row.launch_id, model: row.selected_model ?? undefined, effort: row.selected_effort ?? undefined,
+  } : null;
+}
+
+export function saveSessionSelection(id: string, selection: SessionSelection) {
+  getDatabase().prepare("update agent_sessions set launch_id=?, selected_model=?, selected_effort=? where id=?")
+    .run(selection.launchId, selection.model ?? null, selection.effort ?? null, id);
+}
+
+export function insertAgentSession(record: AgentSessionRecord, selection?: SessionSelection): void {
   getDatabase()
     .prepare(
       `insert into agent_sessions (
          id, agent_id, acp_session_id, title, cwd, model, effort,
-         conversation_key, prompt_count, created_at, updated_at
-       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         conversation_key, prompt_count, created_at, updated_at, launch_id, selected_model, selected_effort
+       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       record.id,
@@ -88,7 +108,10 @@ export function insertAgentSession(record: AgentSessionRecord): void {
       record.conversationKey,
       record.promptCount,
       record.createdAt,
-      record.updatedAt
+      record.updatedAt,
+      selection?.launchId ?? null,
+      selection?.model ?? null,
+      selection?.effort ?? null
     );
 }
 

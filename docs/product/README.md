@@ -7,7 +7,7 @@
 - [群聊提及](group-mentions.md)
 - [群聊表情回应](group-reactions.md) · 悬停点赞按钮或右键选「表态」，也适用于引用、图片、视频和文件
 - [聊天备份和恢复](../backup/README.md)
-- [本地 Agent 的发现与诊断](local-agents.md)
+- [问 Agent、首条提问前选模型与本地诊断](local-agents.md)
 
 ## 界面设计参考
 

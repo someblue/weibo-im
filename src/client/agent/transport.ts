@@ -85,17 +85,25 @@ async function request<Payload>(
 }
 
 export async function fetchAgents(refresh: boolean, options: RequestOptions = {}): Promise<AgentDescriptor[]> {
-  const body = await request<AgentsResponse>(`/agents${refresh ? "?refresh=1" : ""}`, {
+  const body = await request<AgentsResponse>(`/agents?installed=1${refresh ? "&refresh=1" : ""}`, {
     method: "GET",
     signal: options.signal,
   });
   return body.agents;
 }
 
-export async function fetchDraftModelOptions(agentId: string, model: string, options: RequestOptions = {}): Promise<AcpConfigOption[]> {
-  const path = `/agents/${encodeURIComponent(agentId)}/options?model=${encodeURIComponent(model)}`;
-  const body = await request<SetSessionConfigResponse>(path, { method: "GET", signal: options.signal });
-  return body.configOptions;
+export interface DraftCatalog {
+  configOptions: AcpConfigOption[];
+  launchId: string;
+  agentVersion: string | null;
+}
+
+export function fetchDraftModelOptions(agentId: string, model: string | undefined, options: RequestOptions & { refresh?: boolean } = {}) {
+  const params = new URLSearchParams();
+  if (model !== undefined) params.set("model", model);
+  if (options.refresh) params.set("refresh", "1");
+  const path = `/agents/${encodeURIComponent(agentId)}/options?${params}`;
+  return request<DraftCatalog & { ok: true }>(path, { method: "GET", signal: options.signal });
 }
 
 export async function fetchSessions(options: RequestOptions = {}): Promise<AgentSessionRecord[]> {

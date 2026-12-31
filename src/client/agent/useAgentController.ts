@@ -22,10 +22,11 @@ export function useAgentController(options: AgentControllerOptions & { enabled: 
 
   useEffect(() => {
     controller.configure({
+      accountId: options.accountId,
       conversationKey: options.conversationKey,
       conversationName: options.conversationName,
     });
-  }, [controller, options.conversationKey, options.conversationName]);
+  }, [controller, options.accountId, options.conversationKey, options.conversationName]);
 
   useEffect(() => {
     if (!options.enabled) {

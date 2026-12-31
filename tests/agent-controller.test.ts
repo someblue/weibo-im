@@ -48,7 +48,7 @@ function record(id: string, overrides: Partial<AgentSessionRecord> = {}): AgentS
 }
 
 function deferred<Result>() {
-  let resolve!: (result: Result) => void;
+  let resolve!: (result: Result | PromiseLike<Result>) => void;
   const promise = new Promise<Result>((settleWith) => {
     resolve = settleWith;
   });
@@ -149,6 +149,36 @@ afterEach(() => {
 });
 
 describe("agent sidebar controller", () => {
+  it("remembers only an accepted first turn for its own account and blocks removed agents", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
+    try {
+      controller.stop();
+      controller = new AgentController({ accountId: "one", conversationKey: "group:101" });
+      controller.start();
+      await settle();
+      vi.spyOn(transport, "createSession").mockResolvedValue({
+        ok: true, session: record("s3", { promptCount: 0 }), configOptions: [], busy: false,
+      });
+      controller.updateDraft("hello");
+      expect(storage.size).toBe(0);
+      await controller.submitDraft();
+      expect(storage.size).toBe(1);
+      expect(new AgentController({ accountId: "two", conversationKey: null }).getSnapshot().draftSession.agentId).toBeNull();
+      controller.stop();
+      controller = new AgentController({ accountId: "one", conversationKey: null });
+      vi.mocked(transport.fetchAgents).mockResolvedValueOnce([{ ...AGENTS[1], available: true }]);
+      controller.start();
+      await settle();
+      expect(controller.getSnapshot().draftSession.agentId).toBe("claude");
+      expect(controller.draftConfigUnavailable()).toBe(true);
+      controller.resetDraftConfig();
+      expect(controller.getSnapshot().draftSession.agentId).toBe("codex");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("loads agents and the session index on start", () => {
     const snapshot = controller.getSnapshot();
     expect(snapshot.agents.map((agent) => agent.id)).toEqual(["claude", "codex"]);
@@ -547,6 +577,95 @@ describe("agent sidebar controller", () => {
     );
   });
 
+  it("keeps a rejected first question and saves the revised choice only when accepted", async () => {
+    const write = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: write });
+    try {
+      controller.stop();
+      controller = new AgentController({ accountId: "one", conversationKey: "group:101" });
+      controller.start();
+      await settle();
+      const configOptions = (await transport.fetchSessionDetail("s3")).configOptions!;
+      vi.spyOn(transport, "createSession").mockResolvedValue({
+        ok: true, session: record("s3", { promptCount: 0 }), configOptions, busy: false,
+      });
+      vi.mocked(transport.fetchSessionDetail).mockResolvedValue({
+        ok: true, session: record("s3", { promptCount: 0 }), configOptions, busy: false,
+      });
+      vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new transport.AgentTransportError("设置已变化", 409, "CONFIG_CHANGED"));
+      controller.updateDraft("  retry me  ");
+      await controller.submitDraft();
+      expect(write).not.toHaveBeenCalled();
+      expect(controller.getSnapshot().view).toMatchObject({ draft: "  retry me  ", draftScope: [{ key: "group:101" }] });
+      vi.spyOn(transport, "setSessionConfig").mockResolvedValue(configOptions);
+      await controller.setConfig("model", "smart-1");
+      await controller.submitDraft();
+      expect(write).toHaveBeenCalledOnce();
+      expect(JSON.parse(write.mock.calls[0][1])).toEqual({ agentId: "claude", model: "smart-1", effort: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["stop", "switch", "network", "lost detail", "early error"])("preserves the first draft after %s without locking later turns", async scenario => {
+    const session = record("s3", { promptCount: 0 });
+    const pending = deferred<{ ok: true; turnId: string }>();
+    vi.mocked(transport.fetchSessions).mockResolvedValue([session, record("s1")]);
+    vi.mocked(transport.fetchSessionDetail).mockImplementation(async id => ({
+      ok: true, session: id === "s3" ? { ...session } : record(id), configOptions: [], busy: false,
+    }));
+    vi.mocked(transport.fetchAgents).mockResolvedValue([{ ...AGENTS[0], unchecked: true }]);
+    vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue({ ok: true, launchId: "launch", agentVersion: null, configOptions: [] });
+    await controller.refreshAgents(false);
+    vi.spyOn(transport, "createSession").mockResolvedValue({ ok: true, session: { ...session }, configOptions: [], busy: false });
+    vi.mocked(transport.sendPrompt).mockImplementationOnce(() => pending.promise);
+    controller.updateDraft("original question");
+    const submitting = controller.submitDraft();
+    await settle();
+    expect(controller.getSnapshot().view?.sending).toBe(true);
+    session.promptCount = 1;
+    if (scenario === "stop") {
+      controller.stop();
+      controller.start();
+    } else if (scenario === "switch") {
+      controller.selectSession("s1");
+      controller.selectSession("s3");
+    } else if (scenario === "early error") {
+      emit("s3", { type: "session_error", sessionId: "s3", turnId: "t", code: "MODEL_UNAVAILABLE", message: "retry" });
+    }
+    if (scenario === "lost detail") vi.mocked(transport.fetchSessionDetail).mockRejectedValueOnce(new Error("offline"));
+    if (scenario === "network" || scenario === "lost detail") pending.resolve(Promise.reject(new transport.AgentTransportError("offline", 0, "NETWORK_ERROR")));
+    else pending.resolve({ ok: true, turnId: "t" });
+    await submitting;
+    await settle();
+    expect(controller.getSnapshot().view).toMatchObject({ sending: false, draft: "original question", draftScope: [{ key: "group:101" }] });
+    expect(transport.sendPrompt).toHaveBeenCalledOnce();
+    if (scenario === "lost detail") {
+      vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new transport.AgentTransportError("设置已变化", 409, "CONFIG_CHANGED"));
+      await controller.send();
+      await settle();
+      expect(vi.mocked(transport.sendPrompt).mock.calls[1][1].selection?.launchId).toBe("launch");
+      expect(controller.getSnapshot().view).toMatchObject({ draft: "original question", sendError: expect.stringContaining("核对") });
+    }
+    controller.updateDraft("next");
+    await controller.send();
+    expect(vi.mocked(transport.sendPrompt).mock.calls[0][1].selection?.launchId).toBe("launch");
+    expect(vi.mocked(transport.sendPrompt).mock.calls.at(-1)?.[1].selection).toBeUndefined();
+  });
+
+  it("never submits a first turn to an unexpected agent and retains the question and scope", async () => {
+    vi.spyOn(transport, "createSession").mockResolvedValue({
+      ok: true, session: record("s3", { agentId: "codex", promptCount: 0 }), configOptions: [], busy: false,
+    });
+    controller.updateDraft("  original question  ");
+    const scope = controller.composerScope();
+    await controller.submitDraft();
+    expect(transport.sendPrompt).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toMatchObject({
+      newDraft: "  original question  ", newDraftScope: scope, createError: expect.stringContaining("问题还没发出"),
+    });
+  });
+
   it("keeps the draft and recovers via Agent defaults if a pinned option disappears", async () => {
     const model: AcpConfigOption = {
       id: "model", name: "Model", category: "model", type: "select",
@@ -589,8 +708,8 @@ describe("agent sidebar controller", () => {
     vi.mocked(transport.fetchAgents).mockResolvedValueOnce([{ ...AGENTS[0], configOptions: [model, effort("low")] }]);
     await controller.refreshAgents(true);
     controller.updateDraftSession({ effort: "low" });
-    const late = deferred<AcpConfigOption[]>();
-    const current = deferred<AcpConfigOption[]>();
+    const late = deferred<Awaited<ReturnType<typeof transport.fetchDraftModelOptions>>>();
+    const current = deferred<Awaited<ReturnType<typeof transport.fetchDraftModelOptions>>>();
     const lookup = vi.spyOn(transport, "fetchDraftModelOptions").mockImplementationOnce(() => late.promise)
       .mockImplementationOnce(() => current.promise);
 
@@ -599,11 +718,11 @@ describe("agent sidebar controller", () => {
     expect(agentModelOptions(controller.optionsForDraft()).effort).toBeUndefined();
     controller.updateDraftSession({ model: "beta" });
     expect(lookup.mock.calls[0][2]?.signal?.aborted).toBe(true);
-    current.resolve([model, effort("xhigh")]);
+    current.resolve({ ok: true, launchId: "test", agentVersion: null, configOptions: [model, effort("xhigh")] });
     await settle();
     expect(agentModelOptions(controller.optionsForDraft()).effort?.currentValue).toBe("xhigh");
 
-    late.resolve([model, effort("medium")]);
+    late.resolve({ ok: true, launchId: "test", agentVersion: null, configOptions: [model, effort("medium")] });
     await settle();
     expect(agentModelOptions(controller.optionsForDraft()).effort?.currentValue).toBe("xhigh");
   });
@@ -764,7 +883,7 @@ describe("agent sidebar controller", () => {
   it("creates a session with the panel's conversation binding and selects it", async () => {
     vi.spyOn(transport, "createSession").mockResolvedValue({
       ok: true,
-      session: record("s3", { title: null, promptCount: 0 }),
+      session: record("s3", { title: null, promptCount: 0, model: "fast-2", effort: "high" }),
       configOptions: [
         { id: "model", name: "Model", category: "model", type: "select", currentValue: "fast-2", options: [{ value: "fast-2", name: "Fast 2" }] },
       ],
@@ -781,8 +900,8 @@ describe("agent sidebar controller", () => {
     );
     expect(controller.getSnapshot().selectedId).toBe("s3");
     expect(controller.getSnapshot().composing).toBe(false);
-    // The options seen once are what the next new-session form offers.
-    expect(controller.optionsForAgent("claude")?.map((option) => option.id)).toEqual(["model"]);
+    // Live selections must not become the next draft’s defaults.
+    expect(controller.optionsForAgent("claude")).toBeNull();
   });
 
   it("switching the agent in the draft clears the model and effort of the previous one", () => {

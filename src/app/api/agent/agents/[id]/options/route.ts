@@ -10,12 +10,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   try {
     requireAgentRequestOrigin(request);
     const { id } = await context.params;
-    const model = new URL(request.url).searchParams.get("model");
-    if (!isAgentId(id) || !model?.trim() || model.length > 200) {
-      throw new InvalidParamsError("An Agent identifier and model are required");
+    const params = new URL(request.url).searchParams;
+    const model = params.get("model");
+    if (!isAgentId(id) || (model !== null && (!model.trim() || model.length > 200))) {
+      throw new InvalidParamsError("Invalid Agent or model");
     }
-    const configOptions = await optionsForAgentModel(id, model);
-    return jsonResponse({ ok: true, configOptions });
+    const catalog = await optionsForAgentModel(id, model ?? undefined, params.get("refresh") === "1");
+    return jsonResponse({ ok: true, ...catalog });
   } catch (error: unknown) {
     return toErrorResponse(error);
   }

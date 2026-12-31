@@ -79,6 +79,7 @@ function WorkspaceHandle({ panel, side, ...props }: WorkspaceHandleProps) {
 }
 
 type WorkspacePanelsProps = {
+  accountId: string;
   scale: number;
   contacts: WeiboContact[];
   conversations: ReactNode;
@@ -88,7 +89,7 @@ type WorkspacePanelsProps = {
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ accountId, scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -129,6 +130,7 @@ export default function WorkspacePanels({ scale, contacts, conversations, childr
 
   const agent = (
     <AgentPanel
+      accountId={accountId}
       contacts={contacts}
       open={agentOpen}
       onToggle={toggleAgent}

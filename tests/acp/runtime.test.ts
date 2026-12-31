@@ -1,3 +1,4 @@
+import { getSessionSelection, saveSessionSelection } from "@/server/store/agent-sessions";
 import { DEEPSEEK_ID, discoverLocalAgents } from "@/server/acp/local-agents";
 import { getAdapterSpec } from "@/server/acp/adapters";
 import fs from "node:fs";
@@ -211,6 +212,53 @@ describe("ACP runtime against the fake agent", () => {
     const [changed] = (await listAgents(false)).filter((agent) => agent.id === agentId);
     expect(changed).toMatchObject({ source: "custom", available: false, reasonCode: "AUTH_REQUIRED" });
     expect(changed.configOptions).toBeUndefined();
+  });
+
+  it("refuses creation when selecting effort silently resets the model", async () => {
+    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_RESET_MODEL: "1" } });
+    await expect(createSession({ agentId: "custom-claude", model: "smart-1", effort: "high" }))
+      .rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(acpGlobals().processes.size).toBe(0);
+    expect(Object.keys(readFakeState(harness.workspace, "custom-claude").sessions)).toEqual([]);
+  });
+
+  it("checks pinned options and launch identity again immediately before the first turn", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const { session } = await createSession({ agentId, model: "smart-1", effort: "high" });
+    const live = getLiveProcess(session.id)!;
+    const effort = option(live.configOptions, "thought_level");
+    effort.currentValue = "medium";
+    const attempt = () => promptSession(session.id, { text: "must never arrive" });
+    await expect(attempt()).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    effort.currentValue = "high";
+    configureLocalAgent(harness, { FAKE_ACP_NAME: "changed" });
+    await expect(attempt()).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(getAgentSession(session.id)?.promptCount).toBe(0);
+    expect(live.turn).toBeNull();
+  });
+
+  it("does not let another window override an in-flight first selection", async () => {
+    harness = setupAcpHarness();
+    const { session } = await createSession({ agentId: "custom-claude", model: "smart-1", effort: "high" });
+    const selection = { ...getSessionSelection(session.id)!, agentId: session.agentId };
+    await setSessionConfig(session.id, { configId: "model", value: "fast-1" });
+    await expect(promptSession(session.id, { text: "first", selection })).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(getAgentSession(session.id)?.promptCount).toBe(0);
+  });
+
+  it("blocks a replaced launch entry before replaying a historical session", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const { session } = await createSession({ agentId });
+    await promptSession(session.id, { text: "first" });
+    const live = getLiveProcess(session.id)!;
+    await waitUntil(() => live.turn === null, 5000, "turn end");
+    retireProcess(live, "closed");
+    await waitForExit(live);
+    configureLocalAgent(harness, { FAKE_ACP_NAME: "another-installation" });
+    await expect(promptSession(session.id, { text: "second" })).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(getLiveProcess(session.id)).toBeNull();
   });
 
   it("only offers genuine Codex model catalog entries and follows real effort metadata", async () => {
@@ -541,11 +589,21 @@ describe("ACP runtime against the fake agent", () => {
     retireProcess(second, "closed");
     await waitForExit(second);
 
-    updateAgentSession(session.id, { model: "retired-model", effort: "retired-effort" });
+    // A notification updating the live index cannot replace the confirmed selection.
+    updateAgentSession(session.id, { model: "fast-1", effort: "low" });
+    const again = createMemorySink();
+    void runSubscription(session.id, again.sink);
+    await again.waitFor(event => event.type === "replay_end");
+    expect(getSessionDetail(session.id).session).toMatchObject({ model: "smart-1", effort: "high" });
+    const third = getLiveProcess(session.id)!;
+    retireProcess(third, "closed");
+    await waitForExit(third);
+    saveSessionSelection(session.id, { ...getSessionSelection(session.id)!, model: "retired-model", effort: "retired-effort" });
     const fallback = createMemorySink();
     void runSubscription(session.id, fallback.sink);
     await fallback.waitFor((event) => event.type === "replay_end");
     expect(getSessionDetail(session.id).session).toMatchObject({ model: session.model, effort: session.effort });
+    await expect(promptSession(session.id, { text: "stop" })).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
     expect(fallback.events.every((event) => event.type !== "session_error")).toBe(true);
   });
 

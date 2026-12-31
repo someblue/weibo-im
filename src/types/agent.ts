@@ -13,6 +13,9 @@ export type AgentId = "claude" | "codex" | `custom-${string}` | `registry-${stri
 export type AgentSource = "custom" | "registry" | "detected";
 
 export interface AgentDescriptor {
+  /** The entry has been discovered on disk, but has not been started. */
+  unchecked?: boolean;
+  launchId?: string;
   id: AgentId;
   name: string;
   source?: AgentSource;
@@ -83,6 +86,7 @@ export interface AgentSessionsResponse {
 }
 
 export interface CreateAgentSessionRequest {
+  launchId?: string;
   agentId: AgentId;
   model?: string;
   effort?: string;
@@ -104,6 +108,8 @@ export interface ConversationReference {
 }
 
 export interface PromptRequest {
+  /** Original requester's first-turn intent, independent of concurrent session edits. */
+  selection?: { agentId: AgentId; launchId: string; model?: string; effort?: string };
   /** Explicit references for this turn. An empty list clears the previous context. */
   conversationKeys?: ConversationKey[];
   text: string;

@@ -43,7 +43,8 @@ async function selectClaude(page: Page) {
   const claude = page.getByTestId("agent-choice-custom-claude");
   await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
   await claude.click();
-  await expect(select).toHaveText("Claude Code");
+  await page.keyboard.press("Escape");
+  await expect(select).toContainText("Claude Code");
   await expect(page.getByTestId("agent-transcript")).toHaveCount(0);
 }
 

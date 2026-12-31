@@ -112,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(19);
+    expect(latestSchemaVersion()).toBe(20);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -637,6 +637,10 @@ describe("agent session index", () => {
       updatedAt: 100,
     });
 
+    const db = getDatabase();
+    db.exec("alter table agent_sessions drop column launch_id; alter table agent_sessions drop column selected_model; alter table agent_sessions drop column selected_effort; update schema_version set version=19");
+    storeGlobals().migrationVersion = 19;
+    expect(currentSchemaVersion()).toBe(20);
     expect(getAgentSession("session-1")).toEqual({
       id: "session-1",
       agentId: "claude",
@@ -680,7 +684,7 @@ describe("local favorites", () => {
       const migrate = () => {
         db.exec("update schema_version set version=" + version);
         storeGlobals().migrationVersion = version;
-        expect(currentSchemaVersion()).toBe(19);
+        expect(currentSchemaVersion()).toBe(20);
       };
       migrate();
       setFavorite(ACCOUNT, KEY, "91", true);

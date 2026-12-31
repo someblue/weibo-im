@@ -14,6 +14,7 @@ export interface AcpGlobals {
   windowsAttempt?: number;
   /** App session id (or `probe:<agentId>`) -> the adapter process bound to it. */
   processes: Map<string, ManagedProcess>;
+  catalogs: Map<string, AgentDescriptor>;
   probes: Map<string, AgentDescriptor>;
   preferred: Map<AgentId, string>;
   /** Launch key -> in-flight probe, so concurrent requests share one adapter spawn. */
@@ -32,6 +33,7 @@ export function acpGlobals(): AcpGlobals {
   if (!holder.__weiboImAcpGlobals__) {
     holder.__weiboImAcpGlobals__ = {
       processes: new Map(),
+      catalogs: new Map(),
       probes: new Map(),
       preferred: new Map(),
       probing: new Map(),

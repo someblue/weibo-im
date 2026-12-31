@@ -317,6 +317,7 @@ export default function Home() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
+        accountId={accountId}
         scale={scale}
         key={accountId}
         contacts={contacts}

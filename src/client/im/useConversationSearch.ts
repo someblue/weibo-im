@@ -1,55 +1,116 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { SearchFilter, ConversationSearchCursor, ConversationSearchPage } from "@/types/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SearchFilter, ConversationSearchPage } from "@/types/api";
 import { fetchConversationSearch, fetchSearchRevision } from "./transport";
 
 const SEARCH_DEBOUNCE_MS = 50;
 const REVISION_CHECK_MS = 1000;
+export type TailState = "idle" | "loading" | "failed";
 
-/** Only an open search watches the store. Checking the commit marker after
- * each reply coalesces writes without overlapping or starving a long scan. */
-export function useConversationSearch(accountId: string, key: string | null, open: boolean,
-  query: string, filterKey: string, filter?: SearchFilter) {
-  const [cursor, setCursor] = useState<ConversationSearchCursor | null>(null);
+// Never concatenate two revisions or request a non-advancing cursor in a loop.
+export function appendSearchPage(head: ConversationSearchPage, next: ConversationSearchPage) {
+  if (head.revision !== next.revision) throw new Error("Search changed");
+  const ids = new Set(head.hits.map((hit) => hit.messageId));
+  const extra = next.hits.filter((hit) => {
+    if (ids.has(hit.messageId)) return false;
+    ids.add(hit.messageId);
+    return true;
+  });
+  if (!extra.length || (next.next && head.next?.messageId === next.next.messageId))
+    throw new Error("Invalid cursor");
+  return { ...head, hits: head.hits.concat(extra), next: next.next };
+}
+
+export function useConversationSearch(
+  accountId: string,
+  key: string | null,
+  open: boolean,
+  query: string,
+  filterKey: string,
+  filter?: SearchFilter,
+) {
   const [retry, setRetry] = useState(0);
-  const refresh = useCallback(() => setRetry(n => n + 1), []);
-  const request = useMemo(() => open && key
-    ? { accountId, key, query: query.trim(), cursor, retry, filterKey, filter } : null,
-  [open, key, accountId, query, cursor, retry, filterKey, filter]);
-  const [result, setResult] = useState<{ request: typeof request; page: ConversationSearchPage | null }>();
+  const refresh = useCallback(() => setRetry((n) => n + 1), []);
+  const request = useMemo(
+    () => (open && key ? { accountId, key, query: query.trim(), retry, filterKey, filter } : null),
+    [open, key, accountId, query, retry, filterKey, filter],
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    page: ConversationSearchPage | null;
+    tail: TailState;
+  }>();
+  const extend = useRef<() => void>(null);
+  const loadMore = useCallback(() => extend.current?.(), []);
   if (!open && result) setResult(undefined);
 
   useEffect(() => {
     if (!request) return;
     const task = new AbortController();
-    const { accountId, key, query, cursor } = request;
-    let revision: string | undefined;
+    const { signal } = task;
+    const { accountId, key, query, filter } = request;
+    let current: ConversationSearchPage | null = null;
     let timer: number;
-    const read = async () => {
-      try {
-        if (revision && revision === await fetchSearchRevision(accountId, key, task.signal)) return;
-        if (task.signal.aborted) return;
-        const page = await fetchConversationSearch(accountId, key, query, cursor, task.signal, request.filter);
-        if (task.signal.aborted) return;
-        if (cursor && !page.hits.length) {
-          setCursor(null);
-          return;
-        }
-        revision = page.revision;
-        setResult({ request, page });
-      } catch {
-        revision = undefined;
-        if (!task.signal.aborted) setResult({ request, page: null });
-      } finally {
-        if (!task.signal.aborted) timer = window.setTimeout(read, REVISION_CHECK_MS);
+    let busy = false;
+    let queued = false;
+    let tail: TailState = "idle";
+    function publish(state: TailState) {
+      tail = state;
+      if (!signal.aborted) setResult({ request, page: current, tail });
+    }
+
+    // A single lane serializes the revision poll and all sentinel / retry events.
+    async function read(more: boolean) {
+      if (signal.aborted || (more && !current?.next)) return;
+      if (busy) {
+        if (more && tail !== "loading") queued = true;
+        return;
       }
-    };
-    timer = window.setTimeout(read, query ? SEARCH_DEBOUNCE_MS : 0);
+      busy = true;
+      window.clearTimeout(timer);
+      try {
+        if (more && current?.next) {
+          publish("loading");
+          const batch = await fetchConversationSearch(accountId, key, query, current.next, signal, filter);
+          if (signal.aborted) return;
+          if (batch.revision === current.revision) {
+            current = appendSearchPage(current, batch);
+            publish("idle");
+            return;
+          }
+        } else if (current && current.revision === (await fetchSearchRevision(accountId, key, signal))) return;
+        if (signal.aborted) return;
+        // Keep the loaded depth across a live update. Swap only a consistent snapshot.
+        const depth = current?.hits.length ?? 0;
+        let page = await fetchConversationSearch(accountId, key, query, null, signal, filter);
+        while (!signal.aborted && page.next && page.hits.length < depth) {
+          const batch = await fetchConversationSearch(accountId, key, query, page.next, signal, filter);
+          page = appendSearchPage(page, batch);
+        }
+        current = page;
+        publish("idle");
+      } catch {
+        if (signal.aborted) return;
+        if (more) publish("failed");
+        else if (!current) publish("idle");
+      } finally {
+        busy = false;
+        if (!signal.aborted) {
+          if (queued) {
+            queued = false;
+            void read(true);
+          } else timer = window.setTimeout(() => void read(false), REVISION_CHECK_MS);
+        }
+      }
+    }
+    extend.current = () => void read(true);
+    timer = window.setTimeout(() => void read(false), query ? SEARCH_DEBOUNCE_MS : 0);
     return () => {
       window.clearTimeout(timer);
+      extend.current = null;
       task.abort();
     };
   }, [request]);
 
-  const page = result?.request === request ? result.page : undefined;
-  return { page, setCursor, refresh, previous:result?.page };
+  const active = result?.request === request ? result : undefined;
+  return { page: active?.page, tail: active?.tail ?? "idle", loadMore, refresh, previous: result?.page };
 }

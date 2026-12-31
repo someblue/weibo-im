@@ -8,7 +8,7 @@ export type Visit = {
   browse: Browse;
   origin: string | null;
   archived?: boolean;
-  parked?: { pane: React.ReactNode; generation: number; top: number };
+  parked?: { pane: React.ReactNode; searchOpen: boolean; generation: number; top: number };
 };
 export function useFavorites(account: string, merging: boolean) {
   const [owner, setOwner] = useState(account);

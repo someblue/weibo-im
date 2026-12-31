@@ -25,11 +25,12 @@ export function parseImageSource(value: unknown): MessageImageSource {
 // Resolve only a single picture ID, with no durable account-derived URL cache.
 const pendingPictures = new Map<string, Promise<string>>();
 
-async function pictureUrl(pid: string, session: ServerSession): Promise<string> {
+async function pictureUrl(pid: string, session: ServerSession, beforeFetch?: () => void): Promise<string> {
   const key = `${session.accountId}\0${session.cookie}\0${pid}`;
   let pending = pendingPictures.get(key);
   if (!pending) {
     pending = withDownloadSlot(async () => {
+      beforeFetch?.();
       const url = new URL("https://api.weibo.com/webim/pic_infos.json");
       url.search = new URLSearchParams({ pids: pid, source: "209678993" }).toString();
       let response: Response;
@@ -66,17 +67,17 @@ async function pictureUrl(pid: string, session: ServerSession): Promise<string> 
   return pending;
 }
 
-export async function resolveServerImage(source: MessageImageSource, account: unknown): Promise<{ url: string; session: ServerSession }> {
+export async function resolveServerImage(source: MessageImageSource, account: unknown, beforeFetch?: () => void): Promise<{ url: string; session: ServerSession }> {
   const session = messageImageSession(account);
-  const url = source.kind === "pid" ? await pictureUrl(source.pid, session) : validateImageUrl(source.url).url.href;
+  const url = source.kind === "pid" ? await pictureUrl(source.pid, session, beforeFetch) : validateImageUrl(source.url).url.href;
   messageImageSession(account);
   return { url, session };
 }
 
 /** Preserve the original container: decoding and animation belong to the platform image renderer. */
-export async function proxyMessageImage(source: MessageImageSource, account: unknown): Promise<Response> {
-  const { url, session } = await resolveServerImage(source, account);
-  const response = await proxyImage(url, session.cookie);
+export async function proxyMessageImage(source: MessageImageSource, account: unknown, beforeFetch?: () => void): Promise<Response> {
+  const { url, session } = await resolveServerImage(source, account, beforeFetch);
+  const response = await proxyImage(url, session.cookie, beforeFetch);
   messageImageSession(account);
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "private, no-store");

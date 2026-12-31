@@ -213,7 +213,8 @@ export async function readBoundedImageBody(response: Response, maxBytes = MAX_IM
 
 async function downloadImage(
   validatedTarget: ValidatedImageTarget,
-  sessionCookie?: string | null
+  sessionCookie?: string | null,
+  beforeFetch?: () => void
 ): Promise<LoadedImage> {
   /*
    * Shared images are fetched through `upload.api.weibo.com/2/mss/msget`, and upstream answers
@@ -225,6 +226,7 @@ async function downloadImage(
   let hopsLeft = MAX_REDIRECT_HOPS;
 
   for (;;) {
+    beforeFetch?.();
     remoteResponse = await fetchImage(currentTarget, sessionCookie);
 
     if (!REDIRECT_STATUSES.has(remoteResponse.status)) {
@@ -320,7 +322,8 @@ export function localPublicImage(rawUrl: string) {
 
 export async function proxyImage(
   rawUrlString: string,
-  sessionCookie?: string | null
+  sessionCookie?: string | null,
+  beforeFetch?: () => void
 ): Promise<Response> {
   const validatedTarget = validateImageUrl(canonicalizePublicAvatarUrl(rawUrlString));
   const targetUrl = validatedTarget.url.toString();
@@ -339,6 +342,11 @@ export async function proxyImage(
     }
   }
 
+  // Background previews have an individual cancellation and credential boundary.
+  if (beforeFetch) {
+    const image = await withDownloadSlot(() => downloadImage(validatedTarget, sessionCookie, beforeFetch));
+    return responseFor(image, "BYPASS");
+  }
   const key = inFlightKey(validatedTarget, sessionCookie);
   let pending = inFlightImages.get(key);
   if (!pending) {

@@ -199,7 +199,12 @@ export class AgentController {
    * erase the message the user had just typed; `commitReplay` reconciles them instead.
    */
   private pendingPrompts = new Map<string, PendingPrompt[]>();
-  private firstTurns = new Map<string, { draft: AgentDraftSession; launchId?: string }>();
+  private firstTurns = new Map<string, {
+    draft: AgentDraftSession;
+    launchId?: string;
+    uncertain?: boolean;
+    failedTurn?: string;
+  }>();
   private sessionDrafts = new Map<string, Pick<AgentSessionView, "draft" | "draftScope">>();
   /** Counter for the local ids of pending prompts, so two sends never share an entry key. */
   private localPrompts = 0;
@@ -287,6 +292,13 @@ export class AgentController {
 
   /** Invalidates the current selection: bumps the generation, aborts requests, closes the stream. */
   private cancelSelection() {
+    const view = this.snapshot.view;
+    if (view?.sending) {
+      const first = this.firstTurns.get(view.sessionId);
+      if (first) first.uncertain = true;
+      this.patchView(view.sessionId, { sending: false });
+    }
+    if (view?.configPending) this.patchView(view.sessionId, { configPending: null });
     this.generation += 1;
     this.requests.forEach((request) => {
       request.abort();
@@ -647,6 +659,8 @@ export class AgentController {
         return;
       }
       const configPending = Boolean(this.snapshot.view?.configPending);
+      const interrupted = this.firstTurns.get(sessionId)?.uncertain;
+      if (interrupted && detail.session.promptCount > 0) this.firstTurns.delete(sessionId);
 
       // While the stream is live the event log is the authority on `busy`. Outside it — the
       // first fetch of a selection, a reconnect, a recycled process — the transcript can be
@@ -655,6 +669,7 @@ export class AgentController {
       const streamAuthoritative = this.snapshot.view?.phase === "live";
       this.patchView(sessionId, {
         record: detail.session,
+        ...(interrupted ? { sendError: "未收到发送确认。请先核对对话记录，再决定是否重发。" } : {}),
         ...(configPending ? {} : { configOptions: detail.configOptions }),
         ...(streamAuthoritative ? {} : { busy: detail.busy }),
       });
@@ -978,7 +993,10 @@ export class AgentController {
 
   private restoreFailedPrompt(sessionId: string, turnId: string) {
     const view = this.snapshot.view;
-    if (this.replay || !view || view.draft.trim()) return;
+    if (this.replay || !view) return;
+    const first = this.firstTurns.get(sessionId);
+    if (view.sending && first) first.failedTurn = turnId;
+    if (view.draft.trim()) return;
     const prompts = this.pendingFor(sessionId);
     const latest = prompts.at(-1);
     const prompt = prompts.find((item) => item.turnId === turnId)
@@ -1037,6 +1055,10 @@ export class AgentController {
       return;
     }
     const first = this.firstTurns.get(sessionId);
+    if (first) {
+      first.uncertain = false;
+      first.failedTurn = undefined;
+    }
     const selection = first?.launchId && first.draft.agentId ? {
       agentId: first.draft.agentId, launchId: first.launchId,
       model: first.draft.model ?? undefined, effort: first.draft.effort ?? undefined,
@@ -1088,9 +1110,11 @@ export class AgentController {
         return;
       }
       if (first) {
-        saveSelection(this.options.accountId, first.draft);
         this.firstTurns.delete(sessionId);
-        this.updateSessionDraft(sessionId, "", scope);
+        if (first.failedTurn !== accepted.turnId) {
+          saveSelection(this.options.accountId, first.draft);
+          this.updateSessionDraft(sessionId, "", scope);
+        }
       }
       // The server's turn id is what lets a later replay recognise this prompt and lets the
       // echo sit above the answer instead of after it.
@@ -1110,7 +1134,12 @@ export class AgentController {
       if (isAbort(error) || !current()) {
         return;
       }
-      // A refused prompt never happened: drop the echo and give the text back.
+      // No reply does not prove the service rejected the turn. Reconcile before retry.
+      if (first && (!(error instanceof transport.AgentTransportError) || !error.status || error.status >= 500)) {
+        first.uncertain = true;
+        void this.refreshDetail(sessionId);
+      }
+      // Drop the optimistic echo and give the text back.
       this.setPendingPrompts(
         sessionId,
         this.pendingFor(sessionId).filter((prompt) => prompt.id !== pending.id)

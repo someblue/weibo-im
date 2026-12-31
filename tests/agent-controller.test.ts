@@ -48,7 +48,7 @@ function record(id: string, overrides: Partial<AgentSessionRecord> = {}): AgentS
 }
 
 function deferred<Result>() {
-  let resolve!: (result: Result) => void;
+  let resolve!: (result: Result | PromiseLike<Result>) => void;
   const promise = new Promise<Result>((settleWith) => {
     resolve = settleWith;
   });
@@ -602,6 +602,44 @@ describe("agent sidebar controller", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each(["stop", "switch", "network", "early error"])("preserves the first draft after %s without locking later turns", async scenario => {
+    const session = record("s3", { promptCount: 0 });
+    const pending = deferred<{ ok: true; turnId: string }>();
+    vi.mocked(transport.fetchSessions).mockResolvedValue([session, record("s1")]);
+    vi.mocked(transport.fetchSessionDetail).mockImplementation(async id => ({
+      ok: true, session: id === "s3" ? { ...session } : record(id), configOptions: [], busy: false,
+    }));
+    vi.mocked(transport.fetchAgents).mockResolvedValue([{ ...AGENTS[0], unchecked: true }]);
+    vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue({ ok: true, launchId: "launch", agentVersion: null, configOptions: [] });
+    await controller.refreshAgents(false);
+    vi.spyOn(transport, "createSession").mockResolvedValue({ ok: true, session: { ...session }, configOptions: [], busy: false });
+    vi.mocked(transport.sendPrompt).mockImplementationOnce(() => pending.promise);
+    controller.updateDraft("original question");
+    const submitting = controller.submitDraft();
+    await settle();
+    expect(controller.getSnapshot().view?.sending).toBe(true);
+    session.promptCount = 1;
+    if (scenario === "stop") {
+      controller.stop();
+      controller.start();
+    } else if (scenario === "switch") {
+      controller.selectSession("s1");
+      controller.selectSession("s3");
+    } else if (scenario === "early error") {
+      emit("s3", { type: "session_error", sessionId: "s3", turnId: "t", code: "MODEL_UNAVAILABLE", message: "retry" });
+    }
+    if (scenario === "network") pending.resolve(Promise.reject(new transport.AgentTransportError("offline", 0, "NETWORK_ERROR")));
+    else pending.resolve({ ok: true, turnId: "t" });
+    await submitting;
+    await settle();
+    expect(controller.getSnapshot().view).toMatchObject({ sending: false, draft: "original question", draftScope: [{ key: "group:101" }] });
+    expect(transport.sendPrompt).toHaveBeenCalledOnce();
+    controller.updateDraft("next");
+    await controller.send();
+    expect(vi.mocked(transport.sendPrompt).mock.calls[0][1].selection?.launchId).toBe("launch");
+    expect(vi.mocked(transport.sendPrompt).mock.calls[1][1].selection).toBeUndefined();
   });
 
   it("never submits a first turn to an unexpected agent and retains the question and scope", async () => {

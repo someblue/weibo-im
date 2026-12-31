@@ -396,7 +396,7 @@ test("four green manifests alone cannot stand in for the release matrix", t => {
 function recordServices(dir, meta, rows) {
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
-      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 19, ports: [52001, 52002],
+      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 20, ports: [52001, 52002],
       whoami: "exit 4 SESSION_MISSING", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
       isolatedStoreProbe: true, survivorRechecked: true, cleanedPair: true };
     assert.throws(() => record(dir, row, meta, { state: "pass", evidence: { ...evidence, extra: "sentinel" } }), /服务/);
@@ -414,7 +414,7 @@ function complete(t, id) {
     const file = join(folder, row.key + ".json");
     const good = load(file), { evidence } = good;
     for (const bad of [ ...Object.keys(evidence).map(k => ({ [k]: undefined })), { ports: [55000, 55000] },
-      { ports: [43183, 51000] }, { schema: 0 }, { schema: 18 }, { schema: 20 }, { schema: "19" },
+      { ports: [43183, 51000] }, { schema: 0 }, { schema: 19 }, { schema: 21 }, { schema: "20" },
       { crossTargetRefused: false }, { cleanedPair: 1 },
       { whoami: "exit 0" }, { run: "other" }, { buildId: "stale-build" }]) {
       put(file, { ...good, evidence: { ...evidence, ...bad } });

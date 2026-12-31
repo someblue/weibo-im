@@ -88,7 +88,10 @@ create table sync_state (
 
 create table agent_sessions (
   id                text primary key,           -- app-side uuid
-  agent_id          text not null,              -- claude | codex
+  agent_id          text not null,
+  launch_id         text,                       -- v20 会话绑定的启动指纹
+  selected_model    text,                       -- 用户明确选择，独立于实时 model
+  selected_effort   text,
   acp_session_id    text not null,
   title             text,
   cwd               text not null,
@@ -215,7 +218,7 @@ exec node "$directory/cli.cjs" "$@"
 
 - #171 更新 D7、D9。新对话只列出本机入口，手动配置优先。原诊断接口保持独立，普通自动发现只握手，DeepSeek、手动配置及旧 registry 配置做完整探测。侧栏只对选中项启动临时会话。能力来自 `session/new` 返回的 `configOptions`，按类别和兼容 ID 识别模型与思考档位，分组展平并保留组名。搜索仅在当前目录本地过滤。
 - 目录按启动配置和入口文件指纹、模型值在服务进程内缓存 120 秒，相同请求合并。手动刷新跳过结果缓存，Copilot 保留失败冷却。控制器取消旧查询并丢弃迟到结果。探测不传问题或聊天上下文，不写会话索引。
-- 新建时核对目录的启动指纹，保留 Agent 原生模式，先设置显式模型，再从新选项里校验并设置思考程度。最终值一致才写入索引。独立保留期望值，配置通知不能覆盖它。开轮前再校验入口和实时选项，配置变更与发送互斥。设置不符不调用 `session/prompt`。已有会话只能修改自身选项。
+- 新建时核对目录的启动指纹，保留 Agent 原生模式，先设置显式模型，再从新选项里校验并设置思考程度。最终值一致才写入索引。v20 在 agent_sessions 增加三列，独立保留入口和明确选择，配置通知不能覆盖它们。旧会话没有历史指纹，在首次成功加载时绑定。新会话重连时先核对入口再启动进程，恢复失败仍可阅读记录，用户重选前不能用回退值发问。首轮请求带发起窗口的 selection，防止另一个窗口在建会话后更改模型。开轮前再校验入口和实时选项，配置变更与发送互斥。设置不符不调用 `session/prompt`。已有会话只能修改自身选项。
 - 新对话偏好按微博账号键写入本机 WebView 的 localStorage，仅首轮提交获确认后写入，不进入 SQLite 或聊天备份。跟随默认的选项记为 null。恢复时重新核验，缺项需用户重选或明确恢复默认。
 - 权限请求沿用当前会话的交互授权，非活动回合的请求取消。
 - 历史会话：`prompt_count = 0` 的会话在进程退出（关闭或空闲回收）时删除索引；打开历史会话即拉起进程并 `session/load`，回放通过 SSE 转发；load 失败时发 `session_error`，UI 提供"新建会话"。

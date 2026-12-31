@@ -243,6 +243,14 @@ const MIGRATIONS: Migration[] = [
           and m.quote_source_id=old.message_id);
     end;`);
   },
+  // Keep the user's intent separate from the live values reported by the adapter.
+  (db) => {
+    const columns = db.prepare("pragma table_info(agent_sessions)").all().map(row => row.name);
+    if (!columns.length) return;
+    for (const column of ["launch_id", "selected_model", "selected_effort"]) {
+      if (!columns.includes(column)) db.exec(`alter table agent_sessions add column ${column} text`);
+    }
+  },
 ];
 
 export function resolveDatabasePath(): string {

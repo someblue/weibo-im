@@ -1,3 +1,4 @@
+import type { SessionSelection } from "@/server/store/agent-sessions";
 import { DEEPSEEK_ID } from "./local-agents";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -82,7 +83,7 @@ export interface ManagedProcess {
   sessionId: string;
   adapter: ResolvedAdapter;
   /** Independent of the mutable session index and incoming config notifications. */
-  expected?: { launchId: string; model?: string; effort?: string };
+  expected?: SessionSelection;
   changingConfig?: boolean;
   child: ChildProcess;
   connection: acp.ClientConnection;

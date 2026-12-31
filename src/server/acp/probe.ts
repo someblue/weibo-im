@@ -127,7 +127,7 @@ export async function optionsForAgentModel(agentId: AgentId, model?: string, ref
   for (const spec of candidates) {
     const adapter = resolveAdapter(spec);
     const launchId = resolutionFingerprint(adapter);
-    const key = JSON.stringify(["options", launchId, model ?? null]);
+    const key = "probe:" + JSON.stringify(["options", launchId, model ?? null]);
     const cached = globals.catalogs.get(key);
     const cooldown = agentId === "custom-detected-github-copilot-cli" && cached &&
       !cached.available && nowSeconds() - cached.probedAt < 30;

@@ -108,6 +108,8 @@ export interface ConversationReference {
 }
 
 export interface PromptRequest {
+  /** Original requester's first-turn intent, independent of concurrent session edits. */
+  selection?: { agentId: AgentId; launchId: string; model?: string; effort?: string };
   /** Explicit references for this turn. An empty list clears the previous context. */
   conversationKeys?: ConversationKey[];
   text: string;

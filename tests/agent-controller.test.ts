@@ -577,6 +577,33 @@ describe("agent sidebar controller", () => {
     );
   });
 
+  it("keeps a rejected first question and saves the revised choice only when accepted", async () => {
+    const write = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: write });
+    try {
+      controller.stop();
+      controller = new AgentController({ accountId: "one", conversationKey: "group:101" });
+      controller.start();
+      await settle();
+      const configOptions = (await transport.fetchSessionDetail("s3")).configOptions!;
+      vi.spyOn(transport, "createSession").mockResolvedValue({
+        ok: true, session: record("s3", { promptCount: 0 }), configOptions, busy: false,
+      });
+      vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new transport.AgentTransportError("设置已变化", 409, "CONFIG_CHANGED"));
+      controller.updateDraft("  retry me  ");
+      await controller.submitDraft();
+      expect(write).not.toHaveBeenCalled();
+      expect(controller.getSnapshot().view).toMatchObject({ draft: "  retry me  ", draftScope: [{ key: "group:101" }] });
+      vi.spyOn(transport, "setSessionConfig").mockResolvedValue(configOptions);
+      await controller.setConfig("model", "smart-1");
+      await controller.submitDraft();
+      expect(write).toHaveBeenCalledOnce();
+      expect(JSON.parse(write.mock.calls[0][1])).toEqual({ agentId: "claude", model: "smart-1", effort: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("never submits a first turn to an unexpected agent and retains the question and scope", async () => {
     vi.spyOn(transport, "createSession").mockResolvedValue({
       ok: true, session: record("s3", { agentId: "codex", promptCount: 0 }), configOptions: [], busy: false,

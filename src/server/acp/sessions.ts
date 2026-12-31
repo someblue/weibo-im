@@ -1,3 +1,4 @@
+import { getSessionSelection, saveSessionSelection } from "@/server/store/agent-sessions";
 import { randomUUID } from "node:crypto";
 import {
   deleteAgentSession,
@@ -200,6 +201,9 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
   }
   const adapter = requireAdapter(record.agentId);
   const launchId = resolutionFingerprint(adapter);
+  const saved = getSessionSelection(record.id);
+  if (saved && saved.launchId !== launchId) throw changed();
+  const expected = saved ?? { launchId, model: record.model ?? undefined, effort: record.effort ?? undefined };
   // Rewrites AGENTS.md when this server process has not done so yet; the session keeps its cwd.
   ensureAgentWorkspace();
   const managed = spawnAgentProcess({
@@ -213,8 +217,11 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
     try {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
-      await restoreSessionConfig(managed, record);
-      managed.expected = { launchId, model: record.model ?? undefined, effort: record.effort ?? undefined };
+      managed.expected = expected;
+      if (!saved) saveSessionSelection(record.id, expected);
+      await restoreSessionConfig(managed, {
+        ...record, model: expected.model ?? record.model, effort: expected.effort ?? record.effort,
+      });
       markReady(managed);
       recordCurrentConfig(managed);
     } catch (error: unknown) {
@@ -277,7 +284,7 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
     createdAt: now,
     updatedAt: now,
   };
-  insertAgentSession(record);
+  insertAgentSession(record, managed.expected);
   markReady(managed);
   return { ok: true, session: record, configOptions: managed.configOptions, busy: false };
 }
@@ -318,6 +325,10 @@ export async function promptSession(id: string, input: PromptRequest): Promise<{
   const record = requireSession(id);
 
   assertSelection(managed, record.agentId);
+  const requested = input.selection;
+  if (requested && (record.promptCount !== 0 || record.agentId !== requested.agentId ||
+      managed.expected?.launchId !== requested.launchId ||
+      managed.expected.model !== requested.model || managed.expected.effort !== requested.effort)) throw changed();
   const effectiveKey: ConversationKey | null =
     input.conversationKeys !== undefined ? input.conversationKeys[0] ?? null :
       input.conversationKey === undefined ? record.conversationKey : input.conversationKey;
@@ -399,6 +410,7 @@ export async function setSessionConfig(
           managed.expected.model = currentSelectValue(options, "model") ?? undefined;
           managed.expected.effort = undefined;
         } else managed.expected.effort = currentSelectValue(options, "effort") ?? undefined;
+        saveSessionSelection(id, managed.expected);
       }
     }
   } finally {

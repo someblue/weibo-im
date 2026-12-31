@@ -199,6 +199,7 @@ export class AgentController {
    * erase the message the user had just typed; `commitReplay` reconciles them instead.
    */
   private pendingPrompts = new Map<string, PendingPrompt[]>();
+  private firstTurns = new Map<string, { draft: AgentDraftSession; launchId?: string }>();
   private sessionDrafts = new Map<string, Pick<AgentSessionView, "draft" | "draftScope">>();
   /** Counter for the local ids of pending prompts, so two sends never share an entry key. */
   private localPrompts = 0;
@@ -406,6 +407,7 @@ export class AgentController {
       // The session is gone from the server; its unlogged prompts have nowhere left to go.
       this.pendingPrompts.delete(sessionId);
       this.sessionDrafts.delete(sessionId);
+    this.firstTurns.delete(sessionId);
     }
     const { view } = this.snapshot;
     if (view?.record?.promptCount === 0 && view.draft && !this.snapshot.newDraft) {
@@ -1013,6 +1015,7 @@ export class AgentController {
     const { draftSession } = this.snapshot;
     if (!newDraft.trim() || !this.canSubmitDraft()) return;
     const scope = this.composerScope();
+    const launchId = this.snapshot.agents.find(agent => agent.id === draftSession.agentId)?.launchId;
     const sessionId = await this.createSession(scope);
     if (!sessionId || this.snapshot.selectedId !== sessionId || this.snapshot.composing) {
       return;
@@ -1023,15 +1026,21 @@ export class AgentController {
     }
     this.publish({ newDraft: "", newDraftScope: null });
     this.updateSessionDraft(sessionId, newDraft, scope);
-    await this.send(draftSession);
+    this.firstTurns.set(sessionId, { draft: draftSession, launchId });
+    await this.send();
   };
 
-  send = async (firstSelection?: AgentDraftSession) => {
+  send = async () => {
     const view = this.snapshot.view;
     const sessionId = this.snapshot.selectedId;
     if (!view || !sessionId || view.sending || view.busy || view.configPending || view.phase === "unavailable") {
       return;
     }
+    const first = this.firstTurns.get(sessionId);
+    const selection = first?.launchId && first.draft.agentId ? {
+      agentId: first.draft.agentId, launchId: first.launchId,
+      model: first.draft.model ?? undefined, effort: first.draft.effort ?? undefined,
+    } : undefined;
     const text = view.draft.trim();
     if (text.length === 0) {
       return;
@@ -1059,24 +1068,30 @@ export class AgentController {
     // This user-visible echo includes all live events reduced before the click, so it also
     // supersedes any queued transcript-only publication.
     this.cancelTranscriptPublication();
-    this.sessionDrafts.set(sessionId, { draft: "", draftScope: scope });
+    // Keep the first question until the server confirms the selected configuration.
+    const inFlightDraft = first ? view.draft : "";
+    this.sessionDrafts.set(sessionId, { draft: inFlightDraft, draftScope: scope });
     this.patchView(sessionId, {
       sending: true,
       sendError: null,
-      draft: "",
+      draft: inFlightDraft,
       draftScope: scope,
       entries: this.entriesFor(sessionId),
     });
     try {
       const accepted = await transport.sendPrompt(
         sessionId,
-        { text, conversationKeys: scope.map(({ key }) => key) },
+        { text, selection, conversationKeys: scope.map(({ key }) => key) },
         { signal: request.signal }
       );
       if (!current()) {
         return;
       }
-      if (firstSelection) saveSelection(this.options.accountId, firstSelection);
+      if (first) {
+        saveSelection(this.options.accountId, first.draft);
+        this.firstTurns.delete(sessionId);
+        this.updateSessionDraft(sessionId, "", scope);
+      }
       // The server's turn id is what lets a later replay recognise this prompt and lets the
       // echo sit above the answer instead of after it.
       this.setPendingPrompts(
@@ -1163,7 +1178,13 @@ export class AgentController {
       if (!current()) {
         return;
       }
-      this.patchView(sessionId, { configOptions, configPending: null });
+      const first = this.firstTurns.get(sessionId);
+      if (first && typeof value === "string") {
+        const { model, effort } = agentModelOptions(view.configOptions);
+        if (configId === model?.id) first.draft = { ...first.draft, model: value, effort: null };
+        if (configId === effort?.id) first.draft = { ...first.draft, effort: value };
+      }
+      this.patchView(sessionId, { configOptions, configPending: null, sendError: null });
       void this.refreshDetail(sessionId);
     } catch (error: unknown) {
       if (isAbort(error) || !current()) {

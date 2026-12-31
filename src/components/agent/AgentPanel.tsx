@@ -252,7 +252,7 @@ export function AgentPanel({ accountId, contacts, open, onToggle, conversationKe
           references={scope}
           onReferencesChange={controller.setDraftScope}
           canSend={canSend && !snapshot.creating}
-          creating={snapshot.creating}
+          creating={snapshot.creating || !!view?.sending}
           running={running}
           sendError={draftFailure ?? (draftConfigUnavailable ? "所选 Agent、模型或思考程度已不可用。请重新选择或恢复默认。" :
             error ?? (!view && !snapshot.agentsLoading && !selectedAgent?.available ? selectedAgent?.reason ?? null : null))}

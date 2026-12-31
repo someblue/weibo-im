@@ -80,6 +80,15 @@ export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
   if (body.text.length > MAX_PROMPT_LENGTH) {
     throw new InvalidParamsError(`text must be at most ${MAX_PROMPT_LENGTH} characters`);
   }
+  let selection: PromptRequest["selection"];
+  if (body.selection !== undefined) {
+    if (typeof body.selection !== "object" || !body.selection || Array.isArray(body.selection)) {
+      throw new InvalidParamsError("Invalid first-turn selection");
+    }
+    const { agentId, launchId, model, effort } = parseCreateSessionBody(body.selection as Record<string, unknown>);
+    if (!launchId) throw new InvalidParamsError("Missing launch identity");
+    selection = { agentId, launchId, model, effort };
+  }
   if (body.conversationKeys !== undefined) {
     if (!Array.isArray(body.conversationKeys)) throw new InvalidParamsError("conversationKeys must be an array");
     const keys = body.conversationKeys.map((value: unknown) => {
@@ -87,12 +96,12 @@ export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
       if (!key) throw new InvalidParamsError("A conversation reference requires a key");
       return key;
     });
-    return { text: body.text, conversationKeys: [...new Set(keys)] };
+    return { text: body.text, selection, conversationKeys: [...new Set(keys)] };
   }
   const conversationKey = body.conversationKey === undefined
     ? undefined
     : parseConversationKeyParam(body.conversationKey);
-  return { text: body.text, conversationKey };
+  return { text: body.text, selection, conversationKey };
 }
 
 export function parsePermissionBody(body: Record<string, unknown>): ResolveAgentPermissionRequest {

@@ -112,7 +112,10 @@ test("本地历史用方向键和回车切换会话", async ({ page }) => {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(threads).toContainText("已导入的会话");
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(threads).toBeFocused();
   await threads.press("Enter");
+  await expect(page.getByRole("option", { name: "已导入的会话", selected: true })).toBeVisible();
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(threads).toContainText("所有已导入会话");

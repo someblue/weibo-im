@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Slider } from "@base-ui/react/slider";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 interface SegmentedSliderProps {
   label: string;
@@ -16,11 +17,28 @@ export function SegmentedSlider({ label, options, value, disabled, onCommit }: S
   const [preview, setPreview] = useState<number | null>(null);
   const selected = options.findIndex(option => option.value === value);
   const active = preview ?? selected;
-  if (options.length < 2) return null;
+  if (!options.length) return null;
+  // A slider always has a value. Do not imply the first step is selected when
+  // the saved value disappeared: let the user explicitly choose any step.
+  if (selected < 0) {
+    return (
+      <ToggleGroup aria-label={label} disabled={disabled} value={[]}
+        onValueChange={next => { if (next.length) onCommit(next[0]); }}
+        className="w-full gap-0 border border-border bg-background p-0.5">
+        {options.map(option => (
+          <ToggleGroupItem key={option.value} value={option.value} title={option.name}
+            className="h-7 min-w-0 flex-1 px-1 text-xs">
+            <span className="truncate">{option.name}</span>
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    );
+  }
+  if (options.length === 1) return null;
 
   return (
     <Slider.Root aria-label={label} disabled={disabled} min={0} max={options.length - 1}
-      step={1} thumbAlignment="edge" value={Math.max(0, active)}
+      step={1} thumbAlignment="edge" value={active}
       onValueChange={setPreview}
       onPointerCancel={() => setPreview(null)}
       onValueCommitted={index => {

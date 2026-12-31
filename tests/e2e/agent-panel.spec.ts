@@ -450,7 +450,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   });
 
   test("custom effort values keep the segmented control and the agent's own order", async ({ page }) => {
-    await page.route("**/api/agent/agents/custom-claude/options", async route => {
+    await page.route(url => url.pathname === "/api/agent/agents/custom-claude/options", async route => {
       const response = await route.fetch();
       const json = await response.json();
       const effort = json.configOptions.find((option: { category: string }) => option.category === "thought_level");
@@ -466,6 +466,18 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-select")).toContainText("深入");
     await page.getByRole("button", { name: "恢复默认档" }).click();
     await expect(slider).toHaveAttribute("aria-valuetext", "常规");
+  });
+
+  test("a retired effort does not prevent explicitly choosing the first step", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("weibo-im.agent-selection.v1.test-account",
+      JSON.stringify({ agentId: "custom-claude", model: "fast-1", effort: "retired" })));
+    await openPanel(page);
+    await page.getByTestId("agent-composer-input").fill("keep this question");
+    await expect(page.getByTestId("agent-send")).toBeDisabled();
+    await page.getByTestId("agent-select").click();
+    await page.getByRole("button", { name: "low", exact: true }).click();
+    await expect(page.getByRole("slider", { name: "思考程度" })).toHaveAttribute("aria-valuetext", "low");
+    await expect(page.getByTestId("agent-send")).toBeEnabled();
   });
 
   test("retired preferences stay visible until the user explicitly restores defaults", async ({ page }) => {

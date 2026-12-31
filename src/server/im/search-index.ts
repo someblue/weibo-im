@@ -224,7 +224,8 @@ export async function readIndex(
   ];
   async function queryRows<T>(sql: string, bindings: (string | number)[]) {
     signal.throwIfAborted();
-    const task = searchFileDatabase({ sql, bindings });
+    const cancelled = new Int32Array(new SharedArrayBuffer(4));
+    const task = searchFileDatabase({ sql, bindings, cancelled });
     if (!task) {
       const s = db.prepare(sql);
       s.setReadBigInts(true);
@@ -235,7 +236,14 @@ export async function readIndex(
       return (await Promise.race([
         task,
         new Promise<never>((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true, signal: aborted.signal });
+          signal.addEventListener(
+            "abort",
+            () => {
+              Atomics.store(cancelled, 0, 1);
+              reject(signal.reason);
+            },
+            { once: true, signal: aborted.signal },
+          );
         }),
       ])) as unknown as T[];
     } finally {

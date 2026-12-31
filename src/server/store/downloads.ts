@@ -139,7 +139,15 @@ export function stageDownload(record: NewDownload, superseded?: DownloadedFileRe
   });
 }
 
-export function confirmDownload(record: NewDownload, owner?: string): void {
+// The origin comes from the initiating bubble. A legacy registration without
+// a conversation cannot safely acquire one from the remaining history.
+export function bindSearchDownload(owner: string, key: string, messageId: string, url: string) {
+  getDatabase().prepare(`insert into search_download_scope(account_id,message_id,attachment_url,conversation_key)
+    select account_id,message_id,?,conversation_key from messages
+    where account_id=? and conversation_key=? and message_id=?`).run(url,owner,key,messageId);
+}
+
+export function confirmDownload(record: NewDownload, owner?: string, conversation?: string): void {
   runInTransaction(() => {
     const db = getDatabase();
     const claimed = db.prepare(`
@@ -158,6 +166,7 @@ export function confirmDownload(record: NewDownload, owner?: string): void {
     );
     if (owner) db.prepare("insert into backup_download_owners values (?,?,?)")
       .run(record.messageId, record.attachmentUrl, owner);
+    if (owner && conversation) bindSearchDownload(owner, conversation, record.messageId, record.attachmentUrl);
     if (!matchesRegistration(record)) throw new Error("Download destination changed");
   });
 }

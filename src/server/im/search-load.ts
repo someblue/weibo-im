@@ -2,10 +2,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationKey, SearchProgress } from "@/types/api";
 import { getDatabase } from "@/server/store/db";
 import { findRangeContaining } from "@/server/store/ranges";
-import { storedMessage } from "@/server/store/messages";
+import { fillSearchIndex } from "./search-index";
 import { WeiboApiError } from "@/server/weibo/errors";
 import type { ServerSession } from "@/server/weibo/session";
-import { fetchAndStorePage, visibleMessage } from "./history";
+import { fetchAndStorePage } from "./history";
 import { searchEdge } from "./search-edge";
 import { searchRevision } from "./conversation-search";
 
@@ -14,15 +14,14 @@ export type LoadGoal = "batch" | "all" | number;
 function canConfirm(session: ServerSession, key: ConversationKey, cursor: string) {
   const edge = searchEdge(session.accountId, key);
   if (!edge.connected || !edge.time || edge.cursor !== cursor || cursor === "0") return false;
-  const low = storedMessage(session.accountId, key, cursor);
-  return (
-    low &&
-    !low.summaryOnly &&
-    visibleMessage(low, session.ownUserId) &&
-    !getDatabase()
-      .prepare(`select 1 from messages where account_id=? and conversation_key=? and time>0 and time<? limit 1`)
-      .get(session.accountId, key, edge.time)
-  );
+  // Compare the same timestamps the calendar displays, including retained
+  // originals of recalled messages. The caller fills pending projections first.
+  return !getDatabase()
+    .prepare(
+      `select 1 from search_index where account_id=? and conversation_key=?
+    and visibility>0 and sent>0 and sent<? limit 1`,
+    )
+    .get(session.accountId, key, edge.time);
 }
 
 /** A bounded batch or a single user-initiated walk. Never persist a
@@ -55,6 +54,7 @@ export async function loadSearchHistory(
       checkSession();
       if (typeof goal === "number" && cursor !== "0" && edge.time > 0 && edge.time < goal)
         return finish("crossed");
+      const previousHead = edge.head;
       const before = cursor;
       const revision = searchRevision(account, key);
       let count = 0;
@@ -76,12 +76,11 @@ export async function loadSearchHistory(
       if (page.minOrd === null) {
         if (before === "0") return finish("stalled", "empty");
         if (!edge.connected) return finish("stalled", "gap");
-        if (
-          page.invalidEcho ||
-          goal === "batch" ||
-          !canConfirm(session, key, before) ||
-          revision !== searchRevision(account, key)
-        )
+        if (page.invalidEcho || goal === "batch") return finish("stalled");
+        await fillSearchIndex(session, key, signal);
+        signal.throwIfAborted();
+        checkSession();
+        if (!canConfirm(session, key, before) || revision !== searchRevision(account, key))
           return finish("stalled");
         if (probe === revision) return { ...finish("earliest"), revision };
         probe = revision;
@@ -93,9 +92,9 @@ export async function loadSearchHistory(
       probe = undefined;
       const chain = findRangeContaining(account, key, page.minOrd);
       if (!chain || (before !== "0" && chain.minOrd >= BigInt(before))) return finish("stalled");
-      cursor = String(chain.minOrd);
-      const row = storedMessage(account, key, cursor);
-      edge = { ...edge, cursor, time: row && !row.summaryOnly ? row.time : 0 };
+      if (!edge.head || edge.cursor !== String(chain.minOrd) || (previousHead && previousHead !== edge.head))
+        return finish("stalled", "gap");
+      cursor = edge.cursor;
       publish({ edge, added });
       if (typeof goal === "number") {
         unknown = edge.time > 0 ? 0 : unknown + 1;

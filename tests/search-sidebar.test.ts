@@ -1,3 +1,4 @@
+import { bindSearchDownload } from "@/server/store/downloads";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/weibo/search/load/route";
 import { startSearchLoad } from "@/client/im/load-search";
@@ -101,6 +102,8 @@ it("upgrades v21 without a startup scan, rebuilds on demand and checks owner bef
   getDatabase().prepare("insert into backup_download_owners values('1',?,'uid:2')").run(url);
   expect((await read({ kind: "file" }, "合同")).matchCount).toBe(0);
   getDatabase().prepare("update backup_download_owners set account_id=?").run(account);
+  expect((await read({ kind: "file" }, "合同")).matchCount).toBe(0);
+  bindSearchDownload(account, key, "1", url);
   expect(await read({ kind: "file" }, "合同")).toMatchObject({
     matchCount: 1,
     hits: [{ filename: "合同.txt", bytes: 129 }],
@@ -228,6 +231,7 @@ it("a downloaded name cannot migrate to another conversation with an identical a
     "insert into downloaded_files(message_id,attachment_url,local_path,filename,byte_length,content_type,saved_at) values('1',?,'hidden','另存.pdf',129,'text/plain',1)",
   ).run(url);
   db.prepare("insert into backup_download_owners values('1',?,?)").run(url, account);
+  bindSearchDownload(account, key, "1", url);
   expect((await read({ kind: "file" }, "原名")).hits[0]).toMatchObject({
     filename: "原名.pdf",
     alternate: "另存为 另存.pdf",
@@ -290,6 +294,17 @@ it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
     const paged = performance.now();
     expect(next.offset).toBe(100);
     expect(hot.matchCount).toBe(found);
+    const burstStart = performance.now();
+    const obsolete = Array.from({ length: 8 }, async (_, i) => {
+      const c = new AbortController();
+      const result = read(undefined, "书单 " + i, c.signal);
+      await new Promise((resolve) => setImmediate(resolve));
+      c.abort();
+      await result.catch((err: Error) => expect(err.name).toBe("AbortError"));
+    });
+    await Promise.all(obsolete);
+    expect((await read(undefined, "书单")).matchCount).toBe(found);
+    const burstMs = performance.now() - burstStart;
     lag.disable();
     const storage = (pages() - before) * Number(db.prepare("pragma page_size").get()?.page_size);
     getDatabase().exec("delete from search_index");
@@ -306,6 +321,7 @@ it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
       JSON.stringify({
         n,
         rawMs,
+        burstMs,
         storage,
         maxLoopMs: lag.max / 1e6,
         coldMs: cold - started,
@@ -336,3 +352,67 @@ it("cancels between probes without a third dispatch", async () => {
   expect(await run("all", key, controller.signal)).toMatchObject({ stopped: "cancelled", added: 1 });
   expect(upstream).toHaveBeenCalledTimes(2);
 });
+
+it("never infers a legacy download's thread from the only survivor or a late transfer", async () => {
+  const file = toUpsert({ ...row(1, "原名.pdf"), media_type: 5, fids: ["501"] });
+  upsertMessages(account, key, [file], 1);
+  upsertMessages(account, "dm:101", [file], 1);
+  const db = getDatabase();
+  const url = weiboFileUrl("501");
+  db.prepare("delete from messages where conversation_key=?").run("dm:101");
+  db.prepare(
+    "insert into downloaded_files(message_id,attachment_url,local_path,filename,byte_length,content_type,saved_at) values('1',?,'hidden','私聊另存.pdf',129,'text/plain',1)",
+  ).run(url);
+  db.prepare("insert into backup_download_owners values('1',?,?)").run(url, account);
+  for (const { name } of db
+    .prepare("select name from sqlite_master where type='trigger' and name glob 'search_index_*'")
+    .all())
+    db.exec("drop trigger " + name);
+  db.exec(
+    "drop table search_download_scope;drop table search_index;drop table search_build;drop table search_pending;update schema_version set version=21",
+  );
+  resetStoreForTests();
+  expect((await read({ kind: "file" }, "私聊另存")).matchCount).toBe(0);
+  bindSearchDownload(account, "dm:101", "1", url);
+  expect(getDatabase().prepare("select * from search_download_scope").all()).toHaveLength(0);
+  expect((await read({ kind: "file" }, "原名")).matchCount).toBe(1);
+});
+
+for (const goal of ["all", 1700000090] as const)
+  it("pauses when the newest page is below a stored head " + goal, async () => {
+    upsertMessages(account, key, [toUpsert(row(100))], 1);
+    upstream.mockResolvedValueOnce(Response.json({ messages: [row(80), row(70)] }));
+    expect(await run(goal)).toMatchObject({ stopped: "stalled", reason: "gap", added: 2, edge: { head: null } });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+it("does not skip a new head that arrived during a request", async () => {
+  upstream.mockResolvedValueOnce(Response.json({ messages: [row(100)] })).mockImplementationOnce(async () => {
+    upsertMessages(account, key, [toUpsert(row(110))], 1);
+    return Response.json({ messages: [row(70)] });
+  });
+  expect(await run(1700000090)).toMatchObject({ stopped: "stalled", reason: "gap" });
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+for (const evidence of ["archive", "summary", "timestamp"])
+  it("checks displayed time before confirming " + evidence, async () => {
+    upstream.mockResolvedValueOnce(Response.json({ messages: [row(6), row(5), row(4)] }));
+    expect((await run(1700000005)).stopped).toBe("crossed");
+    const db = getDatabase();
+    if (evidence === "archive")
+      db.prepare("update messages set is_recalled=1,original_json=? where message_id='5'").run(
+        JSON.stringify({ ...row(5), time: 1 }),
+      );
+    if (evidence === "summary") db.exec("update messages set raw_json='{}' where message_id='4'");
+    if (evidence === "timestamp")
+      db.prepare("update messages set raw_json=? where message_id='5'").run(
+        JSON.stringify({ ...row(5), time: 1 }),
+      );
+    const page = await read();
+    if (evidence === "summary") expect(page.edge?.time).toBe(0);
+    else expect(page.earliest).toBe(1);
+    upstream.mockResolvedValueOnce(Response.json({ messages: [] }));
+    expect((await run("all")).stopped).toBe("stalled");
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });

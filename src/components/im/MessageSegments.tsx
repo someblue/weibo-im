@@ -12,7 +12,7 @@ import { HighlightedText, MessageInlineText } from "./MessageInlineText";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { weiboFileUrl } from "@/domain/im/message";
 import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
-import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
+import { MessageAttachmentConversation, MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
 import { DownloadScope, observeDownload, startDownload } from "@/client/im/attachment-download";
 import { isDesktopApp } from "@/client/desktop/login";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
@@ -188,14 +188,14 @@ function isSavedDownload(payload: unknown): boolean {
   return (payload as FileResponsePayload).download?.status === "saved";
 }
 
-async function downloadFile(accountId: string, messageId: string, url: string, suggestedName: string) {
+async function downloadFile(accountId: string, conversationKey: string | undefined, messageId: string, url: string, suggestedName: string) {
   const response = await fetch("/api/file", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(isDesktopApp()
-      ? { action: "saveAs", accountId, messageId, url, suggestedName }
-      : { action: "download", accountId, messageId, url }),
+      ? { action: "saveAs", accountId, conversationKey, messageId, url, suggestedName }
+      : { action: "download", accountId, conversationKey, messageId, url }),
   }).catch(() => null);
   if (!response) throw new Error(downloadFailureHint(null));
   const payload: unknown = await response.json().catch(() => null);
@@ -315,11 +315,12 @@ function FileSegment({
     };
   }, [compact, refreshStatus]);
 
+  const conversationKey = React.useContext(MessageAttachmentConversation);
   function saveFile() {
     if (busyRef.current) return;
     void startDownload(
       downloadKey,
-      () => downloadFile(accountId, messageId, url, details?.filename || (compact ? "video.mp4" : label)),
+      () => downloadFile(accountId, conversationKey, messageId, url, details?.filename || (compact ? "video.mp4" : label)),
       isDesktopApp() ? downloadUrl(url, messageId, accountId) + "&progressOnly=1" : undefined,
     );
   }

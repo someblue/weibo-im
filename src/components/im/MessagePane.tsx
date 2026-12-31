@@ -53,7 +53,7 @@ import { useConversationSearch } from "@/client/im/useConversationSearch";
 import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
-import { MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
+import { MessageAttachmentConversation, MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
 import { DownloadScope } from "@/client/im/attachment-download";
 import {
   MessageBubble,
@@ -1504,6 +1504,7 @@ export const MessagePane = React.memo(function MessagePane({
   return (
     <DownloadScope value={scope}>
     <MessageImageAccount value={accountId}>
+    <MessageAttachmentConversation value={conversationKey ?? undefined}>
     <MessageImagesVisible value={viewer.selectedIndex < 0}>
     <main
       ref={paneRef}
@@ -1985,6 +1986,7 @@ export const MessagePane = React.memo(function MessagePane({
       />
     </main>
     </MessageImagesVisible>
+    </MessageAttachmentConversation>
     </MessageImageAccount>
     </DownloadScope>
   );

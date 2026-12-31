@@ -33,7 +33,7 @@ export function SearchLoad({
 
   const [progress, setProgress] = useState<SearchProgress>();
   const [notice, setNotice] = useState("");
-  const [retry, setRetry] = useState<Goal>();
+  const [retry, setRetry] = useState<{ goal: Goal; finish: ReturnType<typeof prepare> }>();
   const [stopping, setStopping] = useState(false);
   const job = useRef<ReturnType<typeof startSearchLoad> | null>(null);
   const running = !!progress && !progress.stopped;
@@ -69,9 +69,8 @@ export function SearchLoad({
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [menu, setMenu]);
-  function start(goal: Goal) {
+  function start(goal: Goal, onFinish = prepare()) {
     if (job.current || paused) return;
-    const onFinish = prepare();
     setMenu(false);
     setRetry(undefined);
     setStopping(false);
@@ -84,7 +83,7 @@ export function SearchLoad({
       .then((p) => {
         if (job.current !== task) return;
         if (p.stopped === "limited" || p.stopped === "failed" || p.stopped === "stalled") {
-          setRetry(goal);
+          setRetry({ goal, finish: onFinish });
           const reason = p.reason
             ? reasons[p.reason]
             : p.stopped === "limited"
@@ -106,7 +105,7 @@ export function SearchLoad({
       })
       .catch(() => {
         setProgress(undefined);
-        setRetry(goal);
+        setRetry({ goal, finish: onFinish });
         setNotice("加载中断，请重试");
         onFinish();
       })
@@ -140,7 +139,7 @@ export function SearchLoad({
               disabled={running}
               data-testid={retry !== undefined ? "message-search-retry" : "message-search-extend"}
               className="rounded-l-lg px-2 py-1 hover:bg-muted disabled:opacity-60"
-              onClick={() => start(retry ?? "batch")}
+              onClick={() => (retry ? start(retry.goal, retry.finish) : start("batch"))}
             >
               {retry !== undefined ? "重试" : group ? "往前加载 500 条" : "往前加载 300 条"}
             </button>

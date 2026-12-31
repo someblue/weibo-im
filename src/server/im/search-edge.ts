@@ -2,6 +2,8 @@ import { findRangeContaining, selectMessageWindow } from "@/server/store";
 import { getDatabase } from "@/server/store/db";
 import { historyProgress } from "@/server/store/history-state";
 import { storedMessage } from "@/server/store/messages";
+import { getMessageTimestamp } from "@/domain/im/message";
+import { visibleMessage } from "./history";
 import type { SearchEdge } from "@/types/api";
 
 export function searchEdge(account: string, key: string): SearchEdge {
@@ -11,9 +13,10 @@ export function searchEdge(account: string, key: string): SearchEdge {
   const range = findRangeContaining(account, key, top.ord);
   const cursor = String(range?.minOrd ?? top.ord);
   const row = storedMessage(account, key, cursor);
+  const visible = row && !row.summaryOnly ? visibleMessage(row) : null;
   return {
     cursor,
-    time: row && !row.summaryOnly ? row.time : 0,
+    time: visible && !visible.summaryOnly ? Math.max(0, getMessageTimestamp(visible)) : 0,
     head: head === top.messageId ? head : null,
     // Two indexed probes suffice even for thousands of isolated snapshots.
     connected:

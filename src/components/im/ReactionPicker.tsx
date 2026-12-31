@@ -2,10 +2,8 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ContextMenu } from "@base-ui/react/context-menu";
-import { menuItemStyle } from "./MessageActionMenu";
 import { useReactionChoices } from "./ReactionChoices";
-import { ChevronRight, ThumbsUp } from "lucide-react";
+import { ThumbsUp } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -148,7 +146,8 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
               <TooltipTrigger type="button" tabIndex={-1} data-index={index} aria-label={description}
                 aria-pressed={Boolean(item?.selected)} aria-disabled={pending.includes(name)}
                 onClick={() => choose(name)}
-                className={cellStyle(item?.selected)}>
+                className={cn("flex aspect-square items-center justify-center rounded-lg border text-3xs leading-tight focus-visible:outline-2 focus-visible:outline-ring",
+                  item?.selected ? selectedStyle : "border-transparent hover:bg-muted")}>
                 <ReactionIcon name={name} large />
               </TooltipTrigger>
               <TooltipContent className="pointer-events-none">{description}</TooltipContent>
@@ -159,43 +158,11 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
   </>;
 }
 
-function cellStyle(selected?: boolean) {
-  return cn("flex aspect-square items-center justify-center rounded-lg border text-3xs leading-tight focus-visible:outline-2 focus-visible:outline-ring",
-    selected ? selectedStyle : "border-transparent hover:bg-muted data-highlighted:bg-muted");
-}
-
-function ReactionStatus({ submenu = false }: { submenu?: boolean }) {
+function ReactionStatus() {
   const { failed, retry } = useReactionChoices();
-  const style = "cursor-pointer rounded px-2 py-1 text-primary underline data-highlighted:bg-accent";
   return <div className="col-span-full text-center text-sm" role="status">
     {failed ? <>表情加载失败
-      {submenu ? <ContextMenu.Item className={style} closeOnClick={false} onClick={retry}>重试</ContextMenu.Item>
-        : <button type="button" className={style} onClick={retry}>重试</button>}
+      <button type="button" className="cursor-pointer rounded px-2 py-1 text-primary underline" onClick={retry}>重试</button>
     </> : "正在加载表情…"}
   </div>;
-}
-
-export function ReactionSubmenu({ actions }: { actions: ReactionActions }) {
-  const { names } = useReactionChoices();
-  return <ContextMenu.SubmenuRoot>
-    <ContextMenu.SubmenuTrigger openOnHover delay={0} closeDelay={200} className={menuItemStyle}>
-      表态<ChevronRight className="ml-auto size-4" />
-    </ContextMenu.SubmenuTrigger>
-    <ContextMenu.Portal className="pointer-events-none! fixed inset-0 z-[71] transform-gpu [&>*]:pointer-events-auto">
-      <ContextMenu.Positioner sideOffset={2} collisionPadding={4}>
-        <ContextMenu.Popup data-slot="reaction-submenu"
-          className="grid max-h-[var(--available-height)] w-[min(13.5rem,calc(100vw-16px))] grid-cols-5 gap-1 overflow-auto overscroll-contain rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg">
-          {!names.length && <ReactionStatus submenu />}
-          {names.map(name => {
-            const item = actions.reactions.find(entry => entry.name === name);
-            const label = reactionLabel(name, item);
-            return <ContextMenu.Item key={name} aria-label={label} title={label} disabled={actions.pending.includes(name)}
-              className={cellStyle(item?.selected)} onClick={() => actions.toggle(name)}>
-              <ReactionIcon name={name} large />
-            </ContextMenu.Item>;
-          })}
-        </ContextMenu.Popup>
-      </ContextMenu.Positioner>
-    </ContextMenu.Portal>
-  </ContextMenu.SubmenuRoot>;
 }

@@ -6,14 +6,12 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactEleme
 
 export const menuItemStyle = "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50";
 
-export const ReactionAction = createContext<ReactNode>(null);
 export const FavoriteAction = createContext<{saved:boolean; toggle():void} | null>(null);
 
 export function MessageActionMenu({ trigger, triggerProps, label, onOpenChange, children }: {
   trigger: ReactElement; label: string; onOpenChange?: (open: boolean) => void; children: ReactNode;
   triggerProps?: Pick<ContextMenu.Trigger.Props, "tabIndex" | "onMouseDownCapture" | "onContextMenuCapture" | "onTouchStartCapture">;
 }) {
-  const reaction = useContext(ReactionAction);
   const favorite = useContext(FavoriteAction);
   const [open, setOpen] = useState(false);
   const popup = useRef<HTMLDivElement>(null);
@@ -24,7 +22,6 @@ export function MessageActionMenu({ trigger, triggerProps, label, onOpenChange, 
     // The document lock does not cover independently scrolling conversation panes.
     function blockBackground(event: WheelEvent | TouchEvent) {
       if (event instanceof WheelEvent && event.ctrlKey) return;
-      if (event.target instanceof Element && event.target.closest('[data-slot="reaction-submenu"]')) return;
       if (event.cancelable && (!popup.current || !event.composedPath().includes(popup.current))) event.preventDefault();
     }
     document.addEventListener("wheel", blockBackground, { capture: true, passive: false });
@@ -57,7 +54,6 @@ export function MessageActionMenu({ trigger, triggerProps, label, onOpenChange, 
           ? focusTarget.current : triggerRef.current?.isConnected ? triggerRef.current : undefined}
           className="max-h-[var(--available-height)] min-w-32 max-w-[calc(100vw-8px)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg">
           {children}
-          {reaction}
           {favorite && <ContextMenu.Item className={menuItemStyle} onClick={favorite.toggle}>{favorite.saved ? "取消收藏" : "收藏"}</ContextMenu.Item>}
         </ContextMenu.Popup>
       </ContextMenu.Positioner>

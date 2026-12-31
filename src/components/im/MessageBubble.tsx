@@ -9,7 +9,7 @@ import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body
 import { TextActionMenu } from "./TextActionMenu";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Star } from "lucide-react";
-import { FavoriteAction, ReactionAction, menuItemStyle } from "./MessageActionMenu";
+import { FavoriteAction, menuItemStyle } from "./MessageActionMenu";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
 import type { ReactToMessage } from "@/domain/im/group-reactions";
 import type { MessageKind } from "@/domain/im/message-kind";
@@ -21,7 +21,7 @@ import { isDesktopApp } from "@/client/desktop/login";
 import { VERSION_QUESTION } from "@/domain/im/support";
 import { SupportVersionCard } from "./SupportVersionCard";
 import { MessageSegments } from "./MessageSegments";
-import { ReactionPicker, ReactionSubmenu } from "./ReactionPicker";
+import { ReactionPicker } from "./ReactionPicker";
 import { MessageReactions, useReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
@@ -230,7 +230,6 @@ export const MessageBubble = React.memo(function MessageBubble({
   );
 
   return (
-    <ReactionAction value={actions.canPick ? <ReactionSubmenu actions={actions} /> : null}>
     <FavoriteAction value={changeFavorite && (!recalled || saved) ? {saved:!!saved, toggle:()=>changeFavorite(conversationKey,getMessageId(message),!saved)}:null}>
     <div
       data-testid={presentation.testId}
@@ -304,7 +303,6 @@ export const MessageBubble = React.memo(function MessageBubble({
       </div>}
     </div>
     </FavoriteAction>
-    </ReactionAction>
   );
 }, (previous, next) =>
   previous.supportAccount === next.supportAccount && previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&

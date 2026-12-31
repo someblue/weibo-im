@@ -91,6 +91,21 @@ test("Escape unwinds the date load menu, calendar and search in order", async ({
   await expect(page.getByTestId("message-search-toggle")).toBeFocused();
 });
 
+test("Escape returns to the new picker after a keyboard switch out of the calendar menu", async ({ page }) => {
+  const panel = await open(page);
+  await panel.getByRole("button", { name: "日期", exact: true }).press("Enter");
+  await panel.getByText("加载到指定日期", { exact: true }).press("Enter");
+  const more = panel.getByLabel("更多加载方式");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  const members = panel.getByRole("button", { name: "群成员", exact: true });
+  await members.press("Enter");
+  await expect(panel.getByLabel("查找昵称或 UID")).toBeFocused();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Escape");
+  await expect(members).toBeFocused();
+  await expect(panel.getByLabel("查找昵称或 UID")).toHaveCount(0);
+});
+
 test("Escape dismisses the automatic calendar when the selected day loses its last message", async ({ page }) => {
   let removed = false;
   const panel = await open(page, () => removed);

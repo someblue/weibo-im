@@ -127,6 +127,13 @@ test("Esc 只清会话列表搜索或退出收藏，不连带关闭聊天记录�
   await page.keyboard.press("Escape");
   await expect(conversations).toHaveValue("");
   await expect(input).toHaveValue("第二条");
+  const editor = page.getByRole("textbox", { name: "消息内容" });
+  await editor.focus();
+  await editor.dispatchEvent("compositionstart");
+  await page.keyboard.press("Escape");
+  await editor.dispatchEvent("compositionend");
+  await expect(editor).toBeFocused();
+  await expect(input).toHaveValue("第二条");
   await page.getByRole("button", { name: "收藏消息", exact: true }).click();
   await page.getByLabel("搜索收藏").focus();
   await page.keyboard.press("Escape");
@@ -163,6 +170,12 @@ test("跨会话定位，保留原搜索和两份草稿，关闭和重新浏览�
   await expect(page.getByRole("log").getByTestId("message-3001")).toBeVisible();
   await editor.fill("私信草稿");
   const bar = page.getByRole("button", { name: /返回收藏消息/ });
+  await page.getByRole("main").getByTestId("message-search-toggle").click();
+  const temporary = page.getByRole("search").getByTestId("message-search-input");
+  await temporary.fill("临时搜索");
+  await page.keyboard.press("Escape");
+  await expect(temporary).toBeHidden();
+  await expect(bar).toBeVisible();
   await page.getByRole("main").getByTestId("message-search-toggle").click();
   await bar.click();
   await expect(page.getByLabel("搜索收藏")).toHaveValue("小明");

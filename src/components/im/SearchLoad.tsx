@@ -63,11 +63,16 @@ export function SearchLoad({
   }, [notice]);
   useEffect(() => {
     if (!menu) return;
-    const outside = (e: PointerEvent) => {
+    const outside = (e: Event) => {
       if (!base.current?.contains(e.target as Node)) setMenu();
     };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    // Keyboard activation has no pointerdown. Dismiss before the next picker opens.
+    document.addEventListener("click", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("click", outside, true);
+    };
   }, [menu, setMenu]);
   function start(goal: Goal, onFinish = prepare()) {
     if (job.current || paused) return;

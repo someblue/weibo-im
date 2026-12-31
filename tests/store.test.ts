@@ -638,9 +638,11 @@ describe("agent session index", () => {
     });
 
     const db = getDatabase();
+    db.exec("drop trigger support_deleted; drop table support_replies; alter table messages drop column from_history");
     db.exec("alter table agent_sessions drop column launch_id; alter table agent_sessions drop column selected_model; alter table agent_sessions drop column selected_effort; update schema_version set version=19");
     storeGlobals().migrationVersion = 19;
     expect(currentSchemaVersion()).toBe(21);
+    expect(db.prepare("select * from support_replies").all()).toEqual([]);
     expect(getAgentSession("session-1")).toEqual({
       id: "session-1",
       agentId: "claude",

@@ -9,6 +9,7 @@ import { toUpsert } from "@/server/im/history";
 import { pairDigest, supportQuestion } from "@/server/im/support-question";
 import { supportReply, type SupportRequest } from "@/server/im/support-reply";
 import { currentSchemaVersion, getDatabase, resetStoreForTests, upsertMessages } from "@/server/store";
+import { getSessionSelection, insertAgentSession } from "@/server/store/agent-sessions";
 import { storeGlobals } from "@/server/store/globals";
 import { claim, status } from "@/server/store/support-replies";
 import { uploadAttachment } from "@/server/weibo/upload";
@@ -75,9 +76,15 @@ afterEach(() => {
 });
 
 it("migrates v20, persists a pending claim as unknown and never replays it", async () => {
+  const selection = { launchId: "launch", model: "model-choice", effort: "high" };
+  insertAgentSession({
+    id: "prior", agentId: "claude", acpSessionId: "thread", title: null, cwd: "/tmp",
+    model: null, effort: null, conversationKey: null, promptCount: 0, createdAt: 10, updatedAt: 10,
+  }, selection);
   getDatabase().exec("drop trigger support_deleted; drop table support_replies; alter table messages drop column from_history; update schema_version set version=20");
   resetStoreForTests();
   expect(currentSchemaVersion()).toBe(21);
+  expect(getSessionSelection("prior")).toEqual(selection);
   expect(await submit("inspect")).toBeNull();
   upsertMessages(target.accountId, target.conversationKey, [toUpsert(raw)], 100);
   claim(target, "version", 0);

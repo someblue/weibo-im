@@ -117,6 +117,23 @@ test("收藏、文件筛选、定位、返回并撤销取消，四档窄窗", as
   }
 });
 
+test("Esc 只清会话列表搜索或退出收藏，不连带关闭聊天记录搜索", async ({ page }) => {
+  await setup(page);
+  await page.getByTestId("message-search-toggle").click();
+  const input = page.getByTestId("message-search-input");
+  await input.fill("第二条");
+  const conversations = page.getByLabel("搜索会话", { exact: true });
+  await conversations.fill("读书会");
+  await page.keyboard.press("Escape");
+  await expect(conversations).toHaveValue("");
+  await expect(input).toHaveValue("第二条");
+  await page.getByRole("button", { name: "收藏消息", exact: true }).click();
+  await page.getByLabel("搜索收藏").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("搜索收藏")).toBeHidden();
+  await expect(input).toHaveValue("第二条");
+});
+
 test("跨会话定位，保留原搜索和两份草稿，关闭和重新浏览互相独立", async ({ page }) => {
   await setup(page);
   const star = page.getByRole("button", { name: "收藏消息", exact: true });

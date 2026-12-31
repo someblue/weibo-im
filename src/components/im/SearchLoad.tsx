@@ -26,7 +26,7 @@ export function SearchLoad({
   conversation: string;
   page?: ConversationSearchPage | null;
   menu: boolean;
-  setMenu: (open: boolean) => void;
+  setMenu: (trigger?: HTMLButtonElement) => void;
   prepare: () => (day?: Date) => void;
 }) {
   const paused = useContext(SearchSlot)?.paused;
@@ -64,14 +64,14 @@ export function SearchLoad({
   useEffect(() => {
     if (!menu) return;
     const outside = (e: PointerEvent) => {
-      if (!base.current?.contains(e.target as Node)) setMenu(false);
+      if (!base.current?.contains(e.target as Node)) setMenu();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [menu, setMenu]);
   function start(goal: Goal, onFinish = prepare()) {
     if (job.current || paused) return;
-    setMenu(false);
+    setMenu();
     setRetry(undefined);
     setStopping(false);
     setNotice("");
@@ -148,9 +148,7 @@ export function SearchLoad({
               className="rounded-r-lg border-l px-1.5 hover:bg-muted"
               aria-label="更多加载方式"
               aria-expanded={menu}
-              onClick={() => {
-                setMenu(!menu);
-              }}
+              onClick={(event) => setMenu(menu ? undefined : event.currentTarget)}
             >
               <ChevronDown className="size-4" />
             </button>

@@ -18,7 +18,7 @@ export function Calendar({
   incomplete: boolean;
   change: (value: SearchFilter) => void;
   pick: (value: SearchFilter) => void;
-  load: () => void;
+  load: (trigger: HTMLButtonElement) => void;
 }) {
   const days = filter.days!;
   const first = new Date(days[0] * 1000);
@@ -71,7 +71,7 @@ export function Calendar({
       </p>
       <div className="mt-2 flex flex-wrap items-center justify-between border-t pt-2">
         想查更早的日期？
-        <button className={smallButton} onClick={load}>
+        <button className={smallButton} onClick={(event) => load(event.currentTarget)}>
           加载到指定日期
         </button>
       </div>
@@ -96,7 +96,7 @@ export function SenderChoice({
   uid?: string;
   choose: (uid: string) => void;
   open: boolean;
-  toggle: () => void;
+  toggle: (trigger: HTMLButtonElement) => void;
 }) {
   const [word, setWord] = useState("");
   const [roster, setRoster] = useState<GroupMember[]>([]);
@@ -137,7 +137,10 @@ export function SenderChoice({
   return (
     <>
       {uid && (
-        <button className={smallButton + " mb-2 max-w-full truncate"} onClick={toggle}>
+        <button
+          className={smallButton + " mb-2 max-w-full truncate"}
+          onClick={(event) => toggle(event.currentTarget)}
+        >
           {names.get(uid) ?? uid} ▾
         </button>
       )}

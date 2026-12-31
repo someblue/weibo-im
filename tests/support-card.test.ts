@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,11 +82,10 @@ beforeEach(async () => {
   request = { ...request, target: { ...target, session: state!.session } };
   upstream.mockClear();
 });
-afterEach(() => {
-  resetRegistryForTests();
+afterEach(async () => {
+  await closeDatabases();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  resetStoreForTests();
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -18,11 +18,11 @@ describe("weibo-im image", () => {
   });
 
   afterEach(async () => {
-    fs.rmSync(workDirectory, { recursive: true, force: true });
     if (server !== null) {
       await server.close();
       server = null;
     }
+    fs.rmSync(workDirectory, { recursive: true, force: true });
   });
 
   it("expands a bare fid into a URL the image proxy validator accepts", async () => {

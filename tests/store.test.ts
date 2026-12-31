@@ -1,4 +1,4 @@
-import { closeSearchWorker } from "@/server/store/search-worker";
+import { closeDatabases } from "@/server/store/close";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -158,12 +158,11 @@ describe("file backed database", () => {
   });
 
   afterEach(async () => {
-    await closeSearchWorker();
+    await closeDatabases();
     if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
     else process.env.WEIBO_IM_DB = previousDb;
     if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
     else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
-    resetStoreForTests();
     if (temporaryRoot) {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
       temporaryRoot = null;
@@ -247,18 +246,20 @@ describe("file backed database", () => {
     }
   });
 
-  it("upgrades a legacy version-4 database whose fourth migration was sync_state", () => {
+  async function openLegacyDatabase() {
     const databasePath = resolveDatabasePath();
+    await closeDatabases();
+    fs.rmSync(databasePath, { force: true });
     const globals = storeGlobals();
-    globals.db?.close();
-    globals.db = null;
-    globals.dbPath = null;
-    globals.migrationVersion = 0;
-    for (const suffix of ["", "-wal", "-shm"]) {
-      fs.rmSync(`${databasePath}${suffix}`, { force: true });
-    }
-
     const legacy = new DatabaseSync(databasePath);
+    globals.db = legacy;
+    globals.dbPath = databasePath;
+    delete globals.migrationVersion;
+    return legacy;
+  }
+
+  it("upgrades a legacy version-4 database whose fourth migration was sync_state", async () => {
+    const legacy = await openLegacyDatabase();
     legacy.exec(`
       create table schema_version (version integer not null);
       insert into schema_version (version) values (4);
@@ -267,8 +268,6 @@ describe("file backed database", () => {
       create table sync_state (scope text primary key, fetched_at integer not null);
       insert into sync_state (scope, fetched_at) values ('account:legacy', 1700000000);
     `);
-    legacy.close();
-
     resetStoreForTests();
 
     expect(currentSchemaVersion()).toBe(latestSchemaVersion());
@@ -282,27 +281,14 @@ describe("file backed database", () => {
     });
   });
 
-  it("migrates a shared database handle opened by another route bundle", () => {
-    const databasePath = resolveDatabasePath();
-    const globals = storeGlobals();
-    globals.db?.close();
-    globals.db = null;
-    globals.dbPath = null;
-    globals.migrationVersion = 0;
-    for (const suffix of ["", "-wal", "-shm"]) {
-      fs.rmSync(`${databasePath}${suffix}`, { force: true });
-    }
-
-    const legacy = new DatabaseSync(databasePath);
+  it("migrates a shared database handle opened by another route bundle", async () => {
+    const legacy = await openLegacyDatabase();
     legacy.exec(`
       create table schema_version (version integer not null);
       insert into schema_version (version) values (4);
       create table messages (message_id text primary key, account_id text, conversation_key text, raw_json text);
       create table contacts (account_id text, conversation_key text, raw_json text, last_message_id text);
     `);
-    globals.db = legacy;
-    globals.dbPath = databasePath;
-    delete globals.migrationVersion;
 
     expect(getDatabase()).toBe(legacy);
     expect(currentSchemaVersion()).toBe(latestSchemaVersion());
@@ -472,12 +458,12 @@ describe("recall reclassification migration", () => {
     resetStoreForTests();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await closeDatabases();
     if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
     else process.env.WEIBO_IM_DB = previousDb;
     if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
     else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
-    resetStoreForTests();
     if (temporaryRoot) {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
       temporaryRoot = null;

@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +157,7 @@ export function setupAcpHarness(options: HarnessOptions = {}): AcpHarness {
     workspace: path.join(dataDir, "agent"),
     cleanup: async () => {
       await shutdownAllProcesses();
+      await closeDatabases();
       discovery.mockRestore();
       registry.mockRestore();
       restoreEnv(saved);

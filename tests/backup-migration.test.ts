@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { open } from "node:fs/promises";
@@ -13,7 +14,6 @@ import { hash } from "@/server/backup/media";
 import { mergeArchive } from "@/server/backup/merge";
 import { appendChunk, cancel, commit, findJob, preview, startExport, startImport, status } from "@/server/backup/jobs";
 import { searchConversation } from "@/server/im/conversation-search";
-import { closeSearchWorker } from "@/server/store/search-worker";
 import { toUpsert } from "@/server/im/history";
 import { historyPage, offlineResource } from "@/server/backup/history";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
@@ -24,7 +24,7 @@ import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/stor
 import { downloadRecordedAttachment } from "@/server/file-download/download-records";
 import { initialDirectory, rememberDirectory } from "@/server/file-download/save-directory";
 import { fileIdentity } from "@/server/file-download/file-identity";
-import { Registry } from "@/server/accounts/registry";
+import { Registry, registry } from "@/server/accounts/registry";
 import type { ServerSession } from "@/server/weibo/session";
 
 const requestAttachment = vi.hoisted(() => vi.fn());
@@ -85,10 +85,9 @@ beforeEach(() => {
   vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", root);
   machine("a");
 });
-afterEach(() => {
+afterEach(async () => {
   requestAttachment.mockReset();
-  vi.stubEnv("WEIBO_IM_DB", ":memory:");
-  resetStoreForTests();
+  await closeDatabases();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -116,6 +115,10 @@ describe("portable backup", () => {
       const validated = await validateArchive(zip, stage, session.accountId, "", op);
       machine("restored");
       mergeArchive(stage, validated, true, op);
+      vi.stubEnv("WEIBO_IM_DATA_DIR", root);
+      vi.stubEnv("WEIBO_SESSION_FILE", path.join(root, "missing-session.json"));
+      const accounts = registry().db;
+      const history = getDatabase();
       const find = async (thread: typeof key | typeof group, q: string) =>
         (await searchConversation(session, thread, q, null, op.signal, {kind:"file"})).matchCount;
       expect(await find(group, "私聊专用")).toBe(0);
@@ -124,8 +127,15 @@ describe("portable backup", () => {
         expect(await find(key, "私聊专用")).toBe(1);
         expect(await find(key, "原名")).toBe(1);
       }
+      // The restored history has an active search reader. Close all three
+      // connections before the Windows exchange fixture removes the directory.
+      await closeDatabases();
+      expect(accounts.isOpen).toBe(false);
+      expect(history.isOpen).toBe(false);
+      for (const suffix of ["-shm", "-wal"]) {
+        expect(existsSync(path.join(root, "restored.sqlite" + suffix))).toBe(false);
+      }
     } finally {
-      await closeSearchWorker();
       stage.close();
     }
   });
@@ -485,9 +495,12 @@ describe("portable backup", () => {
       rememberDirectory(privateFolder);
       expect(await initialDirectory()).toBe(privateFolder);
       const accounts = new Registry(root);
-      accounts.change({action:"add"}, {uid:"101", cookie:"private-registry-session", store:"b".repeat(32)});
-      accounts.change({action:"bind", target:accounts.resolve({uid:"101"}), name:"never-export-alias"});
-      accounts.db.close();
+      try {
+        accounts.change({action:"add"}, {uid:"101", cookie:"private-registry-session", store:"b".repeat(32)});
+        accounts.change({action:"bind", target:accounts.resolve({uid:"101"}), name:"never-export-alias"});
+      } finally {
+        accounts.db.close();
+      }
       const localRegistry = path.join(root, "accounts.sqlite");
       const localState = readFileSync(localRegistry);
       const archive = path.join(root, "backup.zip");

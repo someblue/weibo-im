@@ -4,10 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { storeGlobals } from "./globals";
+import { resolveDatabasePath } from "./database-path";
+import { closeSearchWorker } from "./search-worker";
 import { reclassifyStoredRecalls } from "./migrations/reclassify-recalls";
 import { migrateSearchRevisions } from "./migrations/search-revisions";
 import { migrateQuoteSources } from "./migrations/quote-sources";
 import { migrateOutgoingQuotes } from "./outgoing-quotes";
+
+export { resolveDatabasePath };
 
 const MEMORY_DATABASE = ":memory:";
 
@@ -280,19 +284,6 @@ const MIGRATIONS: Migration[] = [
   },
 ];
 
-export function resolveDatabasePath(): string {
-  const explicitPath = process.env.WEIBO_IM_DB?.trim();
-  if (explicitPath && explicitPath.length > 0) {
-    return explicitPath;
-  }
-  const dataDirectory = process.env.WEIBO_IM_DATA_DIR?.trim();
-  const baseDirectory =
-    dataDirectory && dataDirectory.length > 0
-      ? dataDirectory
-      : path.join(process.cwd(), ".local");
-  return path.join(baseDirectory, "weibo-im.sqlite");
-}
-
 function readSchemaVersion(database: DatabaseSync): number {
   const row = database.prepare("select version from schema_version").get() as
     | { version: number | bigint }
@@ -336,11 +327,16 @@ function openDatabase(databasePath: string): { database: DatabaseSync; migration
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   }
   const database = new DatabaseSync(databasePath);
-  // WAL keeps the UI readable while a read-through write is in flight; it is a no-op in memory.
-  database.exec("pragma journal_mode = WAL");
-  database.exec("pragma busy_timeout = 5000");
-  database.exec("pragma synchronous = NORMAL");
-  return { database, migrationVersion: migrate(database) };
+  try {
+    // WAL keeps the UI readable while a read-through write is in flight; it is a no-op in memory.
+    database.exec("pragma journal_mode = WAL");
+    database.exec("pragma busy_timeout = 5000");
+    database.exec("pragma synchronous = NORMAL");
+    return { database, migrationVersion: migrate(database) };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 }
 
 export function getDatabase(): DatabaseSync {
@@ -355,11 +351,7 @@ export function getDatabase(): DatabaseSync {
     }
     return globals.db;
   }
-  if (globals.db) {
-    globals.db.close();
-    globals.db = null;
-  }
-  globals.migrationVersion = 0;
+  if (globals.db) void closeStore();
   const opened = openDatabase(databasePath);
   globals.db = opened.database;
   globals.dbPath = databasePath;
@@ -393,17 +385,10 @@ export function runInTransaction<Result>(work: () => Result): Result {
   }
 }
 
-/**
- * Drops the connection and every piece of process state derived from it. Tests run with
- * `WEIBO_IM_DB=:memory:`, so this rebuilds an empty schema and clears the TTL, single-flight
- * and backfill bookkeeping that would otherwise leak between cases in the same worker. On a file
- * database it closes and reopens the same file, which leaves the stored rows in place.
- */
-export function resetStoreForTests(): void {
+/** Detach immediately. Await the retired readers before deleting or replacing the files. */
+export function closeStore(): Promise<void> {
   const globals = storeGlobals();
-  if (globals.db) {
-    globals.db.close();
-  }
+  const writer = globals.db;
   globals.db = null;
   globals.dbPath = null;
   globals.migrationVersion = 0;
@@ -413,6 +398,12 @@ export function resetStoreForTests(): void {
   delete globals.historyRefreshFailure;
   globals.inflight.clear();
   globals.backfills.clear();
+  return closeSearchWorker(() => writer?.close());
+}
+
+/** Fixture setup and migration replay require an eagerly opened, migrated database. */
+export function resetStoreForTests(): void {
+  void closeStore();
   getDatabase();
 }
 

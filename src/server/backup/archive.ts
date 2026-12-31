@@ -261,10 +261,15 @@ function legacyRecord(row: Record<string, unknown>) {
 
 export function openStaging(filename: string) {
   const db = new DatabaseSync(filename);
-  db.exec(`create table records (thread text, id text, doc text not null, primary key(thread,id));
+  try {
+    db.exec(`create table records (thread text, id text, doc text not null, primary key(thread,id));
     create table conflicts (thread text, id text, reason text, primary key(thread,id));
     create table blobs (path text primary key, digest text not null, bytes blob not null);`);
-  return db;
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 async function extract(entry: FileEntry, password: string, op: Operation) {

@@ -20,7 +20,22 @@ process.env.WEIBO_BUILD_ID = manifest.buildId;
 process.env.WEIBO_BUILD_REVISION = manifest.revision;
 process.env.WEIBO_BUILD_TIME = manifest.builtAt ?? "";
 process.env.WEIBO_COMMIT_TIME = manifest.commitAt ?? "";
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await process.__imShutdown?.();
+    process.exit(0);
+  } catch {
+    process.exit(1);
+  }
+}
+if (process.env.WEIBO_DESKTOP_CONTROL_PIPE === "1") {
+  delete process.env.WEIBO_DESKTOP_CONTROL_PIPE;
+  process.stdin.once("end", shutdown).resume();
+}
 setInterval(() => {
-  try { process.kill(parentPid, 0); } catch { process.exit(0); }
+  try { process.kill(parentPid, 0); } catch { void shutdown(); }
 }, 1000).unref();
 require(path.join(__dirname, "server/server.js"));

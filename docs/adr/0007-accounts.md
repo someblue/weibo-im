@@ -3,6 +3,7 @@
 本决策替代 ADR-0003 的单账号和旧 HTTP 入口，以及 ADR-0005 的单一登录文件与全局续期锁。操作示例见[账号指南](../product/accounts.md)。
 
 - 桌面数据目录的 accounts.sqlite 单独保存账号、凭据、浏览器存储标识、别名、当前展示和登记版本。旧 weibo-session.json 先事务写入再删除。每 UID 单独续期，登录和续期由 Rust 在微博验证后通过私有通道提交，错号或版本改变即丢弃。切号不改登记版本。历史库 v23 为 Agent 对话索引增加 owner，保留 v22 搜索索引。旧的无归属 Agent 记录和未核实的 cookie 命名空间不分给新账号。
+- 同一服务内各路由共用一个账号库连接，切换展示账号不换库。桌面壳正常退出时关闭子进程的输入管道，Node 关闭账号库，等搜索线程释放只读连接后再关闭历史库，最后退出。壳最多等待两秒再强制回收卡住的子进程。父进程消失也会触发同一清理流程。测试删除数据目录前必须等待关闭完成，重建测试库只用于初始化或重放迁移。
 - 主窗口通过原生初始化拿到本次启动专用的桌面通道标识。原有业务 API 仅供桌面使用。原生凭据与客服接口另验宿主密钥。身份校验不提供本机程序间权限分档。
 - 先 GET /api/desktop/health 核对 service、cliProtocol=2、instanceId 及 capabilities 中的 explicit-uid、profiles、accounts、pinned-session。其后 CLI 路径均以 /api/cli/v2 开头，带 X-CLI-Protocol: 2 和 X-IM-Instance。POST 带同源 Origin。
 - GET /accounts 查看清单。POST /resolve 传 JSON `{}`、`{"uid":"101"}` 或 `{"profile":"a"}`。空对象仅在唯一登记时有效。将返回的 uid、revision 固定为 X-IM-UID、X-IM-Revision，持续核验每一页、每次轮询和二进制回包。实例不符退出 3，登记版本不符停止并重新核对。不得降级到旧服务。

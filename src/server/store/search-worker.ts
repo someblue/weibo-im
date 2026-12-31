@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { resolveDatabasePath } from "./db";
+import { resolveDatabasePath } from "./database-path";
 import type { RawSearchRecord } from "./messages";
 
 export interface SearchQuery {
@@ -29,6 +29,7 @@ interface SearchWorkerState {
 
 interface GlobalWithSearchWorker {
   __weiboImSearchWorker__?: SearchWorkerState;
+  __weiboImRetiringReaders__?: Set<Promise<void>>;
 }
 
 // Kept self-contained because an eval worker works from both Next's standalone output and the
@@ -38,7 +39,12 @@ const WORKER_SOURCE = String.raw`
   const { DatabaseSync } = require("node:sqlite");
   const database = new DatabaseSync(workerData.path, { readOnly: true });
   database.exec("pragma busy_timeout = 5000");
-  parentPort.on("message", ({ id, sql, bindings, cancelled }) => {
+  parentPort.on("message", ({ id, sql, bindings, cancelled, close }) => {
+    if (close) {
+      database.close();
+      parentPort.close();
+      return;
+    }
     // Skip stale work behind an in-flight SQLite scan, even if the worker
     // hasn't had a turn to process another message since cancellation.
     if (cancelled && Atomics.load(cancelled, 0)) {
@@ -60,13 +66,28 @@ function rejectPending(state: SearchWorkerState, error: Error): void {
   state.pending.clear();
 }
 
-export async function closeSearchWorker(): Promise<void> {
+// A synchronous store reset or route reload can retire a reader before teardown
+// starts. Keep its exit fence until Windows has released even that old file.
+function retire(state: SearchWorkerState, reason: string) {
+  const holder = globalThis as unknown as GlobalWithSearchWorker;
+  delete holder.__weiboImSearchWorker__;
+  rejectPending(state, new Error(reason));
+  const retiring = (holder.__weiboImRetiringReaders__ ??= new Set());
+  const exited = new Promise<void>((resolve) => state.worker.once("exit", () => resolve()));
+  retiring.add(exited);
+  void exited.then(() => retiring.delete(exited));
+  state.worker.ref();
+  if (state.source === WORKER_SOURCE) state.worker.postMessage({ close: true });
+  else void state.worker.terminate(); // A previous dev build may not understand close.
+}
+
+/** SQLite needs the last connection to be writable to checkpoint and remove WAL/SHM. */
+export async function closeSearchWorker(closeWriter?: () => void): Promise<void> {
   const holder = globalThis as unknown as GlobalWithSearchWorker;
   const state = holder.__weiboImSearchWorker__;
-  if (!state) return;
-  delete holder.__weiboImSearchWorker__;
-  rejectPending(state, new Error("Search worker closed"));
-  await state.worker.terminate();
+  if (state) retire(state, "Search worker closed");
+  if (holder.__weiboImRetiringReaders__?.size) await Promise.all(holder.__weiboImRetiringReaders__);
+  closeWriter?.();
 }
 
 function workerState(databasePath: string): SearchWorkerState {
@@ -75,8 +96,7 @@ function workerState(databasePath: string): SearchWorkerState {
   // A dev-server reload can preserve the global worker with an older message format.
   if (existing?.path === databasePath && existing.source === WORKER_SOURCE) return existing;
   if (existing) {
-    rejectPending(existing, new Error(existing.path === databasePath ? "Search worker changed" : "Search database changed"));
-    void existing.worker.terminate();
+    retire(existing, existing.path === databasePath ? "Search worker changed" : "Search database changed");
   }
 
   const worker = new Worker(WORKER_SOURCE, {
@@ -105,7 +125,6 @@ function workerState(databasePath: string): SearchWorkerState {
   });
   worker.on("error", (error) => {
     rejectPending(state, error);
-    if (holder.__weiboImSearchWorker__ === state) delete holder.__weiboImSearchWorker__;
   });
   worker.on("exit", (code) => {
     rejectPending(state, new Error(`Search worker exited with code ${code}`));

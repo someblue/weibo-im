@@ -59,3 +59,15 @@ it.each(excludedCases)("rejects %s including when kind must be inferred", (_, ra
   expect(canReactToMessage("group:101", message)).toBe(false);
   expect(canReactToMessage("group:101", { ...message, kind: undefined })).toBe(false);
 });
+
+it("replaces all summary fields on upgrade without reviving a withdrawn message", () => {
+  const summary = { ...normalizeMessage({ id: "5", media_type: 13, is_redenvelope: 1,
+    url_objects: [{ object: { object: { url: "https://hongbao.weibo.com/example" } } }] }), summaryOnly: true };
+  const full = JSON.parse(JSON.stringify(normalizeMessage({ id: "5", content: "reply" })));
+  const [upgraded] = mergeMessages([summary], [full]);
+  expect(upgraded).toEqual(full);
+  expect(canReactToMessage("group:101", upgraded)).toBe(true);
+  const [withdrawn] = mergeMessages([{ ...summary, isRecalled: true, kind: "recalled" }], [full]);
+  expect(withdrawn.kind).toBe("recalled");
+  expect(canReactToMessage("group:101", withdrawn)).toBe(false);
+});

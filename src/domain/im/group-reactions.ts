@@ -1,3 +1,4 @@
+import { hasRedPacketCard } from "./group-notifications";
 import { getMessageId } from "./message";
 import { classifyMessage } from "./message-kind";
 import type { WeiboMessage } from "@/types/im";
@@ -25,10 +26,7 @@ export function canReactToMessage(key: string, message: WeiboMessage): boolean {
   if (message.summaryOnly || message.isRecalled || message.isJoinNotice ||
       (message.kind ?? classifyMessage(message)) !== "chat" ||
       message.is_redenvelope || message.media_type === 13 || message.media_type === 17 ||
-      message.url_objects?.some(item => {
-        const url = item.object?.object?.url;
-        return typeof url === "string" && url.includes("hongbao.weibo.com");
-      })) return false;
+      hasRedPacketCard(message)) return false;
 
   // Attachments, voice clips and shared cards can have no caption at all.
   if (message.imageUrl || message.pic_infos?.length || message.fids?.length ||

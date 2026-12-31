@@ -258,7 +258,10 @@ export function mergeMessages(
             : undefined;
         // A store-projected recall already contains exactly what this account captured. A cached
         // bubble or contact summary cannot supply additional evidence for a missing original.
-        const mergedMessage: WeiboMessage = message.hasRecallArchive !== undefined ? message : {
+        // A complete row supersedes the entire preview. Missing optional fields are often
+        // absent from the JSON payload, so a spread would retain stale cards and media flags.
+        const replacesSummary = previousMessage.summaryOnly && !message.summaryOnly && !isNowRecalled;
+        const mergedMessage: WeiboMessage = message.hasRecallArchive !== undefined || replacesSummary ? message : {
           ...previousMessage,
           ...message,
           summaryOnly: message.summaryOnly,

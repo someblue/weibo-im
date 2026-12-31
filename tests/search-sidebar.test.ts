@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { historyRequest } from "@/server/im/history-queue";
 import { bindSearchDownload } from "@/server/store/downloads";
 import { NextRequest } from "next/server";
@@ -13,7 +14,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { currentSchemaVersion, getDatabase, resetStoreForTests } from "@/server/store/db";
 import { upsertMessages } from "@/server/store/messages";
-import { closeSearchWorker } from "@/server/store/search-worker";
 import { toUpsert } from "@/server/im/history";
 import { historyStatus } from "@/server/store/history-state";
 import { searchConversation } from "@/server/im/conversation-search";
@@ -49,9 +49,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", upstream);
 });
 afterEach(async () => {
-  await closeSearchWorker();
-  vi.stubEnv("WEIBO_IM_DB", ":memory:");
-  resetStoreForTests();
+  await closeDatabases();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   rmSync(dir, { recursive: true, force: true });

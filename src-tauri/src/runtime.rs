@@ -130,7 +130,8 @@ impl DesktopRuntime {
         let support_key = uuid::Uuid::new_v4().to_string();
         command.env("WEIBO_SHELL_KEY", &support_key);
         let mut child = command
-            .stdin(Stdio::null())
+            .env("WEIBO_DESKTOP_CONTROL_PIPE", "1")
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -197,8 +198,19 @@ impl DesktopRuntime {
 
     pub fn stop(&self) {
         if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+            // Windows kill() bypasses Node exit hooks. EOF asks the private child to close
+            // SQLite first. Keep a bounded fallback for a stalled server or failed startup.
+            if let Some(input) = child.stdin.take() {
+                drop(input);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             if let Ok(rx) = self.drained.lock() {
                 for _ in 0..2 {
                     if rx.recv_timeout(Duration::from_millis(150)).is_err() {

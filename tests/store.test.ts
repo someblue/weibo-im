@@ -1,4 +1,4 @@
-import { closeSearchWorker } from "@/server/store/search-worker";
+import { closeDatabases } from "@/server/store/close";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -158,12 +158,11 @@ describe("file backed database", () => {
   });
 
   afterEach(async () => {
-    await closeSearchWorker();
+    await closeDatabases();
     if (previousDb === undefined) delete process.env.WEIBO_IM_DB;
     else process.env.WEIBO_IM_DB = previousDb;
     if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
     else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
-    resetStoreForTests();
     if (temporaryRoot) {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
       temporaryRoot = null;
@@ -477,7 +476,6 @@ describe("recall reclassification migration", () => {
     else process.env.WEIBO_IM_DB = previousDb;
     if (previousDataDir === undefined) delete process.env.WEIBO_IM_DATA_DIR;
     else process.env.WEIBO_IM_DATA_DIR = previousDataDir;
-    resetStoreForTests();
     if (temporaryRoot) {
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
       temporaryRoot = null;

@@ -43,11 +43,24 @@ export function transaction<T>(db: DatabaseSync, work: () => T): T {
 
 export class Registry {
   readonly db: DatabaseSync;
-  constructor(directory: string, legacy = path.join(directory, "weibo-session.json")) {
+  constructor(directory: string | DatabaseSync, legacy?: string) {
+    if (typeof directory !== "string") {
+      this.db = directory;
+      return;
+    }
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const file = path.join(directory, "accounts.sqlite");
     fs.closeSync(fs.openSync(file, "a", 0o600));
-    const db = (this.db = new DatabaseSync(file));
+    this.db = new DatabaseSync(file);
+    try {
+      this.initialize(legacy ?? path.join(directory, "weibo-session.json"));
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+  private initialize(legacy: string) {
+    const db = this.db;
     db.exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
       CREATE TABLE IF NOT EXISTS accounts (
         uid TEXT PRIMARY KEY, profile TEXT UNIQUE, name TEXT, revision TEXT NOT NULL,
@@ -243,6 +256,7 @@ export class Registry {
 }
 
 const shared = globalThis as typeof globalThis & {
+  imRegistry?: { directory: string; legacy: string; db: DatabaseSync };
   imInstance?: string;
   imBinding?: AsyncLocalStorage<Binding>;
   imDesktopView?: AsyncLocalStorage<string>;
@@ -258,13 +272,24 @@ export const binding = (shared.imBinding ??= new AsyncLocalStorage<Binding>());
 // caller's module, sharing only SQLite state, ALS and plain operation data.
 let local: Registry | undefined;
 export function registry() {
-  return (local ??= new Registry(
-    process.env.WEIBO_IM_DATA_DIR || path.join(process.cwd(), ".local"),
-    process.env.WEIBO_SESSION_FILE,
-  ));
+  const directory = path.resolve(process.env.WEIBO_IM_DATA_DIR || ".local");
+  const legacy = path.resolve(process.env.WEIBO_SESSION_FILE || path.join(directory, "weibo-session.json"));
+  const current = shared.imRegistry;
+  if (current && (current.directory !== directory || current.legacy !== legacy)) closeRegistry();
+  if (!shared.imRegistry) {
+    local = new Registry(directory, legacy);
+    shared.imRegistry = { directory, legacy, db: local.db };
+  } else if (local?.db !== shared.imRegistry.db) {
+    local = new Registry(shared.imRegistry.db);
+  }
+  return local;
+}
+export function closeRegistry() {
+  shared.imRegistry?.db.close();
+  delete shared.imRegistry;
+  local = undefined;
 }
 export function resetRegistryForTests() {
   if (!process.env.VITEST) throw new Error("test only");
-  local?.db.close();
-  local = undefined;
+  closeRegistry();
 }

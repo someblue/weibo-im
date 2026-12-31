@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -82,9 +83,10 @@ describe("weibo-im search", () => {
       await check("更正乙", "1", true);
       await check("旧稿甲");
     } finally {
-      await closeSearchWorker();
+      await server?.close();
+      server = null;
+      await closeDatabases();
       vi.unstubAllEnvs();
-      resetStoreForTests();
       rmSync(dir, { recursive: true, force: true });
     }
   });

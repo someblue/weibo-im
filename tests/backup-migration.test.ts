@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { open } from "node:fs/promises";
@@ -85,10 +86,9 @@ beforeEach(() => {
   vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", root);
   machine("a");
 });
-afterEach(() => {
+afterEach(async () => {
   requestAttachment.mockReset();
-  vi.stubEnv("WEIBO_IM_DB", ":memory:");
-  resetStoreForTests();
+  await closeDatabases();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -485,9 +485,12 @@ describe("portable backup", () => {
       rememberDirectory(privateFolder);
       expect(await initialDirectory()).toBe(privateFolder);
       const accounts = new Registry(root);
-      accounts.change({action:"add"}, {uid:"101", cookie:"private-registry-session", store:"b".repeat(32)});
-      accounts.change({action:"bind", target:accounts.resolve({uid:"101"}), name:"never-export-alias"});
-      accounts.db.close();
+      try {
+        accounts.change({action:"add"}, {uid:"101", cookie:"private-registry-session", store:"b".repeat(32)});
+        accounts.change({action:"bind", target:accounts.resolve({uid:"101"}), name:"never-export-alias"});
+      } finally {
+        accounts.db.close();
+      }
       const localRegistry = path.join(root, "accounts.sqlite");
       const localState = readFileSync(localRegistry);
       const archive = path.join(root, "backup.zip");

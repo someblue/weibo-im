@@ -69,8 +69,8 @@ before(async () => {
   manifest = JSON.parse(readFileSync(path.join(directory, "manifest.json"), "utf8"));
   child = spawn(path.join(directory, nodeName), [path.join(directory, "launcher.cjs")], {
     cwd: directory,
-    env: launcherEnvironment(),
-    stdio: ["ignore", "pipe", "pipe"],
+    env: launcherEnvironment({ WEIBO_DESKTOP_CONTROL_PIPE: "1" }),
+    stdio: ["pipe", "pipe", "pipe"],
   });
   child.stdout.on("data", bytes => { output += bytes; });
   child.stderr.on("data", bytes => { output += bytes; });
@@ -86,11 +86,20 @@ before(async () => {
 });
 
 after(async () => {
-  if (child && child.exitCode === null) {
-    child.kill();
-    await once(child, "exit");
+  try {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      const fallback = setTimeout(() => child.kill(), 5000);
+      try {
+        child.stdin.end();
+        assert.deepEqual(await exited, [0, null]);
+      } finally {
+        clearTimeout(fallback);
+      }
+    }
+  } finally {
+    if (directory) rmSync(directory, { recursive: true, force: true });
   }
-  if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
 test("the distributed server contains only runtime directories and its Agent template", () => {
@@ -102,9 +111,12 @@ test("the distributed server contains only runtime directories and its Agent tem
 test("relocated bundled Node serves exact build without system Node, pnpm, port 3000, tokens, or cookies", async () => {
   const response = await fetch(`${origin}/api/desktop/health`);
   assert.equal(response.status, 200);
-  const { architecture, ...health } = await response.json();
+  const { architecture, instanceId, ...health } = await response.json();
+  assert.match(instanceId, /^[a-f0-9-]{36}$/);
   assert.match(architecture, /^(arm64|aarch64|x86_64)$/);
   assert.deepEqual(health, {
+    cliProtocol: 2,
+    capabilities: ["explicit-uid", "profiles", "accounts", "pinned-session", "like"],
     service: "weibo-im-desktop",
     version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
     buildId: manifest.buildId,
@@ -114,6 +126,10 @@ test("relocated bundled Node serves exact build without system Node, pnpm, port 
     builtAt: manifest.builtAt,
     commitAt: manifest.commitAt,
   });
+  const list = runBundledNode([path.join(directory, "cli", "cli.cjs"), "accounts", "list", "--server", origin, "--json"]);
+  assert.equal(list.status, 0, list.stderr);
+  assert.deepEqual(JSON.parse(list.stdout).accounts, []);
+  assert.ok(existsSync(path.join(directory, "accounts.sqlite")));
   const page = await fetch(origin);
   assert.equal(page.status, 200);
   const html = await page.text();

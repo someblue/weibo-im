@@ -1,4 +1,6 @@
+import { closeDatabases } from "@/server/store/close";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +23,9 @@ import { insertAgentSession, getAgentSession } from "@/server/store/agent-sessio
 import { proxy } from "@/proxy";
 import { runCli } from "@/cli/run";
 import { createTestContext, startMockServer, makeContactsResponse } from "./cli/helpers";
-import { resetStoreForTests } from "@/server/store/db";
+import { storeGlobals } from "@/server/store/globals";
+import { searchFileDatabase } from "@/server/store/search-worker";
+import { getDatabase, resetStoreForTests } from "@/server/store/db";
 
 let root: string;
 const one = { uid: "101", store: "1".repeat(32), cookie: "test-a" };
@@ -51,13 +55,51 @@ beforeEach(() => {
   vi.stubEnv("PORT", "39998");
   resetStoreForTests();
 });
-afterEach(() => {
-  resetRegistryForTests();
-  resetStoreForTests();
+afterEach(async () => {
+  await closeDatabases();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
 describe("account registry and CLI v2", () => {
+  it("closes both writers and retired search readers across directory changes without reopening", async () => {
+    const previous = registry().db;
+    const history = getDatabase();
+    await searchFileDatabase({ sql: "select 1", bindings: [] });
+    const next = join(root, "next");
+    vi.stubEnv("WEIBO_IM_DATA_DIR", next);
+    vi.stubEnv("WEIBO_IM_DB", join(next, "history.sqlite"));
+    const current = registry().db;
+    const other = getDatabase();
+    expect(previous.isOpen).toBe(false);
+    expect(current.isOpen).toBe(true);
+    await searchFileDatabase({ sql: "select 1", bindings: [] });
+    await Promise.all([closeDatabases(), closeDatabases()]);
+    expect(history.isOpen).toBe(false);
+    expect(current.isOpen).toBe(false);
+    expect(other.isOpen).toBe(false);
+    expect(storeGlobals().db).toBeNull();
+    for (const folder of [root, next]) {
+      for (const suffix of ["-wal", "-shm"]) expect(existsSync(join(folder, "history.sqlite" + suffix))).toBe(false);
+    }
+  });
+
+  it("closes databases when initialization fails before publishing a handle", async () => {
+    await closeDatabases();
+    const broken = join(root, "broken.sqlite");
+    writeFileSync(broken, "invalid database");
+    writeFileSync(join(root, "accounts.sqlite"), "invalid database");
+    vi.stubEnv("WEIBO_IM_DB", broken);
+    const closed = vi.spyOn(DatabaseSync.prototype, "close");
+    try {
+      expect(() => registry()).toThrow();
+      expect(() => getDatabase()).toThrow();
+      expect(closed).toHaveBeenCalledTimes(2);
+      expect(storeGlobals().db).toBeNull();
+    } finally {
+      closed.mockRestore();
+    }
+  });
+
   it("adopts one legacy session exactly once and never chooses a current or online account among two", async () => {
     const file = join(root, "weibo-session.json");
     expect((await (await request("resolve", {})).json()).error.code).toBe("NO_ACCOUNTS");

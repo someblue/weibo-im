@@ -1,3 +1,4 @@
+import { closeDatabases } from "@/server/store/close";
 import { cachedHistory } from "@/server/im/history";
 import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -8,7 +9,7 @@ import { promisify } from "node:util";
 import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as getData, POST as postBatch } from "@/app/api/cli/v2/[...path]/route";
-import { registry,instanceId,resetRegistryForTests } from "@/server/accounts/registry";
+import { registry,instanceId } from "@/server/accounts/registry";
 import {capabilities} from "@/domain/accounts";
 import { POST as postOne } from "@/app/api/weibo/send/route";
 import { transportReceiptUnclear } from "@/domain/im/send-batch";
@@ -91,6 +92,15 @@ async function readBody(request: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+const servers = new Set<ReturnType<typeof createServer>>();
+function closeServer(server: ReturnType<typeof createServer>) {
+  return new Promise<void>((resolve, reject) => server.close((error) => {
+    servers.delete(server);
+    if (error) reject(error);
+    else resolve();
+  }));
+}
+
 async function startApp() {
   const server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
     const host = request.headers.host ?? "127.0.0.1";
@@ -118,11 +128,12 @@ async function startApp() {
     response.end(Buffer.from(await answered.arrayBuffer()));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.add(server);
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no port");
   return {
     url: `http://127.0.0.1:${address.port}`,
-    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+    close: () => closeServer(server),
   };
 }
 
@@ -192,11 +203,10 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
   });
 
   afterEach(async () => {
+    await Promise.all(Array.from(servers, closeServer));
     await settleBackfillsForTests();
-    resetRegistryForTests();
+    await closeDatabases();
     vi.unstubAllGlobals();
-    vi.stubEnv("WEIBO_IM_DB", ":memory:");
-    resetStoreForTests();
     vi.unstubAllEnvs();
     if (directory) rmSync(directory, { recursive: true, force: true });
   });

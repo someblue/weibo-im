@@ -73,16 +73,18 @@ it("reads back after timeout and manual refresh never repeats the write", async 
   expect(fetcher.mock.calls.filter(([url]) => url.includes("attitude.json"))).toHaveLength(1);
 });
 
-it.each(reactionCases)("writes and confirms add and cancel for %s", async (_, raw) => {
+it.each(reactionCases)("adds and cancels both quick likes and picker reactions for %s", async (_, raw) => {
   vi.mocked(storedMessage).mockReturnValue(row(raw));
   const fetcher = vi.fn(async (url: string) => Response.json(url.includes("query_primary_info")
     ? { attitude_config: { attitudes: ["打call", "good"] } } : { result: true }));
   vi.stubGlobal("fetch", fetcher);
-  for (const selected of [true, false]) {
-    vi.mocked(readGroupReactions).mockResolvedValueOnce(selected ? [{ name: "打call", count: 1, selected }] : []);
-    expect((await request({ name: "打call", selected })).status).toBe(200);
+  for (const name of ["good", "打call"]) {
+    for (const selected of [true, false]) {
+      vi.mocked(readGroupReactions).mockResolvedValueOnce(selected ? [{ name, count: 1, selected }] : []);
+      expect((await request({ name, selected })).status).toBe(200);
+    }
   }
-  expect(fetcher.mock.calls.filter(([url]) => url.includes("attitude.json"))).toHaveLength(2);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes("attitude.json"))).toHaveLength(4);
 });
 
 it("rejects even quick likes on excluded and incomplete targets before any request", async () => {

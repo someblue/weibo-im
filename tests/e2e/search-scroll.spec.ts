@@ -256,3 +256,42 @@ for (const action of ["收藏往返", "加载失败", "加载完成"]) {
     await expect(hits.last()).toBeInViewport();
   });
 }
+
+test("触底排队期间新版移除下一页后仍能发现新消息", async ({ page }) => {
+  const { panel } = await setup(page);
+  await panel.getByText("文件", { exact: true }).click();
+  const hits = panel.getByTestId("message-search-result");
+  await expect(hits).toHaveCount(100);
+  const gate = Promise.withResolvers<void>();
+  let version = 1;
+  const cursors: string[] = [];
+  await page.route("**/api/weibo/search", async (route) => {
+    const { accountId, conversationKey, cursor, revisionOnly } = route.request().postDataJSON();
+    if (cursor) cursors.push(cursor.messageId);
+    if (revisionOnly && version === 1) {
+      version = 2;
+      await gate.promise;
+    }
+    const head = { ok: true, accountId, conversationKey, revision: "v" + version };
+    if (revisionOnly) return route.fulfill({ json: head });
+    const count = version === 2 ? 99 : 100;
+    return route.fulfill({ json: {
+      ...head, offset: 0, total: count, matchCount: count, earliest: 1,
+      previous: null, olderCursor: null, next: null,
+      hits: Array.from({ length: count }, (_, i) => ({
+        messageId: String(1003 - i), time: 200 - i, sender: "成员", text: "记录", filename: "记录.pdf",
+      })),
+    } });
+  });
+  await expect.poll(() => version).toBe(2);
+  const sentinel = panel.getByTestId("message-search-results-limited");
+  await sentinel.scrollIntoViewIfNeeded();
+  await expect(sentinel).toBeInViewport();
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  gate.resolve();
+  await expect(hits).toHaveCount(99);
+  version = 3;
+  await expect(hits).toHaveCount(100);
+  expect(cursors).toEqual([]);
+});

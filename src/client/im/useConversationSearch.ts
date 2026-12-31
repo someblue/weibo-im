@@ -99,10 +99,11 @@ export function useConversationSearch(
       } finally {
         busy = false;
         if (!signal.aborted) {
-          if (queued) {
-            queued = false;
-            void read(true);
-          } else timer = window.setTimeout(() => void read(false), REVISION_CHECK_MS);
+          // A refresh can remove the cursor while a sentinel is waiting.
+          const moreAvailable = queued && current?.next;
+          queued = false;
+          if (moreAvailable) void read(true);
+          else timer = window.setTimeout(() => void read(false), REVISION_CHECK_MS);
         }
       }
     }

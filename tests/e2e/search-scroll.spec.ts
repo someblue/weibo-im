@@ -197,3 +197,62 @@ test("同一右栏共享拖拽宽度，日历不随栏宽拉伸，关搜索不�
   await expect(panel).toHaveCount(0);
   await expect(agent).toHaveCount(0);
 });
+
+test("宽屏拖到 20% 以下仍能跨工具和重启保留", async ({ page }) => {
+  await page.setViewportSize({ width: 2400, height: 850 });
+  const { panel } = await setup(page);
+  const grip = (await page.getByTestId("agent-panel-resize-handle").boundingBox())!;
+  await page.mouse.move(grip.x + 2, grip.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(2068, grip.y + 100, { steps: 10 });
+  await page.mouse.up();
+  const width = await panel.evaluate((n) => n.clientWidth);
+  expect(width).toBeLessThan(380);
+  await panel.getByLabel("关闭搜索").click();
+  await page.getByTestId("agent-panel-toggle").click();
+  await expect.poll(() => page.getByTestId("agent-panel").evaluate((n) => n.clientWidth)).toBeCloseTo(width, -1);
+  await page.reload();
+  await page.getByTestId("message-search-toggle").click();
+  await expect.poll(() => panel.evaluate((n) => n.clientWidth)).toBeCloseTo(width, -1);
+});
+
+for (const action of ["收藏往返", "加载失败", "加载完成"]) {
+  test(action + "后保留搜索第二批结果和阅读位置", async ({ page }) => {
+    const { panel } = await setup(page);
+    const gate = Promise.withResolvers<void>();
+    if (action === "收藏往返") {
+      await page.route("**/api/backup", (route) => route.fulfill({
+        json: route.request().postDataJSON().action === "favorites"
+          ? [{ key: "dm:303", id: "3001", name: "用户小明", sender: "小明", sent: 1700000000, kind: "文本", text: "私信" }]
+          : [],
+      }));
+    } else {
+      await page.route("**/api/weibo/search/load", async (route) => {
+        await gate.promise;
+        if (action === "加载失败") return route.fulfill({ status: 503 });
+        return route.fulfill({ body: JSON.stringify({ added: 10, stopped: "batch" }) + "\n" });
+      });
+      await panel.getByTestId("message-search-extend").click();
+      await expect(panel.getByRole("progressbar")).toBeVisible();
+    }
+    await panel.getByText("文件", { exact: true }).click();
+    const hits = panel.getByTestId("message-search-result");
+    await expect(hits).toHaveCount(100);
+    await hits.last().scrollIntoViewIfNeeded();
+    await expect(hits).toHaveCount(110);
+    await hits.last().scrollIntoViewIfNeeded();
+    await expect(hits.last()).toBeInViewport();
+    if (action === "收藏往返") {
+      await page.getByRole("button", { name: "收藏消息", exact: true }).click();
+      await page.locator('[data-star="dm:303/3001"]').getByRole("button", { name: /定位/ }).click();
+      await expect(panel).toHaveCount(0);
+      await page.getByRole("button", { name: /返回收藏消息/ }).click();
+      await page.getByRole("button", { name: "返回", exact: true }).click();
+    } else {
+      gate.resolve();
+      await expect(panel.getByRole("progressbar")).toHaveCount(0);
+    }
+    await expect(hits).toHaveCount(110);
+    await expect(hits.last()).toBeInViewport();
+  });
+}

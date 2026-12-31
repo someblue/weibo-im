@@ -12,7 +12,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import type { ConversationKey } from "@/types/api";
 
 const CONTACT_WIDTH = { key: "weibo-im.contacts.width-px", min: 264, max: 480, initial: 352 };
-const RIGHT_WIDTH = { key: "weibo-im.agent-panel.width-percent", min: 20, max: 60, initial: 41 };
+const RIGHT_WIDTH = { key: "weibo-im.agent-panel.width-percent", min: 1, max: 60, initial: 41 };
 const RIGHT_MIN_WIDTH = 260;
 const MESSAGE_MIN_WIDTH = 300;
 const AGENT_OPEN_KEY = "weibo-im.agent-panel.open";

@@ -21,6 +21,7 @@ interface MessageSearchProps {
   onFilter: (filter?: SearchFilter) => void;
   page: ConversationSearchPage | null | undefined;
   previous?: ConversationSearchPage | null;
+  scrollPositionRef: React.RefObject<number>;
   loadMore: () => void;
   tail: TailState;
   onRetry: () => void;
@@ -41,6 +42,7 @@ export function MessageSearch({
   onFilter,
   page,
   previous,
+  scrollPositionRef,
   loadMore,
   tail,
   onRetry,
@@ -95,8 +97,8 @@ export function MessageSearch({
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
   const paused = slot?.paused;
   useLayoutEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = 0;
-  }, [query, filter]);
+    if (scroller.current) scroller.current.scrollTop = scrollPositionRef.current;
+  }, [scrollPositionRef]);
   useEffect(() => {
     const node = sentinel.current;
     if (!node || !page?.next || tail !== "idle" || paused) return;
@@ -296,7 +298,12 @@ export function MessageSearch({
           ))}
         </div>
       </div>
-      <div ref={scroller} data-testid="search-scroll" className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs">
+      <div
+        ref={scroller}
+        onScroll={(event) => { scrollPositionRef.current = event.currentTarget.scrollTop; }}
+        data-testid="search-scroll"
+        className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs"
+      >
         {dayNotice && (
           <button
             className={smallButton}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { SearchFilter, ConversationSearchPage } from "@/types/api";
 import { fetchConversationSearch, fetchSearchRevision } from "./transport";
 
@@ -31,8 +31,8 @@ export function useConversationSearch(
   const [retry, setRetry] = useState(0);
   const refresh = useCallback(() => setRetry((n) => n + 1), []);
   const request = useMemo(
-    () => (open && key ? { accountId, key, query: query.trim(), retry, filterKey, filter } : null),
-    [open, key, accountId, query, retry, filterKey, filter],
+    () => (open && key ? { accountId, key, query: query.trim(), filterKey, filter } : null),
+    [open, key, accountId, query, filterKey, filter],
   );
   const [result, setResult] = useState<{
     request: typeof request;
@@ -43,23 +43,27 @@ export function useConversationSearch(
   const loadMore = useCallback(() => extend.current?.(), []);
   if (!open && result) setResult(undefined);
 
+  // An Activity can reconnect this effect without changing the user's query.
+  // Keep the previous snapshot visible while validating it or refreshing after a load.
+  const snapshot = useEffectEvent(() => result?.request === request ? result : undefined);
   useEffect(() => {
     if (!request) return;
     const task = new AbortController();
     const { signal } = task;
     const { accountId, key, query, filter } = request;
-    let current: ConversationSearchPage | null = null;
+    const saved = snapshot();
+    let current = saved?.page ?? null;
     let timer: number;
     let busy = false;
     let queued = false;
-    let tail: TailState = "idle";
+    let tail: TailState = saved?.tail === "failed" ? "failed" : "idle";
     function publish(state: TailState) {
       tail = state;
       if (!signal.aborted) setResult({ request, page: current, tail });
     }
 
     // A single lane serializes the revision poll and all sentinel / retry events.
-    async function read(more: boolean) {
+    async function read(more: boolean, force = false) {
       if (signal.aborted || (more && !current?.next)) return;
       if (busy) {
         if (more && tail !== "loading") queued = true;
@@ -77,7 +81,7 @@ export function useConversationSearch(
             publish("idle");
             return;
           }
-        } else if (current && current.revision === (await fetchSearchRevision(accountId, key, signal))) return;
+        } else if (!force && current && current.revision === (await fetchSearchRevision(accountId, key, signal))) return;
         if (signal.aborted) return;
         // Keep the loaded depth across a live update. Swap only a consistent snapshot.
         const depth = current?.hits.length ?? 0;
@@ -103,13 +107,16 @@ export function useConversationSearch(
       }
     }
     extend.current = () => void read(true);
-    timer = window.setTimeout(() => void read(false), query ? SEARCH_DEBOUNCE_MS : 0);
+    timer = window.setTimeout(() => {
+      if (saved?.tail === "loading") publish("idle");
+      void read(false, !!current);
+    }, query && !current ? SEARCH_DEBOUNCE_MS : 0);
     return () => {
       window.clearTimeout(timer);
       extend.current = null;
       task.abort();
     };
-  }, [request]);
+  }, [request, retry]);
 
   const active = result?.request === request ? result : undefined;
   return { page: active?.page, tail: active?.tail ?? "idle", loadMore, refresh, previous: result?.page };

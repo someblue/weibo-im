@@ -8,7 +8,8 @@ import { getDatabase, resetStoreForTests } from "@/server/store/db";
 import { upsertMessages } from "@/server/store/messages";
 import { toUpsert } from "@/server/im/history";
 import { closeDatabases } from "@/server/store/close";
-import { resetImageProxyForTests } from "@/server/image-proxy/service";
+import { resolveServerImage } from "@/server/image-proxy/message-image";
+import { imageProxyStatsForTests, withDownloadSlot, resetImageProxyForTests } from "@/server/image-proxy/service";
 import { appendSearchPage } from "@/client/im/useConversationSearch";
 import type { ConversationSearchPage } from "@/types/api";
 import { chineseDate } from "@/components/ui/calendar-popover";
@@ -150,4 +151,41 @@ it("deduplicates overlapping batches and rejects stale and stuck cursors", () =>
 it("uses Chinese calendar order and pads each field across leap years", () => {
   expect(chineseDate(priorMonth(new Date(2024, 2, 31)))).toBe("2024年02月29日");
   expect(chineseDate(priorMonth(new Date(2026, 0, 1)))).toBe("2025年12月01日");
+});
+
+it("aborts a slow upstream download and frees its slot when the gallery closes", async () => {
+  seed("901", "group:101");
+  const stop = new AbortController();
+  const started = Promise.withResolvers<AbortSignal>();
+  upstream.mockImplementationOnce((_url, init) => new Promise((_, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    started.resolve(signal);
+  }));
+  const pending = preview("901", "group:101", stop.signal);
+  const signal = await started.promise;
+  stop.abort();
+  expect(signal.aborted).toBe(true);
+  expect((await pending).ok).toBe(false);
+  expect(imageProxyStatsForTests().activeDownloads).toBe(0);
+});
+
+it("keeps a queued foreground PID lookup independent of a cancelled gallery lookup", async () => {
+  vi.stubEnv("WEIBO_IM_IMAGE_MAX_CONCURRENCY", "1");
+  const held = Promise.withResolvers<void>();
+  const blocker = withDownloadSlot(() => held.promise);
+  const stop = new AbortController();
+  const source = { kind: "pid" as const, pid: "abc123" };
+  upstream.mockResolvedValueOnce(Response.json({ abc123: "https://wx1.sinaimg.cn/large/resource.jpg" }));
+  const background = resolveServerImage(source, "uid:901", {
+    signal: stop.signal,
+    beforeFetch: () => stop.signal.throwIfAborted(),
+  });
+  const foreground = resolveServerImage(source, "uid:901");
+  stop.abort();
+  held.resolve();
+  await blocker;
+  await expect(background).rejects.toMatchObject({ name: "AbortError" });
+  await expect(foreground).resolves.toMatchObject({ url: "https://wx1.sinaimg.cn/large/resource.jpg" });
+  expect(upstream).toHaveBeenCalledTimes(1);
 });

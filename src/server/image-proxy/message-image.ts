@@ -2,7 +2,7 @@ import { isPictureId, protocolPictureUrl, type MessageImageSource } from "@/doma
 import { InvalidParamsError, SessionExpiredError, SessionMissingError, UpstreamNetworkError, UpstreamProtocolError, UpstreamTimeoutError, WeiboApiError } from "../weibo/errors";
 import { checkBusinessError } from "../weibo/protocol";
 import { getServerSession, type ServerSession } from "../weibo/session";
-import { proxyImage, readBoundedImageBody, withDownloadSlot } from "./service";
+import { downloadSignal, type PreviewRequest, proxyImage, readBoundedImageBody, withDownloadSlot } from "./service";
 import { validateImageUrl } from "./validator";
 
 export function messageImageSession(account: unknown): ServerSession {
@@ -25,18 +25,19 @@ export function parseImageSource(value: unknown): MessageImageSource {
 // Resolve only a single picture ID, with no durable account-derived URL cache.
 const pendingPictures = new Map<string, Promise<string>>();
 
-async function pictureUrl(pid: string, session: ServerSession, beforeFetch?: () => void): Promise<string> {
+async function pictureUrl(pid: string, session: ServerSession, preview?: PreviewRequest): Promise<string> {
   const key = `${session.accountId}\0${session.cookie}\0${pid}`;
-  let pending = pendingPictures.get(key);
+  // A cancellable gallery request must never own the foreground viewer’s promise.
+  let pending = preview ? undefined : pendingPictures.get(key);
   if (!pending) {
     pending = withDownloadSlot(async () => {
-      beforeFetch?.();
+      preview?.beforeFetch();
       const url = new URL("https://api.weibo.com/webim/pic_infos.json");
       url.search = new URLSearchParams({ pids: pid, source: "209678993" }).toString();
       let response: Response;
       try {
         response = await fetch(url, { redirect: "manual", cache: "no-store",
-          signal: AbortSignal.timeout(6000), headers: { Cookie: session.cookie, Referer: "https://api.weibo.com/chat" } });
+          signal: downloadSignal(preview), headers: { Cookie: session.cookie, Referer: "https://api.weibo.com/chat" } });
       } catch (error) {
         if (error instanceof DOMException && error.name === "TimeoutError") throw new UpstreamTimeoutError();
         throw new UpstreamNetworkError("Picture metadata request failed");
@@ -61,23 +62,24 @@ async function pictureUrl(pid: string, session: ServerSession, beforeFetch?: () 
       validateImageUrl(resolved);
       return resolved;
     });
+    if (preview) return pending;
     pendingPictures.set(key, pending);
     void pending.finally(() => pendingPictures.delete(key)).catch(() => {});
   }
   return pending;
 }
 
-export async function resolveServerImage(source: MessageImageSource, account: unknown, beforeFetch?: () => void): Promise<{ url: string; session: ServerSession }> {
+export async function resolveServerImage(source: MessageImageSource, account: unknown, preview?: PreviewRequest): Promise<{ url: string; session: ServerSession }> {
   const session = messageImageSession(account);
-  const url = source.kind === "pid" ? await pictureUrl(source.pid, session, beforeFetch) : validateImageUrl(source.url).url.href;
+  const url = source.kind === "pid" ? await pictureUrl(source.pid, session, preview) : validateImageUrl(source.url).url.href;
   messageImageSession(account);
   return { url, session };
 }
 
 /** Preserve the original container: decoding and animation belong to the platform image renderer. */
-export async function proxyMessageImage(source: MessageImageSource, account: unknown, beforeFetch?: () => void): Promise<Response> {
-  const { url, session } = await resolveServerImage(source, account, beforeFetch);
-  const response = await proxyImage(url, session.cookie, beforeFetch);
+export async function proxyMessageImage(source: MessageImageSource, account: unknown, preview?: PreviewRequest): Promise<Response> {
+  const { url, session } = await resolveServerImage(source, account, preview);
+  const response = await proxyImage(url, session.cookie, preview);
   messageImageSession(account);
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "private, no-store");

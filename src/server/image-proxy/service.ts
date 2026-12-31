@@ -17,6 +17,16 @@ interface CachedImageEntry {
   cachedAt: number;
 }
 
+export interface PreviewRequest {
+  beforeFetch: () => void;
+  signal: AbortSignal;
+}
+
+export function downloadSignal(preview?: PreviewRequest) {
+  const timeout = AbortSignal.timeout(6000);
+  return preview ? AbortSignal.any([preview.signal, timeout]) : timeout;
+}
+
 interface LoadedImage {
   bytes: Uint8Array;
   contentType: string;
@@ -135,7 +145,8 @@ export async function withDownloadSlot<Result>(work: () => Promise<Result>): Pro
  */
 async function fetchImage(
   target: ValidatedImageTarget,
-  sessionCookie?: string | null
+  sessionCookie?: string | null,
+  preview?: PreviewRequest
 ): Promise<Response> {
   const requestHeaders: Record<string, string> = {
     Referer: "https://api.weibo.com/chat",
@@ -153,7 +164,7 @@ async function fetchImage(
       method: "GET",
       headers: requestHeaders,
       redirect: "manual",
-      signal: AbortSignal.timeout(6000),
+      signal: downloadSignal(preview),
     });
   } catch (networkError: unknown) {
     if (networkError instanceof DOMException && networkError.name === "TimeoutError") {
@@ -214,7 +225,7 @@ export async function readBoundedImageBody(response: Response, maxBytes = MAX_IM
 async function downloadImage(
   validatedTarget: ValidatedImageTarget,
   sessionCookie?: string | null,
-  beforeFetch?: () => void
+  preview?: PreviewRequest
 ): Promise<LoadedImage> {
   /*
    * Shared images are fetched through `upload.api.weibo.com/2/mss/msget`, and upstream answers
@@ -226,8 +237,8 @@ async function downloadImage(
   let hopsLeft = MAX_REDIRECT_HOPS;
 
   for (;;) {
-    beforeFetch?.();
-    remoteResponse = await fetchImage(currentTarget, sessionCookie);
+    preview?.beforeFetch();
+    remoteResponse = await fetchImage(currentTarget, sessionCookie, preview);
 
     if (!REDIRECT_STATUSES.has(remoteResponse.status)) {
       break;
@@ -323,7 +334,7 @@ export function localPublicImage(rawUrl: string) {
 export async function proxyImage(
   rawUrlString: string,
   sessionCookie?: string | null,
-  beforeFetch?: () => void
+  preview?: PreviewRequest
 ): Promise<Response> {
   const validatedTarget = validateImageUrl(canonicalizePublicAvatarUrl(rawUrlString));
   const targetUrl = validatedTarget.url.toString();
@@ -343,8 +354,8 @@ export async function proxyImage(
   }
 
   // Background previews have an individual cancellation and credential boundary.
-  if (beforeFetch) {
-    const image = await withDownloadSlot(() => downloadImage(validatedTarget, sessionCookie, beforeFetch));
+  if (preview) {
+    const image = await withDownloadSlot(() => downloadImage(validatedTarget, sessionCookie, preview));
     return responseFor(image, "BYPASS");
   }
   const key = inFlightKey(validatedTarget, sessionCookie);

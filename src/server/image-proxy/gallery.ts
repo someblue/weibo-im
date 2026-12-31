@@ -73,7 +73,7 @@ export async function galleryPreview(account: string, key: string, id: string, s
     };
     beforeFetch();
     try {
-      const image = await proxyMessageImage(source, account, beforeFetch);
+      const image = await proxyMessageImage(source, account, { beforeFetch, signal });
       bytes = new Uint8Array(await image.arrayBuffer());
     } catch (error) {
       if (

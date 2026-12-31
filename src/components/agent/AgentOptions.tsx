@@ -51,7 +51,7 @@ function ConfigSelect({
         data-testid={testId}
         title={option.name}
         aria-label={option.name}
-        className="w-auto max-w-full min-w-0 gap-1 border-transparent bg-secondary px-1.5 text-xs"
+        className="w-auto max-w-full min-w-0 gap-1 px-1.5 text-xs"
       >
         <SelectValue placeholder={option.name} className="max-w-36" />
       </SelectTrigger>

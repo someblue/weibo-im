@@ -93,3 +93,27 @@ test("reconnects to the same export when a status response is lost", async ({ pa
   await expect(page.getByText("reconnected.zip", { exact: true })).toBeVisible();
   expect(actions).toEqual(["export", "status", "status"]);
 });
+
+test("本地历史用方向键和回车切换会话", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  await page.route("**/api/backup", route => {
+    const { action } = route.request().postDataJSON();
+    return route.fulfill({ json: action === "threads"
+      ? [{ key: "dm:555", name: "已导入的会话" }]
+      : { items: [], next: null } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+  await page.getByRole("button", { name: "本地历史", exact: true }).click();
+  const threads = page.getByRole("combobox", { name: "历史会话" });
+  await expect(threads).toContainText("所有已导入会话");
+  await threads.press("Enter");
+  await expect(page.getByRole("option", { name: "已导入的会话", exact: true })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(threads).toContainText("已导入的会话");
+  await threads.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(threads).toContainText("所有已导入会话");
+});

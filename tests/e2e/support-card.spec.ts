@@ -48,20 +48,22 @@ for (const scale of [90, 100, 115, 140]) {
   });
 }
 
-test("a lost receipt survives reload without a second send or automatic upload", async ({ page }) => {
+test("each lost receipt needs new consent, including after reload", async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
       transformCallback() { return 1; },
-      async invoke(command: string, args: { action: string }) {
+      async invoke(command: string, args: { action: string; retry?: number | null }) {
         if (command === "read_desktop_log") return { id: "snapshot", text: "safe\n" };
         if (command !== "support_request") return null;
         if (args.action !== "inspect") {
-          sessionStorage.setItem("actions", (sessionStorage.getItem("actions") || "") + args.action);
+          const previous = sessionStorage.getItem("actions") || "";
+          if (args.action === "both" && previous === "both" && args.retry !== 1) throw "missing consent";
+          sessionStorage.setItem("actions", previous + args.action);
           if (args.action === "both") throw "unknown";
         }
         const actions = sessionStorage.getItem("actions");
-        return { session: "demo", attempt: actions ? 1 : 0, versionText: "版本",
-          version: actions === "bothconfirm" ? "manual" : actions ? "unknown" : "idle",
+        return { session: "demo", attempt: actions?.match(/both/g)?.length || 0, versionText: "版本",
+          version: actions === "bothbothconfirm" ? "manual" : actions ? "unknown" : "idle",
           log: "idle", updatedAt: Date.now(), busy: false };
       },
     } });
@@ -74,10 +76,15 @@ test("a lost receipt survives reload without a second send or automatic upload",
   const card = page.getByRole("region", { name: "回复版本信息" });
   await card.getByText("发送版本信息与脱敏日志").click();
   await expect(card.getByRole("alert")).toContainText("重发可能会重复");
+  await card.getByText("仍要重试").click();
+  await card.getByText("发送版本信息与脱敏日志").click();
+  await expect(card.getByRole("alert")).toContainText("重发可能会重复");
+  await expect(card.getByText("发送版本信息与脱敏日志")).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("actions"))).toBe("bothboth");
   await page.reload();
   await expect(card.getByRole("alert")).toContainText("发送结果未确认");
   await card.getByText("已在群里看到").click();
   await expect(card).toContainText("已自行确认版本信息");
   await expect(card.getByText("补发脱敏日志")).toBeVisible();
-  expect(await page.evaluate(() => sessionStorage.getItem("actions"))).toBe("bothconfirm");
+  expect(await page.evaluate(() => sessionStorage.getItem("actions"))).toBe("bothbothconfirm");
 });

@@ -13,6 +13,7 @@ export interface SupportRequest {
   target: Inquiry;
   action: Action;
   attempt: number;
+  retry?: number | null;
   text: string | null;
 }
 
@@ -41,7 +42,7 @@ function source(q: Inquiry) {
 }
 
 export async function supportReply(
-  { target: q, action, attempt, text }: SupportRequest,
+  { target: q, action, attempt, retry, text }: SupportRequest,
   allowed?: ReadonlySet<string>,
 ): Promise<SupportCard | null> {
   const raw = source(q);
@@ -66,7 +67,7 @@ export async function supportReply(
   const destination = { accountId: q.accountId, conversationKey: q.conversationKey };
   async function send(choice: Action, expected: number) {
     beforePublish();
-    const part = claim(q, choice, expected);
+    const part = claim(q, choice, expected, retry);
     if (!part) return false;
     markBusy(q, true);
     try {

@@ -47,7 +47,8 @@ pub async fn read_desktop_log(
 ) -> Result<Preview, &'static str> {
     // A page at the former loopback origin might outlive the owning child.
     // Ask that child to authorize this exact question and credential epoch.
-    let authorized = support_request(app.clone(), target.clone(), Action::Inspect, None, 0).await?;
+    let authorized =
+        support_request(app.clone(), target.clone(), Action::Inspect, None, 0, None).await?;
     if target.session.is_empty() || authorized["session"].as_str() != Some(target.session.as_str())
     {
         return Err("unavailable");
@@ -94,6 +95,7 @@ pub async fn support_request(
     action: Action,
     snapshot: Option<String>,
     attempt: u32,
+    retry: Option<u32>,
 ) -> Result<serde_json::Value, &'static str> {
     let runtime = app.try_state::<DesktopRuntime>().ok_or("unavailable")?;
     if !runtime.alive() {
@@ -123,7 +125,7 @@ pub async fn support_request(
         .timeout(Duration::from_secs(100))
         .build()
         .map_err(|_| "unavailable")?;
-    let body = serde_json::json!({"target":target,"action":action,"attempt":attempt,"text":text});
+    let body = serde_json::json!({"target":target,"action":action,"attempt":attempt,"retry":retry,"text":text});
     let response = client
         .post(
             runtime

@@ -107,8 +107,13 @@ it("sends an exact quote once, then supplements only the original bytes across a
 it("stops on ambiguous receipts and on interrupted transport", async () => {
   upstream.mockResolvedValueOnce(Response.json({ mid: "918" }));
   expect(await submit("both")).toMatchObject({ version: "unknown", log: "idle" });
+  expect(await submit("both", 1)).toMatchObject({ attempt: 1, version: "unknown", log: "idle" });
+  expect(upstream).toHaveBeenCalledTimes(1);
+  request.retry = 1;
   upstream.mockRejectedValueOnce(new Error("offline"));
-  expect(await submit("both", 1)).toMatchObject({ version: "unknown", log: "idle" });
+  expect(await submit("both", 1)).toMatchObject({ attempt: 2, version: "unknown", log: "idle" });
+  expect(await submit("both", 2)).toMatchObject({ attempt: 2, version: "unknown", log: "idle" });
+  expect(upstream).toHaveBeenCalledTimes(2);
   expect(uploadAttachment).not.toHaveBeenCalled();
 });
 it("rechecks withdrawal between upload and publication", async () => {

@@ -11,6 +11,7 @@ const requestBody = z.strictObject({
   }),
   action: z.enum(["inspect", "version", "both", "log", "confirm"]),
   attempt: z.int().nonnegative(),
+  retry: z.int().nonnegative().nullish(),
   text: z.string().max(32768).nullable(),
 });
 

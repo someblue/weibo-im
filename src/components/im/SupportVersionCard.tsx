@@ -12,8 +12,8 @@ const secondary = button + " border-border bg-card hover:bg-muted";
 const primary = button + " border-transparent bg-[#ea580c] text-white hover:bg-[#c2410c]";
 const link = "cursor-pointer text-xs font-semibold text-primary hover:underline focus-visible:outline-ring";
 
-function request(target: Inquiry, action: Action, attempt: number, snapshot?: string) {
-  return invoke<SupportCard | null>("support_request", { target, action, attempt, snapshot });
+function request(target: Inquiry, action: Action, attempt: number, snapshot?: string, retry?: number | null) {
+  return invoke<SupportCard | null>("support_request", { target, action, attempt, snapshot, retry });
 }
 
 export function SupportVersionCard({ accountId, conversationKey, askMid }: Target) {
@@ -24,7 +24,7 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
   const [pending, setPending] = useState<Action | null>(null);
   const [error, setError] = useState("");
   const [needsCheck, setNeedsCheck] = useState(false);
-  const [retry, setRetry] = useState(false);
+  const [retry, setRetry] = useState<number | null>(null);
   const [refresh, setRefresh] = useState(0);
   const locked = useRef(false);
   const reading = useRef(0);
@@ -90,12 +90,12 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
     locked.current = true;
     reading.current++;
     setPending(action);
+    setRetry(null);
     setError("");
     try {
       const result = await request({ accountId, conversationKey, askMid, session: card.session },
-        action, card.attempt, action === "both" || action === "log" ? preview?.id : undefined);
+        action, card.attempt, action === "both" || action === "log" ? preview?.id : undefined, retry);
       setCard(result);
-      setRetry(false);
       setExpanded(false);
       setPreview(null);
       setSupplement(false);
@@ -129,10 +129,10 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
         {needsCheck ? "暂时无法核对发送结果，请先查看群消息。" : error}
       </div>
       {needsCheck ? <button type="button" className={link} onClick={() => setRefresh(n => n + 1)}>重新核对发送结果</button>
-        : unknown && !retry && !busy ? <div className="mt-2 flex flex-wrap gap-2 text-xs" role="alert">
+        : unknown && retry !== card.attempt && !busy ? <div className="mt-2 flex flex-wrap gap-2 text-xs" role="alert">
         <p className="w-full">{sent ? "日志" : "版本信息"}发送结果未确认。请先查看群消息，重发可能会重复。</p>
         <button type="button" disabled={busy} className={link} onClick={() => void send("confirm")}>已在群里看到</button>
-        <button type="button" disabled={busy} className={link} onClick={() => {setRetry(true); setSupplement(sent);}}>仍要重试</button>
+        <button type="button" disabled={busy} className={link} onClick={() => {setRetry(card.attempt); setSupplement(sent);}}>仍要重试</button>
       </div> : compact ? <button type="button" disabled={busy} className={link} onClick={() => setSupplement(true)}>补发脱敏日志</button> : <>
         <div className="mt-2.5 border-t pt-2.5 text-xs">
           <div className="flex justify-between"><strong>脱敏日志</strong>

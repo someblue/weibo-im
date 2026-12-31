@@ -17,12 +17,14 @@ export function status(q: Inquiry) {
   return { ...(row ?? empty), busy: active.has(JSON.stringify(key(q))) };
 }
 
-export function claim(q: Inquiry, action: Action, attempt: number) {
+export function claim(q: Inquiry, action: Action, attempt: number, retry?: number | null) {
   return runInTransaction(() => {
     const state = status(q);
     if (state.busy || state.attempt !== attempt || delivered(state.log)) return;
     const part: Part = delivered(state.version) ? "log" : "version";
     const manual = action === "confirm";
+    // Explicit repeat consent is good only for the uncertain attempt the user saw.
+    if (!manual && state[part] === "unknown" && retry !== state.attempt) return;
     if (manual ? state[part] !== "unknown" : part === "log" ? action !== "log" : !["version", "both"].includes(action)) return;
     const db = getDatabase();
     db.prepare(`insert or ignore into support_replies(account_id,conversation_key,ask_mid,choice,updated_at)

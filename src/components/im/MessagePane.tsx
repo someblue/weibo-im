@@ -303,7 +303,7 @@ export const MessagePane = React.memo(function MessagePane({
   const filterKey = JSON.stringify([filter,selection]);
   const search = useConversationSearch(accountId, conversationKey, searchOpen, term, filterKey, selection);
   const { refresh: refreshSearch } = search;
-  const searchScroll = useRef(0);
+  const searchScroll = useRef<{ id: string; offset: number } | null>(null);
   const searchJump = useRef<AbortController | null>(null);
   // A background revision can change a neighbour while a jump is in flight.
   // visit rechecks the window and the selected text before it commits.
@@ -1246,7 +1246,7 @@ export const MessagePane = React.memo(function MessagePane({
 
   const handleCloseSearch = useCallback(() => {
     setReveal(current => current?.reason === "search-result" ? null : current);
-    searchScroll.current = 0;
+    searchScroll.current = null;
     setSearchOpen(false);
     setSelection(undefined);
     setSearchQuery("");

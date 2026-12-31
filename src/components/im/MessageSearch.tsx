@@ -21,7 +21,7 @@ interface MessageSearchProps {
   onFilter: (filter?: SearchFilter) => void;
   page: ConversationSearchPage | null | undefined;
   previous?: ConversationSearchPage | null;
-  scrollPositionRef: React.RefObject<number>;
+  scrollPositionRef: React.RefObject<{ id: string; offset: number } | null>;
   loadMore: () => void;
   tail: TailState;
   onRetry: () => void;
@@ -97,8 +97,34 @@ export function MessageSearch({
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
   const paused = slot?.paused;
   useLayoutEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = scrollPositionRef.current;
-  }, [scrollPositionRef]);
+    const node = scroller.current;
+    if (!node || paused) return;
+    const saved = scrollPositionRef.current;
+    if (saved) {
+      const row = node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.id)}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "start" });
+        node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - saved.offset;
+      }
+    }
+    return () => {
+      // The portal may be recreated during a favorites visit. Anchor to a visible
+      // message because offscreen rows can still have estimated heights.
+      const box = node.getBoundingClientRect();
+      if (!box.height) return;
+      const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (rows[mid].getBoundingClientRect().bottom <= box.top) low = mid + 1;
+        else high = mid;
+      }
+      const row = rows[low];
+      scrollPositionRef.current = node.scrollTop && row
+        ? { id: row.dataset.messageId!, offset: row.getBoundingClientRect().top - box.top }
+        : null;
+    };
+  }, [scrollPositionRef, paused]);
   useEffect(() => {
     const node = sentinel.current;
     if (!node || !page?.next || tail !== "idle" || paused) return;
@@ -228,8 +254,9 @@ export function MessageSearch({
             const generation = epoch.current;
             const linked = menu?.linked;
             return (date?: Date) => {
+              if (generation !== epoch.current) return;
               onRetry();
-              if (!date || generation !== epoch.current) return;
+              if (!date) return;
               const requested = dayFilter(date);
               const task = new AbortController();
               check.current?.abort();
@@ -300,7 +327,6 @@ export function MessageSearch({
       </div>
       <div
         ref={scroller}
-        onScroll={(event) => { scrollPositionRef.current = event.currentTarget.scrollTop; }}
         data-testid="search-scroll"
         className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs"
       >

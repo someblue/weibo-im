@@ -39,11 +39,11 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
     if (result.status === "changed") {
       const latest = readTemplates(accountId);
       if (latest.status === "unavailable") return "模板读取失败，请重试。";
+      setState(latest);
+      setManaging(false);
       if (action?.kind === "add" && latest.status === "damaged") {
         return "模板记录已损坏，请先保留填写的内容，再取消并处理损坏记录。";
       }
-      setState(latest);
-      setManaging(false);
       if (action?.kind === "add") {
         return latest.status === "ready" && latest.items.length >= templateLimit
           ? "模板已满，请先保留填写的内容，再取消并删除一个模板。"
@@ -146,7 +146,8 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
           )}
         </>
       )}
-      {action && <TemplateDialog action={action} items={items} restore={restore} disabled={creating}
+      {action && <TemplateDialog action={action} items={items} restore={restore}
+        disabled={creating || (action.kind === "add" && state.status !== "ready")}
         close={() => setAction(null)} complete={complete} />}
     </section>
   );

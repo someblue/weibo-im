@@ -229,6 +229,15 @@ test("failed reads, corrupt records and write errors never silently replace a li
   await expect(draft(page)).toHaveValue("保留未发草稿");
   await expect(page.getByTestId("agent-scope")).toContainText("河湾分享群");
   await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
+  await fillTemplate(page, "记录损坏", "不能误覆盖");
+  await page.evaluate(key => localStorage.setItem(key, "{"), storageKey);
+  await button(page, "保存").click();
+  await expect(button(page, "保存")).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "提问内容" })).toHaveValue("不能误覆盖");
+  await button(page, "取消").click();
+  await expect(button(page, "清除损坏记录并恢复默认")).toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe("{");
+  await expect(draft(page)).toHaveValue("保留未发草稿");
 });
 
 for (const scale of [90, 100, 115, 140]) {

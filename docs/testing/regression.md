@@ -113,7 +113,7 @@
 | quote.reply | ab | test:outgoing-quote test:message-quote | A 悬停引用 B 的 T，取消再发。分别核私聊、群他人、群自己。用隔离长引文核键盘翻页、Esc 收起、回车重开 | 取消回到编辑器保留正文；只有群他人自动补一次提及；A 引用目标准确，B 实收正确正文并核可见引文 | 实际原项、提及次数和双方回执，长文操作另核 |
 | quote.jump | ab | api:weibo/quote-record test:e2e/quote-jump +test:controller +test:history-upgrade +api:weibo/poll | 重启后键盘激活 A 实发的引用，核 B 原项，Tab 后返回引用处，再回最新。隔离 quote-jump 另核连续两层、只点一层及迟到响应 | 本机定位到准确原项；焦点分别回到原项、入口和末条；位置可继续阅读；对照 精确标识区分同文，文字、图片、视频、文件及嵌套引用定位正确，两层均点或仅点一层只补已展开范围内精确找回的目标；对照 不带入邻项、不重放提醒、不串会话或账号；对照 取消及切号后迟到响应不抢焦点 | 实机目标、焦点、读位和提醒，隔离各层序号、返回和未点项另列 |
 | quote.fallback | ab | ui:QuoteLookup test:quote-lookup test:quote-reason | 本机核已知原项和 B，隔离件从未缓存窗口离线查找，取消、恢复后重试一次。另用 quote-lookup、quote-reason 固定缺标识输入，核对原因弹窗与原文 | 对照 中断有提示且可取消，重试定位正确；实机原项定位准确，B 不变；对照 缺标识时核署名和完整引文，唯一才跳；对照 同文冲突或查满 90 天无依据时不猜，只有确认纯文本缺编号且定位失败才可查看原因，关闭弹窗保留焦点与读位 | 取消、重试与固定输入候选数，原文复制和关闭前后读位 |
-| quote.like | ab | ui:MessageReactions ui:ReactionPicker api:weibo/like test:group-reaction-route test:message-reactions test:e2e/message-reactions | 本机只读核私聊与群回应入口，隔离样本一键赞、悬停即开 5×5、点选即关、胶囊切换和刷新，四档缩放核边缘与键盘 | 对照 计数加一再恢复；对照 本人选中只高亮；对照 25 种回应可并存并独立计数；私聊无群点赞入口 | 本机入口差异及隔离计数 |
+| quote.like | ab | ui:MessageReactions ui:ReactionChoices ui:ReactionPicker api:weibo/like test:group-reaction-route test:message-reactions test:e2e/message-reactions | 本机只读核私聊与群回应入口，隔离样本核文字、提醒引用、图片、视频、文件与分享卡片，悬停或右键表态打开 5×5，验证配置迟到原地展开、失败重试和跨群复用，点选即关、胶囊切换和刷新，四档缩放核长文、边缘与键盘 | 对照 计数加一再恢复；对照 本人选中只高亮；对照 25 种回应可并存并独立计数；私聊、真实红包、通知、撤回和未补全摘要无点赞或表态入口 | 本机入口差异及隔离计数 |
 
 ## media 查看和保存原件
 

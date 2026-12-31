@@ -329,3 +329,18 @@ test("a late list cannot reopen a dismissed panel or follow the user into a DM",
   await expect(page.getByRole("menu", { name: "消息操作" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "表态" })).toHaveCount(0);
 });
+
+test("renewing the account list preserves the focused expression", async ({ page }) => {
+  await page.clock.install();
+  const { like, picker } = await openGroup(page);
+  await like.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  const cell = picker.getByRole("button", { name: /比耶/ });
+  await expect(cell).toBeFocused();
+  const renewal = page.waitForResponse(response => response.url().endsWith("/api/weibo/like") &&
+    response.request().postDataJSON().action === "choices");
+  await page.clock.fastForward(301_000);
+  await renewal;
+  await expect(cell).toBeFocused();
+});

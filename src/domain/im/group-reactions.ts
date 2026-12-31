@@ -1,5 +1,6 @@
 import { hasRedPacketCard } from "./group-notifications";
 import { getMessageId } from "./message";
+import { parseMessageContent } from "./message-content";
 import { classifyMessage } from "./message-kind";
 import type { WeiboMessage } from "@/types/im";
 
@@ -28,10 +29,8 @@ export function canReactToMessage(key: string, message: WeiboMessage): boolean {
       message.is_redenvelope || message.media_type === 13 || message.media_type === 17 ||
       hasRedPacketCard(message)) return false;
 
-  // Attachments, voice clips and shared cards can have no caption at all.
-  if (message.imageUrl || message.pic_infos?.length || message.fids?.length ||
-      message.url_objects?.some(item => item.object || item.status || item.info)) return true;
-  return Boolean((message.content || message.text)?.trim());
+  // Use the same captionless card and attachment rules as the bubble.
+  return Boolean((message.content || message.text)?.trim()) || parseMessageContent(message).length > 0;
 }
 
 export type ReactToMessage = (id: string, selected: boolean | null, name: string) => Promise<void>;

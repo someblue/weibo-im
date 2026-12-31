@@ -103,7 +103,9 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
 
   // Updating the list must not cancel a pending mouse-leave or revive a dismissed panel.
   useLayoutEffect(() => {
-    if (open && keyboard.current) focusCell(names.indexOf("good"));
+    if (open && keyboard.current && !panel.current?.contains(document.activeElement)) {
+      focusCell(names.indexOf("good"));
+    }
   }, [open, names]);
 
   const label = !names.includes("good") ? "选择表情回应" : liked ? "取消点赞" : "点赞";

@@ -95,12 +95,15 @@ export function groupException(rules: GroupRules, message: WeiboMessage): "ç‰¹åˆ
 }
 
 export function hasRedPacketCard(message: WeiboMessage): boolean {
-  return Boolean(message.url_objects?.some(card => {
-    const link = card.object?.object?.url;
+  function isPacketLink(link?: string) {
     if (!link) return false;
     try {
       const url = new URL(link);
       return ["https:", "http:"].includes(url.protocol) && url.hostname === "hongbao.weibo.com";
     } catch { return false; }
+  }
+  return Boolean(message.url_objects?.some(card => {
+    const article = card.object?.object;
+    return isPacketLink(article?.url) || isPacketLink(article?.target_url);
   }));
 }

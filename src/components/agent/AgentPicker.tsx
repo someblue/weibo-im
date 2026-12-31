@@ -1,10 +1,12 @@
 "use client";
 
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Asterisk, Bot, Check, ChevronUp, CodeXml, RefreshCw, Search, Waves, X } from "lucide-react";
+import { Check, ChevronUp, RefreshCw, Search, X } from "lucide-react";
 import type { AcpConfigOption, AgentDescriptor } from "@/types/agent";
 import { agentModelOptions, type AgentDraftSession, type AgentSessionView } from "@/client/agent/controller";
+import { AgentIcon } from "@/components/ui/agent-icon";
+import { SegmentedSlider } from "@/components/ui/segmented-slider";
 import { Spinner } from "@/components/ui/spinner";
 
 export interface PickerProps {
@@ -21,47 +23,24 @@ export interface PickerProps {
   onSetConfig(id: string, value: string | boolean): void;
 }
 
-function AgentIcon({ name }: { name: string }) {
-  if (/claude/i.test(name)) return <Asterisk className="size-5 shrink-0 text-orange-600" aria-hidden />;
-  if (/codex/i.test(name)) return <CodeXml className="size-4 shrink-0" aria-hidden />;
-  if (/deepseek/i.test(name)) return <Waves className="size-4 shrink-0 text-blue-600" aria-hidden />;
-  if (/copilot/i.test(name)) return <Bot className="size-4 shrink-0" aria-hidden />;
-  if (/antigravity/i.test(name)) return <span aria-hidden className="font-bold text-blue-600">A</span>;
-  return <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-md bg-secondary text-2xs font-semibold">
-    {Array.from(name)[0]?.toUpperCase()}
-  </span>;
-}
-
-function Effort({ option, value, select, draft }: {
-  option: AcpConfigOption; value: string | null; select(value: string | null): void; draft: boolean;
+function Effort({ option, value, select, draft, disabled }: {
+  option: AcpConfigOption; value: string | null; select(value: string | null): void; draft: boolean; disabled: boolean;
 }) {
-  const ticks = useId();
   const choices = option.options ?? [];
   if (!choices.length) return null;
-  const index = choices.findIndex(choice => choice.value === (value ?? option.currentValue));
-  const current = choices[index];
-  const ordered = choices.every(choice => /^(none|minimal|low|medium|high|xhigh|max|ultrahigh)$/i.test(choice.value));
+  const current = choices.find(choice => choice.value === (value ?? option.currentValue));
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2">
-      <span className="min-w-0 truncate" title={current?.description ?? undefined}>
-        思考程度　<strong>{current?.name ?? "请选择"}</strong>{draft && value === null && current && "（默认）"}
-      </span>
-      {choices.length > 1 && (ordered && current ? (
-        <>
-        <input list={ticks} type="range" aria-label="思考程度" aria-valuetext={current.name} min={0} max={choices.length - 1}
-          step={1} value={index} onChange={event => select(choices[event.target.valueAsNumber].value)}
-          className="h-6 min-w-20 flex-1 cursor-pointer accent-primary" />
-        <datalist id={ticks}>{choices.map((choice, i) => <option key={choice.value} value={i} />)}</datalist>
-        </>
-      ) : (
-        <select aria-label="思考程度" className="min-w-0 max-w-full rounded-md border border-border bg-background p-1"
-          value={current?.value ?? ""} onChange={event => select(event.target.value)}>
-          {!current && <option disabled value="">请选择</option>}
-          {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-        </select>
-      ))}
-      {draft && value !== null && <button type="button" className="text-accent-foreground hover:underline"
-        onClick={() => select(null)}>恢复默认档</button>}
+    <div className="shrink-0 space-y-1.5 border-t border-border px-3 py-2">
+      <div className="flex items-center gap-2">
+        <span className="shrink-0">思考程度</span>
+        <span className="min-w-0 truncate text-muted-foreground" title={current?.description ?? current?.name}>
+          {current?.name ?? "请选择"}{draft && value === null && current && "（默认）"}
+        </span>
+        {draft && value !== null && <button type="button" disabled={disabled}
+          className="ml-auto shrink-0 text-accent-foreground hover:underline" onClick={() => select(null)}>恢复默认档</button>}
+      </div>
+      <SegmentedSlider label="思考程度" options={choices} value={current?.value ?? null}
+        disabled={disabled} onCommit={select} />
     </div>
   );
 }
@@ -85,7 +64,7 @@ export function AgentPicker({ agents, view, draft, draftOptions, draftOptionsLoa
   const waiting = !view && (loading || draftOptionsLoading);
   const busy = waiting || !!view?.configPending;
   const label = !view && !agents.length && !agentId ? (loading ? "正在检查 Agent" : "未安装 ACP Agent")
-    : !view && !active ? `${name}（不可用）` : modelName || `${name} · ${waiting ? "读取中…" : "跟随 Agent 默认"}`;
+    : !view && !active ? `${name}（不可用）` : modelName || (waiting ? "读取中…" : "默认");
   const disabled = locked || !!view?.configPending;
   const move = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -117,7 +96,7 @@ export function AgentPicker({ agents, view, draft, draftOptions, draftOptionsLoa
       <Popover.Trigger data-testid="agent-select" disabled={locked || (!view && !agents.length && !agentId)}
         title={`${name} · ${label} ${effortName ?? ""}`} aria-label={`选择模型，${name}，${label} ${effortName ?? ""}`}
         className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 rounded-lg bg-secondary px-2 py-1 text-xs hover:bg-muted data-popup-open:bg-accent data-popup-open:text-accent-foreground">
-        {busy ? <Spinner className="size-4" /> : <AgentIcon name={name} />}
+        {busy ? <Spinner className="size-4" /> : <AgentIcon id={agentId} name={name} />}
         <span className="truncate">{label}</span>
         {!waiting && effortName && <span className="max-w-24 truncate text-muted-foreground">{effortName}</span>}
         <ChevronUp className="size-3.5 shrink-0" aria-hidden />
@@ -139,12 +118,12 @@ export function AgentPicker({ agents, view, draft, draftOptions, draftOptionsLoa
             </div>
             <div className="flex h-56 min-h-0">
               <div className="flex shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-1.5">
-                {view ? <span title={name} aria-label={`${name}，当前会话不可更换 Agent`} className="grid size-8 place-items-center"><AgentIcon name={name} /></span>
+                {view ? <span role="img" title={name} aria-label={`${name}，当前会话不可更换 Agent`} className="grid size-8 place-items-center"><AgentIcon id={agentId} name={name} /></span>
                   : agents.map(agent => <button type="button" key={agent.id} aria-pressed={agent.id === agentId}
-                    title={agent.reason || agent.name} aria-label={agent.name} disabled={disabled || !agent.available}
+                    title={agent.reason ? `${agent.name} · ${agent.reason}` : agent.name} aria-label={agent.name} disabled={disabled || !agent.available}
                     data-testid={`agent-choice-${agent.id}`} className="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-muted aria-pressed:bg-secondary disabled:opacity-50"
                     onClick={() => { setQuery(""); onDraftChange({ agentId: agent.id }); search.current?.focus(); }}>
-                    <AgentIcon name={agent.name} />
+                    <AgentIcon id={agent.id} name={agent.name} />
                   </button>)}
               </div>
               <div ref={list} className="min-w-0 flex-1 overflow-y-auto p-1.5">
@@ -152,7 +131,7 @@ export function AgentPicker({ agents, view, draft, draftOptions, draftOptionsLoa
                 {waiting && <p role="status" className="p-2 text-muted-foreground">正在读取模型和思考程度…</p>}
                 {!view && !filter && active && !active.unchecked && <button type="button" aria-pressed={!modelValue}
                   className={row} disabled={busy || locked} onClick={() => onDraftChange({ model: null, effort: null })}>
-                  跟随 Agent 默认 {!modelValue && <Check className="ml-auto size-4" />}
+                  默认 {!modelValue && <Check className="ml-auto size-4" />}
                 </button>}
                 {choices.map(choice => (
                   <button type="button" className={row} key={choice.value} disabled={disabled || waiting}
@@ -170,10 +149,10 @@ export function AgentPicker({ agents, view, draft, draftOptions, draftOptionsLoa
                 </p>}
               </div>
             </div>
-            {!waiting && !failure && effort && <fieldset className="min-w-0" disabled={disabled}>
-              <Effort option={effort} value={effortValue}
+            {!waiting && !failure && effort && (
+              <Effort disabled={disabled} option={effort} value={effortValue}
                 select={value => view ? value && onSetConfig(effort.id, value) : onDraftChange({ effort: value })} draft={!view} />
-            </fieldset>}
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

@@ -269,6 +269,12 @@ test("仅导入会话回本地历史，撤回项不可定位，回溯后仍有�
   await page.getByText("定位原消息").click();
   await expect(page.getByRole("heading", { name: "本地历史" })).toBeVisible();
   await expect(page.getByText("已导入的内容")).toBeVisible();
+  const threads = page.getByRole("combobox", { name: "历史会话" });
+  await expect(threads).toContainText("林先生");
+  await threads.click();
+  await expect(page.getByRole("option", { name: "所有已导入会话" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(threads).toBeFocused();
   await page.getByRole("button", { name: /返回收藏消息/ }).click();
   await expect(page.getByLabel("搜索收藏")).toHaveValue("林先生");
 });

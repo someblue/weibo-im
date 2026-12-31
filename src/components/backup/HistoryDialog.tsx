@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import type { HistoryPage } from "@/server/backup/history";
 import { OfflineFiles } from "./OfflineFiles";
@@ -73,24 +74,25 @@ export function HistoryDialog({
           <DialogDescription>浏览和搜索已导入的会话。</DialogDescription>
         </DialogHeader>
         {bar && <div className="sticky top-0 z-10">{bar}</div>}
-        <select
-          aria-label="历史会话"
-          className="w-full rounded border p-2"
+        <Select
           value={thread}
-          onChange={(e) => {
+          items={Object.fromEntries([["", "所有已导入会话"], ...threads.map(t => [t.key, t.name])])}
+          onValueChange={(next) => {
+            if (next === null) return;
             end?.();
-            setThread(e.target.value);
+            setThread(next);
             setTarget("");
             setOffset("0");
           }}
         >
-          <option value="">所有已导入会话</option>
-          {threads.map((t) => (
-            <option key={t.key} value={t.key}>
-              {t.name}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label="历史会话">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">所有已导入会话</SelectItem>
+            {threads.map(t => <SelectItem key={t.key} value={t.key}>{t.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
         <Input
           aria-label="搜索本地消息"
           placeholder="搜索消息内容"

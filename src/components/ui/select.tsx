@@ -34,7 +34,7 @@ function Select<Value, Multiple extends boolean | undefined = false>({
 }
 
 const selectTriggerVariants = cva(
-  "group/select-trigger flex w-full items-center justify-between gap-2 rounded-lg border border-input bg-transparent whitespace-nowrap transition-colors outline-none select-none hover:not-data-disabled:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-disabled:pointer-events-none data-disabled:opacity-50 disabled:pointer-events-none disabled:opacity-50 data-[popup-open]:bg-muted aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "group/select-trigger flex w-full items-center justify-between gap-2 rounded-lg border border-input bg-card whitespace-nowrap transition-colors outline-none select-none hover:not-data-disabled:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-disabled:pointer-events-none data-disabled:opacity-50 disabled:pointer-events-none disabled:opacity-50 data-[popup-open]:bg-muted aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       size: {
@@ -115,13 +115,14 @@ function SelectContent({
         alignItemWithTrigger={alignItemWithTrigger}
         side={side}
         sideOffset={sideOffset}
+        collisionPadding={8}
         className="isolate z-50 outline-none"
       >
         <SelectPrimitive.Popup
           data-slot="select-content"
           data-size={resolvedSize}
           className={cn(
-            "z-50 max-h-(--available-height) min-w-(--anchor-width) origin-(--transform-origin) overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-md outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            "z-50 max-h-(--available-height) min-w-[min(var(--anchor-width),var(--available-width))] max-w-(--available-width) origin-(--transform-origin) overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-md outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             className
           )}
           {...props}
@@ -151,7 +152,7 @@ function SelectContent({
 }
 
 const selectItemVariants = cva(
-  "relative flex w-full cursor-default items-center gap-2 rounded-md outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "relative flex w-full cursor-default items-center gap-2 rounded-md outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-selected:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       size: {
@@ -202,7 +203,7 @@ function SelectItem({
       </SelectPrimitive.ItemIndicator>
       <SelectPrimitive.ItemText
         data-slot="select-item-text"
-        className="flex-1 truncate"
+        className="min-w-0 flex-1 truncate"
       >
         {children}
       </SelectPrimitive.ItemText>

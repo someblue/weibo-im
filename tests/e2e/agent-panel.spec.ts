@@ -396,7 +396,8 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await search.fill("smart");
     await expect(page.getByRole("button", { name: "Fast · Fast 1" })).toHaveCount(0);
     await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
-    await expect(trigger).toContainText("跟随 Agent 默认");
+    await expect(trigger).toHaveText(/^默认/);
+    await expect(trigger.locator("img")).toHaveAttribute("src", "/agent-brands/claude.svg");
     await search.press("ArrowDown");
     await page.keyboard.press("Enter");
     const slider = page.getByRole("slider", { name: "思考程度" });
@@ -416,7 +417,29 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await page.getByRole("button", { name: "Fast · Fast 1" }).click();
     await expect(trigger).toContainText("Fast 1", { timeout: AGENT_TIMEOUT });
     await expect(slider).toHaveAttribute("aria-valuetext", "low");
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/config")) writes.push(request.postDataJSON().value);
+    });
+    const track = page.locator('[data-slot="segmented-slider"]');
+    const box = (await track.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 6, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 5 / 6, box.y + box.height / 2, { steps: 10 });
+    await expect(slider).toHaveAttribute("aria-valuetext", "high");
+    expect(writes).toEqual([]);
+    await page.mouse.up();
+    await expect(trigger).toContainText("high");
+    expect(writes).toEqual(["high"]);
     await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "会话设置" }).click();
+    const mode = page.getByRole("combobox", { name: "Mode" });
+    await mode.click();
+    await expect(page.getByRole("listbox")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(mode).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(mode).toBeHidden();
     await page.reload();
     await expect(trigger).toContainText("Smart 1", { timeout: AGENT_TIMEOUT });
     await expect(trigger).toContainText("max");
@@ -424,6 +447,37 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await page.getByTestId("agent-panel-toggle").click();
     await expect(page.getByTestId("agent-panel")).toHaveCount(0);
     await expect(page.getByTestId("message-pane")).toBeVisible();
+  });
+
+  test("custom effort values keep the segmented control and the agent's own order", async ({ page }) => {
+    await page.route(url => url.pathname === "/api/agent/agents/custom-claude/options", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const effort = json.configOptions.find((option: { category: string }) => option.category === "thought_level");
+      effort.currentValue = "balanced";
+      effort.options = [{ name: "节省", value: "brief" }, { name: "常规", value: "balanced" }, { name: "深入", value: "deep" }];
+      await route.fulfill({ response, json });
+    });
+    await openPanel(page);
+    await page.getByTestId("agent-select").click();
+    const slider = page.getByRole("slider", { name: "思考程度" });
+    await expect(slider).toHaveAttribute("aria-valuetext", "常规");
+    await slider.press("ArrowRight");
+    await expect(page.getByTestId("agent-select")).toContainText("深入");
+    await page.getByRole("button", { name: "恢复默认档" }).click();
+    await expect(slider).toHaveAttribute("aria-valuetext", "常规");
+  });
+
+  test("a retired effort does not prevent explicitly choosing the first step", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("weibo-im.agent-selection.v1.test-account",
+      JSON.stringify({ agentId: "custom-claude", model: "fast-1", effort: "retired" })));
+    await openPanel(page);
+    await page.getByTestId("agent-composer-input").fill("keep this question");
+    await expect(page.getByTestId("agent-send")).toBeDisabled();
+    await page.getByTestId("agent-select").click();
+    await page.getByRole("button", { name: "low", exact: true }).click();
+    await expect(page.getByRole("slider", { name: "思考程度" })).toHaveAttribute("aria-valuetext", "low");
+    await expect(page.getByTestId("agent-send")).toBeEnabled();
   });
 
   test("retired preferences stay visible until the user explicitly restores defaults", async ({ page }) => {
@@ -451,12 +505,26 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
       await page.getByTestId("agent-select").click();
       const dialog = page.getByRole("dialog", { name: "选择模型和思考程度" });
       const search = dialog.getByRole("textbox");
+      await expect(dialog.getByRole("button", { name: "默认", exact: true })).toBeVisible();
+      await expect(dialog.locator("select")).toHaveCount(0);
+      const codex = dialog.getByTestId("agent-choice-custom-codex");
+      await expect(codex.locator("img")).toHaveAttribute("src", "/agent-brands/codex.svg");
+      await expect.poll(() => codex.locator("img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
       await search.fill("smart-1");
       await expect(dialog.getByRole("button", { name: "Smart · Smart 1" })).toBeVisible();
       expect(probes).toEqual(["/api/agent/agents/custom-claude/options"]);
       await dialog.getByTestId("agent-choice-custom-codex").click();
       await expect(search).toHaveValue("");
-      await expect(dialog.getByRole("slider")).toBeVisible();
+      const slider = dialog.getByRole("slider", { name: "思考程度" });
+      await expect(slider).toBeVisible();
+      const track = dialog.locator('[data-slot="segmented-slider"]');
+      const bounds = (await track.boundingBox())!;
+      await track.click({ position: { x: bounds.width * 5 / 6, y: bounds.height / 2 } });
+      await expect(slider).toHaveAttribute("aria-valuetext", "high");
+      await slider.press("ArrowLeft");
+      await expect(slider).toHaveAttribute("aria-valuetext", "medium");
+      await slider.press("ArrowRight");
+      await expect(slider).toHaveAttribute("aria-valuetext", "high");
       await expect(dialog.getByRole("button", { name: "刷新模型" })).toBeEnabled();
       const box = (await dialog.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);

@@ -274,7 +274,7 @@ export function AgentPanel({ accountId, contacts, open, onToggle, conversationKe
               {draftConfigUnavailable && (
                 <Button type="button" size="xs" variant="outline" disabled={snapshot.creating}
                   onClick={controller.resetDraftConfig} data-testid="agent-reset-draft-config">
-                  恢复 Agent 默认
+                  恢复默认
                 </Button>
               )}
             </>

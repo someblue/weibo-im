@@ -1,3 +1,4 @@
+import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, open, readdir, rmdir } from "node:fs/promises";
 import { linkSync, renameSync } from "node:fs";
@@ -198,14 +199,11 @@ async function run(job: Job, fn: (op: Operation) => Promise<void>) {
           : "请检查备份文件和可用磁盘空间后重试";
     // Only stable classifications reach desktop.log. Never log data, credentials, paths or exception text.
     if (!job.abort.signal.aborted)
-      console.warn(
-        JSON.stringify({
-          event: "backup_failed",
-          phase,
-          code: e instanceof ZodError ? "INVALID_FIELD" : systemError ? code : "FAILED",
-          ...(field ? { field } : {}),
-        }),
-      );
+      emitDiagnostic({
+        event: "backup_failed", exporting: phase === "exporting",
+        code: e instanceof ZodError ? "invalid_field" : code === "ENOSPC" ? "full"
+          : code === "EACCES" || code === "EPERM" ? "denied" : "failed",
+      });
   } finally {
     job.busy = false;
     if (job.abort.signal.aborted || job.phase !== "preview") await clean(job);

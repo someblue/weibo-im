@@ -1,6 +1,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+Object.defineProperty(process, "__imShellKey", { value: process.env.WEIBO_SHELL_KEY });
+delete process.env.WEIBO_SHELL_KEY;
 const parentPid = Number(process.env.WEIBO_DESKTOP_PARENT_PID);
 if (!parentPid || !process.env.WEIBO_SESSION_FILE) {
   throw new Error("Desktop launcher requires an owning process and private session configuration");

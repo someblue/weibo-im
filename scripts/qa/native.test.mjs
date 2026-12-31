@@ -13,18 +13,19 @@ test("only the QA archive has a private origin, hidden WebView and no sensitive 
   for (const slot of [first, second]) {
     const files = overlay(source, slot, "a".repeat(40), "timestamp");
     const lib = files["src-tauri/src/lib.rs"];
+    assert.match(lib, /generate_handler!\[support::read_desktop_log\]/);
     assert.match(lib, /let mut app = builder/);
     assert.match(lib, /!view.configuration\(\).websiteDataStore\(\).isPersistent\(\)/);
     assert.match(lib, /ActivationPolicy::Prohibited[\s\S]+app\.run/);
     assert.match(lib, /\.focused\(false\)\s+\.incognito\(true\)/);
     assert.match(lib, /\.visible\(false\)/);
-    assert.doesNotMatch(lib, /\.show\(|activate_existing_instance|runModal|start_renewal|invoke_handler|plugin_updater|plugin_notification/);
+    assert.doesNotMatch(lib, /\.show\(|activate_existing_instance|runModal|start_renewal|support_request|plugin_updater|plugin_notification/);
     const runtime = files["src-tauri/src/runtime.rs"];
     assert.match(runtime, /command.env_clear/);
     assert.doesNotMatch(runtime, /login_env::capture|download_dir\(|43183/);
     const acl = JSON.parse(files["src-tauri/capabilities/qa.json"]);
     assert.deepEqual(acl.remote.urls, ["http://127.0.0.1:" + slot.port]);
-    assert.deepEqual(acl.permissions, ["core:window:allow-is-visible"]);
+    assert.deepEqual(acl.permissions, ["core:window:allow-is-visible", "allow-read-desktop-log"]);
     const conf = JSON.parse(files["src-tauri/tauri.conf.json"]);
     assert.equal(conf.identifier, slot.identifier);
     assert.deepEqual(conf.plugins, {});
@@ -44,7 +45,7 @@ test("only explicit L2 builds can show the isolated window after hidden verifica
   const visible = overlay(source, { ...slot, foreground: true }, "b".repeat(40), "timestamp");
   const host = "src-tauri/src/lib.rs";
   assert.match(visible[host], /if show_requested[\s\S]+ActivationPolicy::Accessory[\s\S]+window.show\(\)/);
-  assert.doesNotMatch(visible[host], /invoke_handler|start_renewal|activate_existing_instance/);
+  assert.doesNotMatch(visible[host], /support_request|start_renewal|activate_existing_instance/);
   assert.doesNotMatch(hidden[host], /show_requested/);
   assert.deepEqual({ ...visible, [host]: hidden[host] }, hidden);
 });

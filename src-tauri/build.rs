@@ -17,6 +17,8 @@ fn main() {
         attrs.app_manifest(tauri_build::AppManifest::new().commands(&[
             "check_desktop_update",
             "reveal_desktop_log",
+            "read_desktop_log",
+            "support_request",
             "copy_original_image",
             "install_desktop_update",
             "start_weibo_login",

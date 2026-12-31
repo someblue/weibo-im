@@ -1,46 +1,499 @@
+//! The only owner of the desktop log. Child output is untrusted, even on stdout.
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::{
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::Manager;
 
-struct NoCurrentLog;
+const CURRENT: &str = "desktop.log";
+const PREVIOUS: &str = "desktop.previous.log";
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+const MAX_LINE: usize = 1024;
+const MAX_INPUT: usize = 8192;
+const MAX_TAIL: usize = 32768;
+const MAX_LINES: usize = 200;
 
-pub fn current_directory(app: &tauri::AppHandle) -> Result<PathBuf, &'static str> {
-    if app.try_state::<NoCurrentLog>().is_some() {
-        return Err("missing");
-    }
-    app.path().app_data_dir().map_err(|_| "unavailable")
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "event", deny_unknown_fields)]
+pub enum Event {
+    Startup {
+        version: String,
+        os: String,
+        arch: String,
+        build: String,
+    },
+    StartupFailed,
+    WindowFailed,
+    EnvironmentFallback,
+    ServiceReady,
+    OutputSuppressed {
+        count: u16,
+    },
+    WeiboLogin {
+        interactive: bool,
+        phase: LoginPhase,
+    },
+    NotificationDelivery {
+        result: crate::notification_diagnostics::NotificationDiagnosticResult,
+        elapsed_ms: u16,
+    },
+    UpdateCheckFailed {
+        elapsed_ms: u32,
+        failure: crate::update::Failure,
+    },
+    Server {
+        diagnostic: ServerEvent,
+    },
 }
 
-pub fn rotate(data: &Path) -> io::Result<fs::File> {
-    let path = data.join("desktop.log");
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => fs::rename(&path, data.join("desktop.previous.log"))?,
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "expected a log file",
-            ))
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginPhase {
+    Rejected,
+    Unavailable,
+    VerifiedAndSaved,
+    LoggedOut,
+    LogoutFailed,
+    Timeout,
+    Cancelled,
+    LoginRequired,
+    SaveFailed,
+    CloseFailed,
+    Failed,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "event", deny_unknown_fields)]
+pub enum ServerEvent {
+    AgentExited,
+    TemplateMissing,
+    EnvironmentFallback,
+    QuoteSaveFailed,
+    BackupFailed {
+        exporting: bool,
+        code: BackupCode,
+    },
+    UpstreamDown {
+        kind: Channel,
+        code: FailureCode,
+    },
+    UpstreamUp {
+        kind: Channel,
+        #[serde(rename = "failedAttempts")]
+        attempts: u16,
+        #[serde(rename = "downForSeconds")]
+        seconds: u32,
+    },
+    UpstreamStillDown {
+        kind: Channel,
+        code: FailureCode,
+        #[serde(rename = "failedAttempts")]
+        attempts: u16,
+        #[serde(rename = "downForSeconds")]
+        seconds: u32,
+    },
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Messages,
+    Contacts,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FailureCode {
+    SessionExpired,
+    SessionMissing,
+    Network,
+    Timeout,
+    Protocol,
+    Other,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupCode {
+    InvalidField,
+    Full,
+    Denied,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    format: u8,
+    at_ms: u64,
+    entry: Event,
+}
+
+fn sensitive(text: &str) -> bool {
+    static CHECK: OnceLock<Regex> = OnceLock::new();
+    CHECK.get_or_init(|| Regex::new(r"(?i)cookie|authorization|bearer|\bsubp?\b|xsrf|token|password|secret|api[_-]?key|private key|sk-|gh[pousr]_|eyJ[A-Za-z0-9_-]+\.|[?&]|%[a-f0-9]{2}|[/\\]").unwrap()).is_match(text)
+}
+
+fn valid(record: &Record) -> bool {
+    if record.format != 1 || record.at_ms > 9_999_999_999_999 {
+        return false;
+    }
+    match &record.entry {
+        Event::Startup {
+            version,
+            os,
+            arch,
+            build,
+        } => {
+            version == env!("CARGO_PKG_VERSION")
+                && os == std::env::consts::OS
+                && arch == std::env::consts::ARCH
+                && (build == "dev"
+                    || build.len() == 7 && build.bytes().all(|c| c.is_ascii_hexdigit()))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Event::NotificationDelivery { elapsed_ms, .. } => *elapsed_ms <= 60000,
+        Event::UpdateCheckFailed { failure, .. } => failure.valid(),
+        Event::Server {
+            diagnostic:
+                ServerEvent::UpstreamUp { seconds, .. } | ServerEvent::UpstreamStillDown { seconds, .. },
+        } => *seconds <= 31_536_000,
+        _ => true,
     }
-    fs::OpenOptions::new()
-        .create_new(true)
-        .append(true)
-        .open(path)
 }
 
-pub fn start(app: &tauri::AppHandle, data: &Path) -> Option<fs::File> {
-    match rotate(data) {
-        Ok(log) => Some(log),
-        Err(error) => {
-            // A viewer may deny rename/delete sharing on Windows. Leave that file
-            // untouched and prevent other diagnostic writers from appending to it.
-            eprintln!("No desktop log for this launch: {error}");
-            app.manage(NoCurrentLog);
-            None
+fn clean(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    !text.is_empty()
+        && text.ends_with('\n')
+        && !sensitive(text)
+        && text.split_terminator('\n').all(|line| {
+            if line.len() >= MAX_LINE {
+                return false;
+            }
+            let Ok(record) = serde_json::from_str::<Record>(line) else {
+                return false;
+            };
+            valid(&record) && serde_json::to_string(&record).as_deref().ok() == Some(line)
+        })
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid diagnostic file")
+}
+
+fn checked(path: &Path, directory: bool) -> io::Result<fs::Metadata> {
+    let meta = path.symlink_metadata()?;
+    if !(if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    }) {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !directory && meta.nlink() != 1 {
+            return Err(invalid());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(invalid());
+        }
+    }
+    Ok(meta)
+}
+
+#[cfg(unix)]
+fn private(path: &Path, directory: bool) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
+    )
+}
+
+#[cfg(windows)]
+fn private(path: &Path, _directory: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            SetFileSecurityW, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        },
+    };
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Protected DACL, full control only for the owner. Apply before the first byte.
+    let acl: Vec<_> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    let mut descriptor = std::ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = SetFileSecurityW(
+            name.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        );
+        let result = if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        LocalFree(descriptor);
+        result
+    }
+}
+
+fn quarantine(dir: &Path, path: &Path) -> io::Result<()> {
+    let legacy = dir.join("legacy-logs");
+    if !legacy.try_exists()? {
+        fs::create_dir(&legacy)?
+    }
+    checked(&legacy, true)?;
+    private(&legacy, true)?;
+    fs::rename(path, legacy.join(uuid::Uuid::new_v4().to_string()))
+}
+
+fn rotate(dir: &Path) -> io::Result<File> {
+    checked(dir, true)?;
+    #[cfg(unix)]
+    private(dir, true)?;
+    for name in [PREVIOUS, CURRENT] {
+        let path = dir.join(name);
+        let meta = match checked(&path, false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        private(&path, false)?;
+        if meta.len() > MAX_FILE || !clean(&fs::read(&path)?) {
+            quarantine(dir, &path)?;
+        } else if name == CURRENT {
+            fs::rename(path, dir.join(PREVIOUS))?;
+        }
+    }
+    let path = dir.join(CURRENT);
+    let mut opts = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.read(true).append(true).create_new(true).open(&path)?;
+    private(&path, false)?;
+    Ok(file)
+}
+
+struct Writer {
+    dir: PathBuf,
+    file: Option<File>,
+    size: u64,
+    build: String,
+}
+impl Writer {
+    fn header(&mut self) -> io::Result<()> {
+        self.append(Event::Startup {
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            build: self.build.clone(),
+        })
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        let meta = checked(&self.dir.join(CURRENT), false)?;
+        let opened = self.file.as_ref().ok_or_else(invalid)?.metadata()?;
+        if meta.len() != self.size || opened.len() != self.size {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, entry: Event) -> io::Result<()> {
+        let record = Record {
+            format: 1,
+            at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            entry,
+        };
+        let mut line = serde_json::to_string(&record)?;
+        line.push('\n');
+        if !valid(&record) || line.len() > MAX_LINE || sensitive(&line) {
+            return Err(invalid());
+        }
+        self.verify()?;
+        if self.size + line.len() as u64 > MAX_FILE {
+            self.file.take();
+            self.file = Some(rotate(&self.dir)?);
+            self.size = 0;
+            self.header()?;
+        }
+        self.file
+            .as_mut()
+            .ok_or_else(invalid)?
+            .write_all(line.as_bytes())?;
+        self.size += line.len() as u64;
+        Ok(())
+    }
+
+    fn tail(&mut self) -> io::Result<String> {
+        self.verify()?;
+        let file = self.file.as_mut().ok_or_else(invalid)?;
+        file.flush()?;
+        let n = (self.size as usize).min(MAX_TAIL + 1);
+        file.seek(SeekFrom::End(-(n as i64)))?;
+        let mut bytes = vec![0; n];
+        file.read_exact(&mut bytes)?;
+        let mut start = if n > MAX_TAIL {
+            bytes.iter().position(|&b| b == b'\n').ok_or_else(invalid)? + 1
+        } else {
+            0
+        };
+        if let Some((i, _)) = bytes
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(MAX_LINES)
+        {
+            start = start.max(i + 1)
+        }
+        let tail = &bytes[start..];
+        if !clean(tail) {
+            return Err(invalid());
+        }
+        String::from_utf8(tail.to_vec()).map_err(|_| invalid())
+    }
+}
+
+#[derive(Clone)]
+pub struct Log(Arc<Mutex<Writer>>);
+impl Log {
+    pub fn open(dir: &Path, revision: &str) -> io::Result<Self> {
+        let build = if revision.len() == 40 && revision.bytes().all(|c| c.is_ascii_hexdigit()) {
+            &revision[..7]
+        } else {
+            "dev"
+        };
+        let mut writer = Writer {
+            dir: dir.into(),
+            file: Some(rotate(dir)?),
+            size: 0,
+            build: build.into(),
+        };
+        writer.header()?;
+        Ok(Self(Arc::new(Mutex::new(writer))))
+    }
+
+    fn access<T>(&self, f: impl FnOnce(&mut Writer) -> io::Result<T>) -> Result<T, &'static str> {
+        let mut w = self.0.lock().map_err(|_| "missing")?;
+        if w.file.is_none() {
+            return Err("missing");
+        }
+        f(&mut w).map_err(|_| {
+            w.file.take();
+            let path = w.dir.join(CURRENT);
+            if checked(&path, false).is_ok() {
+                let _ = quarantine(&w.dir, &path);
+            }
+            "missing"
+        })
+    }
+    pub fn record(&self, event: Event) -> Result<(), &'static str> {
+        self.access(|w| w.append(event))
+    }
+    pub fn tail(&self) -> Result<String, &'static str> {
+        self.access(Writer::tail)
+    }
+}
+pub fn get(app: &tauri::AppHandle) -> Result<Log, &'static str> {
+    app.try_state::<Log>()
+        .map(|state| state.inner().clone())
+        .ok_or("missing")
+}
+pub fn current_directory(app: &tauri::AppHandle) -> Result<PathBuf, &'static str> {
+    get(app)?.access(|w| {
+        w.verify()?;
+        Ok(w.dir.clone())
+    })
+}
+pub fn record(app: &tauri::AppHandle, event: Event) {
+    if let Ok(log) = get(app) {
+        let _ = log.record(event);
+    }
+}
+
+pub fn assert_shareable(text: &str) -> bool {
+    text.len() <= MAX_TAIL && text.lines().count() <= MAX_LINES && clean(text.as_bytes())
+}
+
+// Never retain an overlong prefix or interpret its suffix as another record.
+pub fn drain(mut stream: impl Read, log: Option<Log>) {
+    let mut chunk = [0; 4096];
+    let mut line = Vec::with_capacity(MAX_INPUT);
+    let mut oversized = false;
+    let mut dropped = 0u16;
+    loop {
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let Some(log) = &log else { continue };
+        for &byte in &chunk[..n] {
+            if byte != b'\n' {
+                if line.len() < MAX_INPUT {
+                    line.push(byte)
+                } else {
+                    oversized = true
+                }
+                continue;
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let event = if oversized {
+                None
+            } else {
+                line.strip_prefix(b"IM1 ")
+                    .and_then(|raw| serde_json::from_slice::<ServerEvent>(raw).ok())
+            };
+            if let Some(diagnostic) = event {
+                let _ = log.record(Event::Server { diagnostic });
+            } else {
+                dropped = dropped.saturating_add(1);
+                if dropped.is_power_of_two() {
+                    let _ = log.record(Event::OutputSuppressed { count: dropped });
+                }
+            }
+            line.clear();
+            oversized = false;
         }
     }
 }
@@ -48,16 +501,96 @@ pub fn start(app: &tauri::AppHandle, data: &Path) -> Option<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
-    fn failed_rotation_preserves_the_last_log_and_its_timestamp() {
-        let temp = tempfile::tempdir().unwrap();
-        let current = temp.path().join("desktop.log");
-        fs::write(&current, b"earlier failure").unwrap();
-        let modified = current.metadata().unwrap().modified().unwrap();
-        fs::create_dir(temp.path().join("desktop.previous.log")).unwrap();
-        assert!(rotate(temp.path()).is_err());
-        assert_eq!(fs::read(&current).unwrap(), b"earlier failure");
-        assert_eq!(current.metadata().unwrap().modified().unwrap(), modified);
+    fn both_pipes_are_untrusted_and_old_logs_are_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [CURRENT, PREVIOUS] {
+            fs::write(dir.path().join(name), "legacy secret").unwrap();
+        }
+        let log = Log::open(dir.path(), "").unwrap();
+        assert_eq!(
+            fs::read_dir(dir.path().join("legacy-logs"))
+                .unwrap()
+                .count(),
+            2
+        );
+        let input=format!("{}Cookie: SUB=secret; SUBP=secret\r\nNext GET /?token=secret\n/Users/name/中文私信\nC:\\Users\\name\\Agent\nAuthorization: Bearer secret\nIM1 {{\"event\":\"upstream_down\",\"kind\":\"contacts\",\"code\":\"secret\"}}\nIM1 {{\"event\":\"backup_failed\",\"exporting\":true,\"code\":\"failed\",\"uid\":123456}}\nIM1 {{\"event\":\"upstream_down\",\"kind\":\"messages\",\"code\":\"TIMEOUT\"}}\r\n{}IM1 {{\"event\":\"agent_exited\"}}\nIM1 {{\"event\":\"template_missing\"}}", " ".repeat(4093),"a".repeat(MAX_INPUT+1));
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| drain(Cursor::new(input.as_bytes()), Some(log.clone())));
+            }
+        });
+        assert_eq!(log.tail().unwrap().matches("upstream_down").count(), 2);
+        drop(log);
+        let writer = Log::open(dir.path(), "").unwrap();
+        assert!(!writer.tail().unwrap().contains("upstream_down"));
+        for name in [CURRENT, PREVIOUS] {
+            let text = fs::read_to_string(dir.path().join(name)).unwrap();
+            assert!(clean(text.as_bytes()));
+            for forbidden in [
+                "secret",
+                "Users",
+                "name",
+                "123456",
+                "中文",
+                "agent_exited",
+                "template_missing",
+                "backup_failed",
+            ] {
+                assert!(!text.contains(forbidden));
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_complete_tail_matches_exact_file_suffix_and_rotates() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path(), "").unwrap();
+        for _ in 0..211 {
+            log.record(Event::WindowFailed).unwrap();
+        }
+        let tail = log.tail().unwrap();
+        assert_eq!(tail.lines().count(), MAX_LINES);
+        for _ in 0..13500 {
+            log.record(Event::Server {
+                diagnostic: ServerEvent::UpstreamStillDown {
+                    kind: Channel::Messages,
+                    code: FailureCode::SessionExpired,
+                    attempts: 65535,
+                    seconds: 31536000,
+                },
+            })
+            .unwrap();
+        }
+        for name in [CURRENT, PREVIOUS] {
+            assert!(fs::metadata(dir.path().join(name)).unwrap().len() <= MAX_FILE);
+        }
+        let text = fs::read_to_string(dir.path().join(CURRENT)).unwrap();
+        let tail = log.tail().unwrap();
+        assert!(text.ends_with(&tail) && assert_shareable(&tail));
+        assert!(tail.len() > MAX_TAIL - MAX_LINE && tail.lines().count() < MAX_LINES);
+        assert!(!assert_shareable(&(tail + "Cookie: SUB=value\n")));
+    }
+
+    #[test]
+    fn tampering_disables_snapshot_and_quarantines() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path(), "").unwrap();
+        fs::write(dir.path().join(CURRENT), "中文私信").unwrap();
+        assert!(log.tail().is_err());
+        assert!(!dir.path().join(CURRENT).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_link_without_modifying_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("untouched");
+        fs::write(&path, "private").unwrap();
+        std::os::unix::fs::symlink(&path, dir.path().join(CURRENT)).unwrap();
+        assert!(Log::open(dir.path(), "").is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "private");
     }
 }

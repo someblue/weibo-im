@@ -23,12 +23,12 @@ export function overlay(base, slot, revision, commitAt) {
   config.build = { frontendDist: "bootstrap" };
   config.bundle.targets = ["app"];
   const files = { "src-tauri/tauri.conf.json": JSON.stringify(config) };
-  // A single read-only permission, no login, updater, opener, clipboard or notifications.
+  // Read-only diagnostics and visibility, no login, updater, opener, clipboard or notifications.
   files["src-tauri/capabilities/qa.json"] = JSON.stringify({
-    identifier: "qa", windows: ["main"], remote: { urls: [origin] }, permissions: ["core:window:allow-is-visible"],
+    identifier: "qa", windows: ["main"], remote: { urls: [origin] }, permissions: ["core:window:allow-is-visible", "allow-read-desktop-log"],
   });
   let lib = base["src-tauri/src/lib.rs"];
-  lib = once(lib, /\.manage\(image_clipboard::ClipboardFile[\s\S]*?\.setup\(\|app\| \{/, ".setup(|app| {");
+  lib = once(lib, /\.manage\(image_clipboard::ClipboardFile[\s\S]*?\.setup\(\|app\| \{/, ".manage(support::Snapshots::default()).invoke_handler(tauri::generate_handler![support::read_desktop_log]).setup(|app| {");
   lib = once(lib, /#\[cfg\(target_os = "macos"\)\]\s*if busy && activate_existing_instance[\s\S]*?report_startup_failure\(app, error\.as_ref\(\), busy\);/,
     'eprintln!("QA startup failure busy={busy}: {error}");');
   // Apply before the event loop begins. Doing this inside setup is too late on macOS.
@@ -49,6 +49,15 @@ export function overlay(base, slot, revision, commitAt) {
                 && matches!(window.is_visible(), Ok(false))
                 && matches!(window.is_focused(), Ok(false)) {
                 eprintln!("QA hidden page ready");
+                // Exercise real main-window IPC without UI input. Only a checksum leaves the WebView.
+                let _ = window.eval(r#"window.__TAURI_INTERNALS__.invoke('read_desktop_log', {
+                    target:{accountId:'qa',conversationKey:'group:1',askMid:'2',session:'qa'}
+                }).then(async ({text})=>{
+                    const bytes=new TextEncoder().encode(text);
+                    const digest=await crypto.subtle.digest('SHA-256',bytes);
+                    const hash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+                    return fetch('/qa-log-check',{method:'POST',headers:{'x-qa-digest':hash}});
+                })"#);
             }
         })`);
   lib = once(lib, /#\[cfg\(target_os = "macos"\)\]\s*\{\s*let name = objc2_foundation[\s\S]*?login::start_renewal\(app.handle\(\).clone\(\)\);/,
@@ -129,6 +138,10 @@ export function overlay(base, slot, revision, commitAt) {
   Object.assign(files, identity(base, revision, slot));
   files["scripts/desktop-launcher.cjs"] = "if (process.env.PORT !== '" + port + "') throw Error('QA port mismatch');\n" +
     base["scripts/qa/loopback.cjs"] + "\n" + base["scripts/desktop-launcher.cjs"].replaceAll("43183", String(port));
+  files["scripts/desktop-launcher.cjs"] = `
+process.stdout.write("Cookie: SUB=qa-private\\n" + 'IM1 {"event":"quote_save_failed"}\\n'.repeat(25000));
+process.stderr.write("Authorization: Bearer qa-private\\nIM1 {\\\"event\\\":\\\"environment_fallback\\\"}\\n");
+` + files["scripts/desktop-launcher.cjs"];
   // An archive intentionally has no .git directory. Keep the actual source revision and mark it dirty.
   files["scripts/prepare-desktop.mjs"] = once(base["scripts/prepare-desktop.mjs"],
     /revision: execFileSync\("git"[^\n]+\n  dirty: execFileSync\("git"[^\n]+/,

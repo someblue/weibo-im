@@ -41,7 +41,7 @@ function DiagnosticActions({ summary }: { summary: string }) {
     <textarea aria-label="诊断摘要" ref={preview} value={summary} readOnly rows={6}
       className="w-full resize-none select-text rounded-md border border-border bg-muted p-2 font-mono text-xs" />
     {isDesktopApp() && <p className="text-xs text-muted-foreground">
-      维护者需要日志时，请先在本机检查，只分享故障时间附近的片段。原始日志可能包含路径或私人信息。
+      维护者需要日志时，请先在本机检查，只分享故障时间附近的片段。新版日志会在写入前过滤敏感内容，仍会显示运行时间、版本和故障记录，可能涉及其他登录时段。
     </p>}
     <p role="status" className="empty:hidden text-xs text-muted-foreground">{status}</p>
     <DialogFooter>

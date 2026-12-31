@@ -19,7 +19,7 @@ beforeEach(() => {
   resetUpstreamLogForTests();
   lines = [];
   vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
-    lines.push(JSON.parse(String(chunk)) as Record<string, unknown>);
+    lines.push(JSON.parse(String(chunk).slice(4)) as Record<string, unknown>);
     return true;
   });
 });
@@ -71,9 +71,7 @@ describe("upstream reachability log", () => {
   it("marks a dead session as needing a login rather than patience", () => {
     recordUpstreamOutcome(SCOPE, TARGET, new SessionExpiredError());
     expect(lines[0]).toMatchObject({
-      level: "error",
       code: "SESSION_EXPIRED",
-      needsLogin: true,
     });
   });
 

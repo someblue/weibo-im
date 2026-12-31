@@ -1,3 +1,4 @@
+import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -46,13 +47,9 @@ export async function refreshWindowsEnvironment(force = false) {
   ).then(({ stdout }) => {
     const { machine, user, desktop } = JSON.parse(stdout);
     const string = (value: unknown) => typeof value === "string" ? value : "";
-    const previous = globals.windows;
     globals.windows = { machine: string(machine), user: string(user), desktop: string(desktop) };
-    if (previous?.machine !== globals.windows.machine || previous?.user !== globals.windows.user) {
-      console.info("[acp] Windows PATH: process + registry (Machine, User)");
-    }
   }).catch(() => {
-    console.warn("[acp] Windows registry unavailable, using inherited PATH and last known directories");
+    emitDiagnostic({ event: "environment_fallback" });
   }).finally(() => { delete globals.readingWindows; });
   return globals.readingWindows;
 }

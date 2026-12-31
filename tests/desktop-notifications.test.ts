@@ -335,9 +335,8 @@ describe("operating-system notifications", () => {
     const { notifyDesktop } = await import("@/client/im/notifications");
 
     expect(() => notifyDesktop("张三", { body: "在吗" })).not.toThrow();
-    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
-      "Desktop notification failed: 未能发送系统通知，请重试。"
-    ));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("record_notification_diagnostic", expect.anything()));
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 });

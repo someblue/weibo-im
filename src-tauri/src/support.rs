@@ -1,0 +1,123 @@
+//! Only the main WebView can request a snapshot. No path, message text, file bytes
+//! or URL are accepted from JavaScript. The service authenticates the owning shell.
+use crate::{desktop_log, runtime::DesktopRuntime};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::Manager;
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Inquiry {
+    account_id: String,
+    conversation_key: String,
+    ask_mid: String,
+    session: String,
+}
+
+struct Snapshot {
+    created: Instant,
+    target: Inquiry,
+    text: String,
+}
+#[derive(Default)]
+pub struct Snapshots(Mutex<HashMap<String, Snapshot>>);
+
+#[derive(Serialize)]
+pub struct Preview {
+    id: String,
+    text: String,
+}
+
+#[tauri::command]
+pub fn read_desktop_log(app: tauri::AppHandle, target: Inquiry) -> Result<Preview, &'static str> {
+    let text = desktop_log::get(&app)?.tail()?;
+    let state = app.state::<Snapshots>();
+    let mut snapshots = state.0.lock().map_err(|_| "missing")?;
+    snapshots.retain(|_, v| v.created.elapsed() < Duration::from_secs(300));
+    if snapshots.len() >= 16 {
+        if let Some(id) = snapshots
+            .iter()
+            .min_by_key(|(_, v)| v.created)
+            .map(|(id, _)| id.clone())
+        {
+            snapshots.remove(&id);
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    snapshots.insert(
+        id.clone(),
+        Snapshot {
+            created: Instant::now(),
+            target,
+            text: text.clone(),
+        },
+    );
+    Ok(Preview { id, text })
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Inspect,
+    Version,
+    Both,
+    Log,
+    Confirm,
+}
+
+#[tauri::command]
+pub async fn support_request(
+    app: tauri::AppHandle,
+    target: Inquiry,
+    action: Action,
+    snapshot: Option<String>,
+    attempt: u32,
+) -> Result<serde_json::Value, &'static str> {
+    let runtime = app.try_state::<DesktopRuntime>().ok_or("unavailable")?;
+    let text = if matches!(action, Action::Both | Action::Log) {
+        let state = app.state::<Snapshots>();
+        let snap = state
+            .0
+            .lock()
+            .map_err(|_| "expired")?
+            .remove(&snapshot.ok_or("expired")?)
+            .ok_or("expired")?;
+        if snap.created.elapsed() >= Duration::from_secs(300) || snap.target != target {
+            return Err("expired");
+        }
+        if !desktop_log::assert_shareable(&snap.text) {
+            return Err("unsafe");
+        }
+        Some(snap.text)
+    } else {
+        None
+    };
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(100))
+        .build()
+        .map_err(|_| "unavailable")?;
+    let body = serde_json::json!({"target":target,"action":action,"attempt":attempt,"text":text});
+    let response = client
+        .post(
+            runtime
+                .url
+                .join("api/desktop/support")
+                .map_err(|_| "unavailable")?,
+        )
+        .header("x-im-shell", &runtime.support_key)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|_| "unknown")?;
+    if !response.status().is_success() {
+        return Err("unavailable");
+    }
+    serde_json::from_slice(&response.bytes().await.map_err(|_| "unknown")?).map_err(|_| "unknown")
+}

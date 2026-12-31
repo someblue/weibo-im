@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { rejectCross, rejectRebound } from "./rejection.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -65,7 +66,21 @@ function check(s) {
   assert.ok(fs.existsSync(join(s.data, "downloads")));
   assert.ok(fs.existsSync(join(s.data, "cache")));
   const log = fs.readFileSync(join(s.data, "desktop.log"), "utf8");
-  assert.ok(log.includes("isolated QA") && log.includes(report.server));
+  const previous = fs.readFileSync(join(s.data, "desktop.previous.log"), "utf8");
+  assert.equal(fs.readdirSync(join(s.data, "legacy-logs")).length, 2);
+  for (const text of [previous, log]) {
+    assert.ok(Buffer.byteLength(text) <= 2097152 && text.endsWith("\n"));
+    assert.doesNotMatch(text, /qa-private|Cookie|Authorization/);
+    assert.ok(text.includes("quote_save_failed"));
+    for (const line of text.trimEnd().split("\n")) assert.equal(JSON.parse(line).format, 1);
+  }
+  assert.ok((previous + log).includes("environment_fallback"));
+  assert.ok(log.includes("service_ready"));
+  const digest = fs.readFileSync(join(s.data, "qa-log-check"), "utf8");
+  const lines = log.trimEnd().split("\n");
+  // Startup can append after the snapshot. Verify the exact 200-line suffix at that instant.
+  assert.ok(lines.some((_, i) => i >= 199 && i >= lines.length - 32 &&
+    createHash("sha256").update(lines.slice(i - 199, i + 1).join("\n") + "\n").digest("hex") === digest));
 }
 
 async function rejectLocked(s) {
@@ -96,12 +111,11 @@ async function waitReady(s) {
   const child = launch(s);
   for (let i = 0; i < 200; i++) {
     if (child.exitCode !== null || child.signalCode !== null) break;
-    if (child.messages.includes("QA hidden page ready") && child.messages.includes("QA ephemeral storage")) return;
+    if (child.messages.includes("QA hidden page ready") && child.messages.includes("QA ephemeral storage") && fs.existsSync(join(s.data, "qa-log-check"))) return;
     await delay(200);
   }
-  const file = join(s.data, "desktop.log");
-  if (fs.existsSync(file)) console.error(fs.readFileSync(file, "utf8").slice(-1500));
-  console.error(child.messages.slice(-1500));
+  console.error("QA readiness", { page: child.messages.includes("QA hidden page ready"),
+    ephemeral: child.messages.includes("QA ephemeral storage"), ipc: fs.existsSync(join(s.data, "qa-log-check")) });
   throw Error("Hidden page not ready");
 }
 
@@ -149,10 +163,12 @@ export async function verify(slots, revision, hold = false) {
       await new Promise(resolve => s.socket.close(resolve));
       await rejectLocked(s);
       console.error("Starting background-only host", s.port);
+      fs.mkdirSync(s.data, { recursive: true });
+      for (const name of ["desktop.log", "desktop.previous.log"]) fs.writeFileSync(join(s.data, name), "qa-private");
       await waitReady(s);
       check(s);
       evidence.push({ port: s.port, buildId: s.manifest.buildId, busyRejected: true, startupLockRejected: true, busyExit,
-        hiddenPageFinished: true, ephemeralWebKit: true, ownerVerified: true, cliExit: 4, profile: "isolated" });
+        logIPC: true, rotated: true, legacyIsolated: true, hiddenPageFinished: true, ephemeralWebKit: true, ownerVerified: true, cliExit: 4, profile: "isolated" });
     }
     for (const s of slots) checkOwner(s);
     if (slots.length > 1) {

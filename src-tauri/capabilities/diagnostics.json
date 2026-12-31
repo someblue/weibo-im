@@ -4,5 +4,5 @@
   "description": "Show the current app log in the system file manager.",
   "windows": ["main"],
   "remote": { "urls": ["http://127.0.0.1:43183", "http://localhost:3000", "http://localhost:3108"] },
-  "permissions": ["allow-reveal-desktop-log"]
+  "permissions": ["allow-reveal-desktop-log", "allow-read-desktop-log", "allow-support-request"]
 }

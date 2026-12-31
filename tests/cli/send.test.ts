@@ -25,13 +25,13 @@ describe("weibo-im send", () => {
     writeFileSync(file, Buffer.from("log"));
     writeFileSync(later, Buffer.from([9]));
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse([]) },
-      "/api/weibo/send-batch": (_request, callIndex) => {
+      "/api/cli/v2/contacts": { json: makeContactsResponse([]) },
+      "/api/cli/v2/send-batch": (_request, callIndex) => {
         expect(callIndex).toBe(0);
         return {
           json: {
             ok: false,
-            accountId: "uid:9001",
+            uid:"5566",profile:null,
             conversationKey: "group:456",
             items: [
               { index: 0, kind: "text", status: "accepted" },
@@ -53,8 +53,8 @@ describe("weibo-im send", () => {
     expect(report.items.map((item: { status: string }) => item.status)).toEqual([
       "accepted", "accepted", "unknown", "not_attempted",
     ]);
-    expect(captured.stderr()).toContain("dropped");
-    const posts = server.requests.filter((request) => request.pathname === "/api/weibo/send-batch");
+    expect(captured.stderr()).toContain("SEND_UNKNOWN");
+    const posts = server.requests.filter((request) => request.pathname === "/api/cli/v2/send-batch");
     expect(posts).toHaveLength(1);
     const body = posts[0]!.body.toString("utf8");
     expect(body.indexOf("filename=\"a.png\"")).toBeLessThan(body.indexOf("filename=\"b.txt\""));
@@ -72,10 +72,10 @@ describe("weibo-im send", () => {
 
   it("returns 0 only when every item is accepted", async () => {
     server = await startMockServer({
-      "/api/weibo/send-batch": {
+      "/api/cli/v2/send-batch": {
         json: {
           ok: true,
-          accountId: "uid:7",
+          uid:"5566",profile:null,
           conversationKey: "dm:123",
           items: [{ index: 0, kind: "text", status: "accepted" }],
         },
@@ -83,10 +83,10 @@ describe("weibo-im send", () => {
     });
     const captured = createTestContext();
     const code = await runCli([
-      "send", "--server", server.url, "--account", "uid:7", "--key", "dm:123", "--text", "收到 [微笑]",
+      "send", "--server", server.url, "--uid", "5566", "--key", "dm:123", "--text", "收到 [微笑]",
     ], captured.context);
     expect(code).toBe(EXIT_SUCCESS);
-    expect(server.requests.some((request) => request.pathname === "/api/weibo/contacts")).toBe(false);
+    expect(server.requests.some((request) => request.pathname === "/api/cli/v2/contacts")).toBe(false);
   });
 
   it("rejects an oversized image or attachment before any request", async () => {
@@ -104,7 +104,7 @@ describe("weibo-im send", () => {
       closeSync(fd);
     }
     server = await startMockServer({
-      "/api/weibo/send-batch": () => {
+      "/api/cli/v2/send-batch": () => {
         throw new Error("oversize input must not reach the app");
       },
     });

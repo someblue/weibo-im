@@ -1,3 +1,4 @@
+import { binding, fail } from "@/server/accounts/registry";
 import type { NextRequest } from "next/server";
 import { groupMentionPrefix, applyMentionOnce, planSend, runSendPlan, SendValidationError, UnconfirmedSendError, type SendAttachment } from "@/domain/im/send-batch";
 import { getMessageSenderName } from "@/domain/im/message";
@@ -94,7 +95,9 @@ export async function POST(request: NextRequest) {
         throw new WeiboApiError("The file exceeds 100 MB", 413, "FILE_TOO_LARGE");
       }
       const form = await request.formData().catch(() => { throw new InvalidParamsError("Invalid multipart upload"); });
-      accountId = form.get("accountId");
+      const target=binding.getStore();
+      if(target && ["accountId","uid","profile","revision"].some(key=>form.has(key))) fail("INVALID_PARAMS");
+      accountId = target ? "uid:"+target.uid : form.get("accountId");
       conversationKey = form.get("conversationKey");
       const rawText = form.get("text");
       if (typeof rawText === "string") text = rawText;
@@ -125,6 +128,7 @@ export async function POST(request: NextRequest) {
       throw error;
     }
 
+    let stopCode:string|undefined;
     const report = await runSendPlan(plan, async (item) => {
       try {
         if (item.kind === "text") {
@@ -145,12 +149,16 @@ export async function POST(request: NextRequest) {
           upload: entry,
         });
       } catch (error) {
+        if(error instanceof WeiboApiError && ["SESSION_EXPIRED","SESSION_MISSING","ACCOUNT_BLOCKED","ACCOUNT_CHANGED","ACCOUNT_NOT_FOUND"].includes(error.errorCode)){
+          stopCode=error.errorCode;
+        }
         throw stopError(error);
       }
     });
 
     return jsonResponse({
       ok: report.ok,
+      ...(stopCode && binding.getStore()?{error:{code:stopCode}}:{}),
       accountId: session.accountId,
       conversationKey: target,
       items: publicItems(report.items),

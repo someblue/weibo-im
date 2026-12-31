@@ -3,20 +3,20 @@
 //! Weibo's own pages do the authenticating; we never reimplement its protocol. Each login owns a
 //! persistent WebKit data store, and that cookie jar is the single source of truth for the
 //! session: it holds the per-domain cookies, their expiry, and the rotating long-lived `ALC`
-//! credential on `login.sina.com.cn`. The session file is only a cache derived from it — the
-//! `Cookie:` header the API host needs plus the account UID — written for the Node server, which
-//! re-reads it per request (`WEIBO_SESSION_FILE`).
+//! credential on login.sina.com.cn. Only verified sessions cross the private channel to the
+//! desktop registry. Each renewal is pinned to a specific UID and login revision.
 //!
 //! Login and renewal are one operation: load weibo.com in that store. When `ALC` is still valid,
 //! Weibo's single sign-on silently issues fresh cookies; otherwise Weibo sends the window to its
 //! sign-in page, and only an interactive attempt goes on to show it to the user.
 
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+#[cfg(windows)]
+use std::{fs, path::PathBuf};
 
 use crate::login_flow::{self, LoginHost, Phase};
 use crate::login_validation::UpstreamValidator;
@@ -38,9 +38,6 @@ const HOME_URL: &str = "https://weibo.com/";
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const SILENT_TIMEOUT: Duration = Duration::from_secs(45);
-/// A person is waiting behind the login button, so the silent try before sign-in stays short.
-const SILENT_BEFORE_LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
-
 /// The API session lasts about seven days and `ALC` thirty, sliding with every renewal. Renewing
 /// twice a day keeps a wide margin under both without touching Weibo more than a browser would.
 const RENEW_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
@@ -50,7 +47,7 @@ const RENEW_FIRST_CHECK: Duration = Duration::from_secs(15);
 
 type StoreId = [u8; 16];
 
-/// The session file. Written only here, read by the Node server and by renewal.
+/// Never returned to JavaScript.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct StoredSession {
     cookie: String,
@@ -65,52 +62,57 @@ enum Mode {
     Silent,
 }
 
-#[derive(Default)]
-struct LoginState {
-    generation: u64,
-    active: Option<u64>,
+pub struct Channel {
+    pub key: String,
+    pub url: tauri::Url,
 }
-impl LoginState {
-    fn begin(&mut self) -> Result<u64, String> {
-        if self.active.is_some() {
-            return Err("already_running".into());
+async fn request(app: &AppHandle, body: Value) -> Result<Value, String> {
+    let channel = app.try_state::<Channel>().ok_or("state_failed")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "state_failed")?;
+    let reply = client
+        .post(channel.url.clone())
+        .header("x-im-shell", &channel.key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "save_failed")?;
+    let ok = reply.status().is_success();
+    let response = reply.json::<Value>().await.map_err(|_| "save_failed")?;
+    if !ok {
+        return Err(match response["error"]["code"].as_str() {
+            Some("ACCOUNT_MISMATCH") => "account_mismatch",
+            Some("ACCOUNT_EXISTS") => "account_exists",
+            Some("ACCOUNT_CHANGED") => "cancelled",
+            _ => "save_failed",
         }
-        self.generation += 1;
-        self.active = Some(self.generation);
-        Ok(self.generation)
+        .into());
     }
-    fn finish(&mut self, id: u64) {
-        if self.active == Some(id) {
-            self.active = None;
-        }
-    }
-    fn cancel(&mut self) -> Option<u64> {
-        self.active.take()
-    }
-    fn commit(&self, id: u64, path: &Path, session: &StoredSession) -> Result<(), String> {
-        if self.active != Some(id) {
-            return Err("cancelled".into());
-        }
-        write_session(path, session).map_err(|_| "save_failed".into())
-    }
-    /// Returns the cancelled attempt and the data store the removed session owned.
-    fn logout(&mut self, path: &Path) -> (Option<u64>, Result<Option<StoreId>, String>) {
-        let active = self.cancel();
-        let store = read_session(path).and_then(|session| parse_store(&session.store));
-        let result = match fs::remove_file(path) {
-            Ok(()) => Ok(store),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(store),
-            Err(_) => Err("logout_failed".to_string()),
-        };
-        (active, result)
-    }
+    Ok(response)
 }
-// The lock serializes commit and logout. Never hold it across .await or window dispatch.
-static LOGIN_STATE: Mutex<LoginState> = Mutex::new(LoginState {
-    generation: 0,
-    active: None,
-});
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Target {
+    uid: String,
+    revision: String,
+}
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(flatten)]
+    target: Target,
+    current: u8,
+    store: Option<String>,
+    saved: f64,
+    login: String,
+}
+async fn entries(app: &AppHandle) -> Result<Vec<Entry>, String> {
+    serde_json::from_value(request(app, json!({"action":"list"})).await?)
+        .map_err(|_| "state_failed".into())
+}
 fn label(id: u64, mode: Mode) -> String {
     match mode {
         Mode::Interactive => format!("weibo-login-{id}"),
@@ -118,24 +120,27 @@ fn label(id: u64, mode: Mode) -> String {
     }
 }
 
+static ACTIVE: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 struct Attempt(u64);
 impl Attempt {
-    fn begin() -> Result<Self, String> {
-        let id = LOGIN_STATE
-            .lock()
-            .map_err(|_| "state_failed".to_string())?
-            .begin()?;
+    fn begin(uid: &str) -> Result<Self, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut active = ACTIVE.lock().map_err(|_| "state_failed")?;
+        if active.iter().any(|(key, _)| key == uid) {
+            return Err("already_running".into());
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        active.push((uid.into(), id));
         Ok(Self(id))
     }
 }
 impl Drop for Attempt {
     fn drop(&mut self) {
-        if let Ok(mut state) = LOGIN_STATE.lock() {
-            state.finish(self.0);
+        if let Ok(mut active) = ACTIVE.lock() {
+            active.retain(|(_, id)| *id != self.0);
         }
     }
 }
-
 fn diagnostic(app: &AppHandle, mode: Option<Mode>, code: &str) {
     use crate::desktop_log::{record, Event, LoginPhase::*};
     let phase = match code {
@@ -231,19 +236,6 @@ where
         .join("; ")
 }
 
-fn session_file(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("could not resolve the application data directory: {error}"))?;
-    Ok(directory.join("weibo-session.json"))
-}
-
-/// A file from before data stores existed, or one this code cannot read, has no jar to renew.
-fn read_session(path: &Path) -> Option<StoredSession> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
 fn format_store(store: &StoreId) -> String {
     store.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -264,46 +256,8 @@ fn new_store() -> Result<StoreId, String> {
     Ok(*uuid::Uuid::new_v4().as_bytes())
 }
 
-/// Writes the session atomically, so an interrupted write cannot leave a half-written cookie
-/// that the server would then send upstream. Permissions are tightened before the rename, never
-/// after, so the file is never briefly world-readable.
-fn write_session(path: &Path, session: &StoredSession) -> Result<(), String> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| "session path has no parent directory".to_string())?;
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("could not create {directory:?}: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-            .map_err(|_| "could not restrict session directory".to_string())?;
-    }
-
-    let body = serde_json::to_string(session)
-        .map_err(|error| format!("could not encode the session: {error}"))?;
-    let temporary = directory.join("weibo-session.json.tmp");
-    {
-        let mut file = fs::File::create(&temporary)
-            .map_err(|error| format!("could not open the temporary session file: {error}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|error| format!("could not restrict the session file: {error}"))?;
-        }
-        file.write_all(body.as_bytes())
-            .map_err(|error| format!("could not write the session file: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("could not flush the session file: {error}"))?;
-    }
-    fs::rename(&temporary, path).map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        format!("could not install the session file: {error}")
-    })
-}
-
 struct WindowHost {
+    verified: Mutex<Option<StoredSession>>,
     app: AppHandle,
     window: tauri::WebviewWindow,
     id: u64,
@@ -313,15 +267,9 @@ struct WindowHost {
 }
 impl LoginHost for WindowHost {
     fn is_open(&self) -> bool {
-        let current = LOGIN_STATE
-            .lock()
-            .map(|state| state.active == Some(self.id))
-            .unwrap_or(false);
-        current
-            && self
-                .app
-                .get_webview_window(&label(self.id, self.mode))
-                .is_some()
+        self.app
+            .get_webview_window(&label(self.id, self.mode))
+            .is_some()
     }
     fn needs_user(&self) -> bool {
         // An interactive window starts on the sign-in page; there the user is the next step.
@@ -353,12 +301,8 @@ impl LoginHost for WindowHost {
             uid: uid.into(),
             store: format_store(&self.store),
         };
-        let state = LOGIN_STATE.lock().map_err(|_| "state_failed".to_string())?;
-        state.commit(
-            self.id,
-            &session_file(&self.app).map_err(|_| "save_failed".to_string())?,
-            &session,
-        )
+        *self.verified.lock().map_err(|_| "state_failed")? = Some(session);
+        Ok(())
     }
     fn phase(&self, phase: Phase) {
         let (code, title) = match phase {
@@ -409,7 +353,7 @@ async fn attempt_in(
     store: StoreId,
     validator: &UpstreamValidator,
     timeout: Duration,
-) -> Result<usize, String> {
+) -> Result<(usize, StoredSession), String> {
     let url = match mode {
         Mode::Interactive => LOGIN_URL,
         Mode::Silent => HOME_URL,
@@ -430,6 +374,7 @@ async fn attempt_in(
         let _ = window.set_focus();
     }
     let host = WindowHost {
+        verified: Mutex::new(None),
         app: app.clone(),
         window,
         id,
@@ -441,58 +386,72 @@ async fn attempt_in(
     if host.window.close().is_err() {
         diagnostic(app, Some(mode), "close_failed");
     }
-    result
+    let count = result?;
+    let verified = host
+        .verified
+        .into_inner()
+        .map_err(|_| "state_failed")?
+        .ok_or("save_failed")?;
+    Ok((count, verified))
 }
 
-/// Login and renewal. A silent attempt only ever uses the saved session's jar and never shows a
-/// window. An interactive attempt tries that first, so a renewable session needs no user at all,
-/// and otherwise signs in on Weibo's page inside a brand-new store: an old account's cookies can
-/// never leak into a different sign-in.
-async fn authenticate(app: &AppHandle, mode: Mode) -> Result<LoginSummary, String> {
-    let attempt = Attempt::begin()?;
-    let result = authenticate_in(app, attempt.0, mode).await;
-    diagnostic(
+async fn authenticate(
+    app: &AppHandle,
+    mode: Mode,
+    target: Option<Target>,
+    saved: Option<StoreId>,
+    operation: Option<String>,
+) -> Result<LoginSummary, String> {
+    let attempt = Attempt::begin(target.as_ref().map_or("add", |t| &t.uid))?;
+    let validator = UpstreamValidator::new()?;
+    let (store, timeout, action) = match mode {
+        Mode::Silent => (saved.ok_or("login_required")?, SILENT_TIMEOUT, "renew"),
+        Mode::Interactive => (
+            new_store()?,
+            LOGIN_TIMEOUT,
+            if target.is_some() { "login" } else { "add" },
+        ),
+    };
+    let verified = attempt_in(app, attempt.0, mode, store, &validator, timeout).await;
+    let (count, credential) = match verified {
+        Ok(value) => value,
+        Err(code) => {
+            if mode == Mode::Interactive {
+                remove_store(app, store).await;
+            }
+            diagnostic(app, Some(mode), &code);
+            return Err(code);
+        }
+    };
+    let result = request(
         app,
-        Some(mode),
-        match &result {
-            Ok(_) => "verified_and_saved",
-            Err(code) => code.as_str(),
-        },
-    );
-    result.map(|cookie_count| LoginSummary {
-        cookie_count,
+        json!({"action":action,"target":target,"id":operation,"credential":credential}),
+    )
+    .await;
+    let reply = match result {
+        Ok(value) => value,
+        Err(code) => {
+            // On a lost reply the write may already have succeeded. Never delete a live store.
+            if mode == Mode::Interactive
+                && entries(app).await.is_ok_and(|rows| {
+                    rows.iter()
+                        .all(|r| r.store.as_deref() != Some(&credential.store))
+                })
+            {
+                remove_store(app, store).await;
+            }
+            diagnostic(app, Some(mode), &code);
+            return Err(code);
+        }
+    };
+    if let Some(previous) = reply["discard"].as_str().and_then(parse_store) {
+        remove_store(app, previous).await;
+    }
+    diagnostic(app, Some(mode), "verified_and_saved");
+    Ok(LoginSummary {
+        cookie_count: count,
         has_session: true,
     })
-}
-
-async fn authenticate_in(app: &AppHandle, id: u64, mode: Mode) -> Result<usize, String> {
-    let validator = UpstreamValidator::new()?;
-    let saved = read_session(&session_file(app)?).and_then(|session| parse_store(&session.store));
-    let silent_timeout = match mode {
-        Mode::Interactive => SILENT_BEFORE_LOGIN_TIMEOUT,
-        Mode::Silent => SILENT_TIMEOUT,
-    };
-    let renewed = match saved {
-        Some(store) => attempt_in(app, id, Mode::Silent, store, &validator, silent_timeout).await,
-        None => Err("login_required".into()),
-    };
-    let renewed = renewed.map_err(|code| match code.as_str() {
-        // Nothing went wrong on the way; the jar simply holds no session Weibo will renew.
-        "timeout" => "login_required".to_string(),
-        _ => code,
-    });
-    match (&renewed, mode) {
-        (Err(code), Mode::Interactive) if code == "login_required" || code == "unavailable" => {}
-        _ => return renewed,
-    }
-    let store = new_store()?;
-    let result = attempt_in(app, id, Mode::Interactive, store, &validator, LOGIN_TIMEOUT).await;
-    if result.is_ok() {
-        if let Some(previous) = saved {
-            remove_store(app, previous).await;
-        }
-    }
-    result
 }
 
 /// Best-effort cleanup; a store that outlives this is pruned on the next start. A store is never
@@ -529,34 +488,6 @@ pub(crate) async fn remove_store(app: &AppHandle, store: StoreId) -> bool {
     false
 }
 
-async fn prune_stores(app: &AppHandle) {
-    let Ok(_attempt) = Attempt::begin() else {
-        return;
-    };
-    let keep = session_file(app)
-        .ok()
-        .and_then(|path| read_session(&path))
-        .and_then(|session| parse_store(&session.store));
-    #[cfg(windows)]
-    if let Ok(entries) =
-        profile_root(app).and_then(|root| fs::read_dir(root).map_err(|e| e.to_string()))
-    {
-        for entry in entries.flatten() {
-            if let Some(store) = entry.file_name().to_str().and_then(parse_store) {
-                if Some(store) != keep {
-                    remove_store(app, store).await;
-                }
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(stores) = app.fetch_data_store_identifiers().await {
-        for store in stores.into_iter().filter(|store| Some(*store) != keep) {
-            let _ = app.remove_data_store(store).await;
-        }
-    }
-}
-
 /// Whether the background loop should renew now: the session has not been rewritten for
 /// `RENEW_AFTER`, and a failed attempt is not retried more often than `RENEW_RETRY`. Wall-clock
 /// time, because a monotonic timer stops while the Mac sleeps.
@@ -570,146 +501,101 @@ fn renewal_due(saved_at: SystemTime, last_attempt: Option<SystemTime>, now: Syst
 /// expired session that Weibo would have renewed for a browser.
 pub fn start_renewal(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // WebKit crashes if a data store is removed before its run loop exists; by now the main
-        // window has long been created.
         tokio::time::sleep(RENEW_FIRST_CHECK).await;
-        prune_stores(&app).await;
-        let mut last_attempt = None;
+        let mut attempts = HashMap::new();
         loop {
-            let saved_at = session_file(&app)
-                .ok()
-                .and_then(|path| fs::metadata(path).ok())
-                .and_then(|metadata| metadata.modified().ok());
-            let now = SystemTime::now();
-            if saved_at.is_some_and(|saved_at| renewal_due(saved_at, last_attempt, now)) {
-                last_attempt = Some(now);
-                let _ = authenticate(&app, Mode::Silent).await;
+            if let Ok(rows) = entries(&app).await {
+                let now = SystemTime::now();
+                for row in rows {
+                    if row.login == "blocked" {
+                        continue;
+                    }
+                    let Some(store) = row.store.as_deref().and_then(parse_store) else {
+                        continue;
+                    };
+                    let saved_at = SystemTime::UNIX_EPOCH + Duration::from_millis(row.saved as u64);
+                    if !renewal_due(saved_at, attempts.get(&store).copied(), now) {
+                        continue;
+                    }
+                    attempts.insert(store, now);
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ =
+                            authenticate(&app, Mode::Silent, Some(row.target), Some(store), None)
+                                .await;
+                    });
+                }
             }
             tokio::time::sleep(RENEW_CHECK).await;
         }
     });
 }
-
 #[tauri::command]
-pub async fn start_weibo_login(app: AppHandle) -> Result<LoginSummary, String> {
-    authenticate(&app, Mode::Interactive).await
+pub async fn start_weibo_login(
+    app: AppHandle,
+    target: Option<Target>,
+    operation: Option<String>,
+) -> Result<LoginSummary, String> {
+    authenticate(&app, Mode::Interactive, target, None, operation).await
 }
-
-/// Renews the saved session without showing anything; `login_required` means only the user can.
 #[tauri::command]
 pub async fn renew_weibo_session(app: AppHandle) -> Result<LoginSummary, String> {
-    authenticate(&app, Mode::Silent).await
-}
-
-/// Logout invalidates any in-flight attempt before removing the saved session, then deletes the
-/// session's cookie jar so nothing can renew it.
-pub async fn weibo_logout(app: AppHandle, on_removed: impl FnOnce()) -> Result<(), String> {
-    let path = session_file(&app)?;
-    let (active, result) = {
-        let mut state = LOGIN_STATE.lock().map_err(|_| "state_failed".to_string())?;
-        state.logout(&path)
-    };
-    if result.is_ok() {
-        on_removed();
-    }
-    if let Some(id) = active {
-        for mode in [Mode::Interactive, Mode::Silent] {
-            if let Some(window) = app.get_webview_window(&label(id, mode)) {
-                if window.close().is_err() {
-                    diagnostic(&app, Some(mode), "close_failed");
-                }
-            }
-        }
-    }
-    diagnostic(
+    let row = entries(&app)
+        .await?
+        .into_iter()
+        .find(|row| row.current == 1)
+        .ok_or("login_required")?;
+    authenticate(
         &app,
+        Mode::Silent,
+        Some(row.target),
+        row.store.as_deref().and_then(parse_store),
         None,
-        if result.is_ok() {
-            "logged_out"
-        } else {
-            "logout_failed"
-        },
-    );
-    if let Ok(Some(store)) = result {
+    )
+    .await
+}
+pub async fn weibo_logout(
+    app: AppHandle,
+    target: Option<Target>,
+    operation: Option<String>,
+    on_removed: impl FnOnce(),
+) -> Result<(), String> {
+    let target = match target {
+        Some(value) => value,
+        None => {
+            entries(&app)
+                .await?
+                .into_iter()
+                .find(|row| row.current == 1)
+                .ok_or("login_required")?
+                .target
+        }
+    };
+    let result = request(
+        &app,
+        json!({"action":"logout","target":target,"id":operation}),
+    )
+    .await?;
+    on_removed();
+    if let Some(store) = result["discard"].as_str().and_then(parse_store) {
         remove_store(&app, store).await;
     }
-    result.map(|_| ())
+    diagnostic(&app, None, "logged_out");
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn concurrent_login_is_rejected_and_old_completion_cannot_finish_new_attempt() {
-        let mut state = LoginState::default();
-        let first = state.begin().unwrap();
-        assert_eq!(state.begin(), Err("already_running".into()));
-        assert_eq!(state.cancel(), Some(first));
-        let second = state.begin().unwrap();
-        assert_ne!(first, second);
-        state.finish(first);
-        assert_eq!(state.active, Some(second));
-        state.finish(second);
-        assert_eq!(state.active, None);
-    }
-
-    const STORE: StoreId = [0xab; 16];
-
-    fn session(cookie: &str) -> StoredSession {
-        StoredSession {
-            cookie: cookie.into(),
-            uid: "5551234".into(),
-            store: format_store(&STORE),
-        }
-    }
-
-    #[test]
-    fn logout_prevents_late_commit_and_new_attempt_remains_independent() {
-        let directory =
-            std::env::temp_dir().join(format!("weibo-logout-test-{}", std::process::id()));
-        let path = directory.join("weibo-session.json");
-        let mut state = LoginState::default();
-        let first = state.begin().unwrap();
-        state
-            .commit(first, &path, &session("SUB=verified-old"))
-            .unwrap();
-        assert!(path.exists());
-        // Logout hands back the jar it orphaned so the caller can delete it.
-        assert_eq!(state.logout(&path), (Some(first), Ok(Some(STORE))));
-        assert!(!path.exists());
-        assert_eq!(
-            state.commit(first, &path, &session("SUB=late")),
-            Err("cancelled".into())
-        );
-        let second = state.begin().unwrap();
-        state.finish(first);
-        assert_eq!(
-            state.commit(first, &path, &session("SUB=late")),
-            Err("cancelled".into())
-        );
-        state
-            .commit(second, &path, &session("SUB=verified-new"))
-            .unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("verified-new"));
-        assert_eq!(state.logout(&path).1, Ok(Some(STORE)));
-        assert_eq!(state.logout(&path).1, Ok(None));
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn logout_failure_still_cancels_the_pending_login_and_is_reported() {
-        let directory =
-            std::env::temp_dir().join(format!("weibo-logout-failure-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let mut state = LoginState::default();
-        let id = state.begin().unwrap();
-        assert_eq!(
-            state.logout(&directory),
-            (Some(id), Err("logout_failed".into()))
-        );
-        assert!(state.active.is_none());
-        let _ = fs::remove_dir_all(directory);
+    fn different_accounts_can_renew_concurrently_and_same_account_coalesces() {
+        let a = Attempt::begin("101").unwrap();
+        let b = Attempt::begin("202").unwrap();
+        assert_ne!(a.0, b.0);
+        assert!(Attempt::begin("101").is_err());
+        drop(a);
+        assert!(Attempt::begin("101").is_ok());
+        assert!(Attempt::begin("202").is_err());
     }
 
     #[test]
@@ -790,64 +676,6 @@ mod tests {
         assert!(is_navigable_host("weibo.cn"));
         assert!(!is_navigable_host("evil.test"));
         assert!(!is_navigable_host("weibo.com.evil.test"));
-    }
-
-    #[test]
-    fn failed_replacement_preserves_the_previous_session_and_reports_failure() {
-        let directory =
-            std::env::temp_dir().join(format!("weibo-save-failure-{}", std::process::id()));
-        let path = directory.join("weibo-session.json");
-        let mut state = LoginState::default();
-        let id = state.begin().unwrap();
-        state.commit(id, &path, &session("SUB=previous")).unwrap();
-        fs::create_dir(directory.join("weibo-session.json.tmp")).unwrap();
-        assert_eq!(
-            state.commit(id, &path, &session("SUB=replacement")),
-            Err("save_failed".into())
-        );
-        assert_eq!(read_session(&path), Some(session("SUB=previous")));
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn session_file_is_written_atomically_with_tight_permissions() {
-        let directory =
-            std::env::temp_dir().join(format!("weibo-login-test-{}", std::process::id()));
-        let path = directory.join("weibo-session.json");
-        write_session(&path, &session("SUB=abc")).expect("write should succeed");
-
-        // The Node server reads exactly these three fields (src/server/weibo/session.ts).
-        let body = fs::read_to_string(&path).expect("file should exist");
-        assert_eq!(
-            body,
-            "{\"cookie\":\"SUB=abc\",\"uid\":\"5551234\",\"store\":\"abababababababababababababababab\"}"
-        );
-        assert!(!directory.join("weibo-session.json.tmp").exists());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        let _ = fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn a_session_without_a_readable_store_has_no_jar_to_renew() {
-        let directory =
-            std::env::temp_dir().join(format!("weibo-legacy-session-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("weibo-session.json");
-        fs::write(&path, "{\"cookie\":\"SUB=from-before-data-stores\"}").unwrap();
-        assert_eq!(read_session(&path), None);
-        fs::write(
-            &path,
-            "{\"cookie\":\"SUB=x\",\"uid\":\"1\",\"store\":\"zz\"}",
-        )
-        .unwrap();
-        let saved = read_session(&path).unwrap();
-        assert_eq!(parse_store(&saved.store), None);
-        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

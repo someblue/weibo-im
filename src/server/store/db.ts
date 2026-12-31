@@ -1,3 +1,4 @@
+import { binding, registry } from "@/server/accounts/registry";
 import { migrateSearchIndex } from "./migrations/search-index";
 import fs from "node:fs";
 import path from "node:path";
@@ -270,6 +271,13 @@ const MIGRATIONS: Migration[] = [
     end;`);
   },
   migrateSearchIndex,
+  (db) => {
+    // A pre-v23 transcript has no verified owner. Preserve it without assigning it to a new login.
+    const columns = db.prepare("pragma table_info(agent_sessions)").all();
+    if (columns.length && !columns.some(column => column.name === "owner")) {
+      db.exec("alter table agent_sessions add column owner text not null default ''; create index if not exists agent_owner on agent_sessions(owner,updated_at)");
+    }
+  },
 ];
 
 export function resolveDatabasePath(): string {
@@ -360,6 +368,8 @@ export function getDatabase(): DatabaseSync {
 }
 
 export function runInTransaction<Result>(work: () => Result): Result {
+  const target = binding.getStore();
+  if(target) registry().check(target,true);
   const database = getDatabase();
   const globals = storeGlobals();
   // SQLite rejects a nested BEGIN, so an inner helper joins the transaction its caller opened.

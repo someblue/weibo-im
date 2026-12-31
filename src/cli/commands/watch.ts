@@ -6,7 +6,7 @@ import {
   parseIntegerOption,
   requireStringOption,
 } from "../args";
-import { connectToDesktop } from "../client";
+import { connectToDesktop, issue } from "../client";
 import { type CliContext } from "../context";
 import { EXIT_SUCCESS, UsageError } from "../errors";
 import { WATCH_HELP, WATCH_USAGE } from "../help";
@@ -28,7 +28,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
   const parsed = parseCommandArgs(
     argv,
     { interval: { type: "string" }, count: { type: "string" }, "max-polls": { type: "string" } },
-    WATCH_USAGE
+    WATCH_USAGE,
   );
   if (parsed.helpRequested) {
     context.stdout(WATCH_HELP);
@@ -43,12 +43,12 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
     DEFAULT_INTERVAL_SECONDS,
     0,
     MAX_INTERVAL_SECONDS,
-    WATCH_USAGE
+    WATCH_USAGE,
   );
   if (intervalSeconds < MINIMUM_INTERVAL_SECONDS) {
     throw new UsageError(
       "--interval must be at least " + String(MINIMUM_INTERVAL_SECONDS) + " seconds",
-      WATCH_USAGE
+      WATCH_USAGE,
     );
   }
   const count = parseIntegerOption(
@@ -57,7 +57,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
     20,
     1,
     100,
-    WATCH_USAGE
+    WATCH_USAGE,
   );
   const maxPolls = parseIntegerOption(
     requireStringOption(parsed.values, "max-polls"),
@@ -65,7 +65,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
     Number.POSITIVE_INFINITY,
     1,
     Number.MAX_SAFE_INTEGER,
-    WATCH_USAGE
+    WATCH_USAGE,
   );
 
   const { client } = await connectToDesktop(context, parsed.global.server);
@@ -81,7 +81,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
     }
     pollCount += 1;
 
-    const response = await client.getJson<MessagesResponse>("/api/weibo/messages", {
+    const response = await client.getJson<MessagesResponse>("messages", {
       id: conversation.id,
       isGroup: conversation.isGroup,
       maxMid: "0",
@@ -93,6 +93,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
       // The stream cannot stay useful without a session; stop with the contract status.
       return reportUpstream(context, upstream);
     }
+    if (isBaselinePoll && upstream.status !== "ok") issue("UPSTREAM_UNAVAILABLE");
     if (upstream.status === "unreachable" && !warnedAboutUpstream) {
       reportUpstream(context, upstream);
       warnedAboutUpstream = true;
@@ -100,6 +101,7 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
       warnedAboutUpstream = false;
     }
 
+    if (upstream.status !== "ok") continue;
     const pageMessages = Array.isArray(response.messages) ? response.messages : [];
     for (const rawMessage of pageMessages) {
       const projected = projectMessage(rawMessage);
@@ -108,9 +110,13 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
       }
       rememberId(seenIds, projected.id);
       if (!isBaselinePoll) {
-        context.stdout(JSON.stringify({ key: conversation.key, ...projected }) + "\n");
+        context.stdout(
+          JSON.stringify({ ...client.identity, key: conversation.key, upstream, ...projected }) + "\n",
+        );
       }
     }
+    if (isBaselinePoll)
+      context.stderr("已就绪 · UID " + client.identity.uid + " · " + conversation.key + "\n");
     isBaselinePoll = false;
   }
 

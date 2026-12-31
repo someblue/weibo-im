@@ -19,7 +19,7 @@ describe("weibo-im dispatch", () => {
   });
 
   it("exposes the read commands plus send", () => {
-    expect(COMMAND_NAMES).toEqual(["whoami", "contacts", "messages", "search", "watch", "image", "send"]);
+    expect(COMMAND_NAMES).toEqual(["accounts","profile","whoami", "contacts", "messages", "search", "watch", "image", "send"]);
   });
 
   it("prints the root help on --help, -h and help", async () => {
@@ -49,7 +49,7 @@ describe("weibo-im dispatch", () => {
 
   it("accepts global options placed before the command, as pnpm weibo-im does", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse([]) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse([]) },
     });
     const captured = createTestContext({ isTty: true });
 

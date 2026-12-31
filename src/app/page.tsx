@@ -22,6 +22,7 @@ import { RestoreOriginal } from "@/components/im/RecallFeedback";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { HistoryDialog } from "@/components/backup/HistoryDialog";
 import { backupRequest } from "@/components/backup/api";
+import { AccountConfirmation } from "@/components/im/Accounts";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import type { ConversationKey } from "@/types/api";
@@ -324,6 +325,7 @@ export default function Home() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
+      <AccountConfirmation paused={merging}/>
       <WorkspacePanels
         onSelectKey={selectFromList}
         pauseSearch={!!favorites.list || !!favorites.visit?.archived}

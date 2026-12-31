@@ -41,7 +41,7 @@ describe("weibo-im contacts", () => {
 
   it("projects every conversation with its key", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
     });
     const captured = createTestContext();
 
@@ -65,7 +65,7 @@ describe("weibo-im contacts", () => {
 
   it("applies --filter with the same rule as the app", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
     });
     const captured = createTestContext();
 
@@ -78,7 +78,7 @@ describe("weibo-im contacts", () => {
 
   it("applies --search over names and last message previews", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
     });
     const captured = createTestContext();
 
@@ -111,7 +111,7 @@ describe("weibo-im contacts", () => {
 
   it("warns on stderr but still exits 0 when Weibo is unreachable", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": {
+      "/api/cli/v2/contacts": {
         json: makeContactsResponse(CONTACT_FIXTURES, {
           upstream: {
             status: "unreachable",
@@ -132,7 +132,7 @@ describe("weibo-im contacts", () => {
 
   it("exits 4 when the upstream block reports an expired session", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": {
+      "/api/cli/v2/contacts": {
         json: makeContactsResponse(CONTACT_FIXTURES, {
           upstream: {
             status: "unreachable",
@@ -147,18 +147,18 @@ describe("weibo-im contacts", () => {
     const exitCode = await runCli(["contacts", "--server", server.url], captured.context);
 
     expect(exitCode).toBe(EXIT_SESSION_EXPIRED);
-    expect(JSON.parse(captured.stdout()).count).toBe(3);
+    expect(captured.stdout()).toBe("");
   });
 
   it("renders an aligned table on a TTY", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse(CONTACT_FIXTURES) },
     });
     const captured = createTestContext({ isTty: true });
 
     await runCli(["contacts", "--server", server.url], captured.context);
 
-    const lines = captured.stdoutLines();
+    const lines = captured.stdoutLines().slice(1);
     expect(lines[0]).toContain("KEY");
     expect(lines[0]).toContain("UNREAD");
     expect(lines[1]).toMatch(/^group:111\s+group\s+3\s+Design Team/);

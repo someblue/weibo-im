@@ -35,7 +35,7 @@ describe("weibo-im watch", () => {
       ]),
     ];
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: pages[callIndex],
       }),
     });
@@ -56,7 +56,7 @@ describe("weibo-im watch", () => {
 
   it("never emits the same message twice when a page repeats", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: makeMessagesResponse(
           callIndex === 0
             ? [makeMessage({ id: "1" })]
@@ -76,7 +76,7 @@ describe("weibo-im watch", () => {
 
   it("always reads the latest page", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": { json: makeMessagesResponse([]) },
+      "/api/cli/v2/messages": { json: makeMessagesResponse([]) },
     });
     const captured = createTestContext();
 
@@ -85,13 +85,13 @@ describe("weibo-im watch", () => {
       captured.context
     );
 
-    for (const request of server.requestsFor("/api/weibo/messages")) {
+    for (const request of server.requestsFor("/api/cli/v2/messages")) {
       expect(request.query).toEqual({ id: "456", isGroup: "false", maxMid: "0", count: "30" });
     }
   });
 
   it("honours a custom --interval", async () => {
-    server = await startMockServer({ "/api/weibo/messages": { json: makeMessagesResponse([]) } });
+    server = await startMockServer({ "/api/cli/v2/messages": { json: makeMessagesResponse([]) } });
     const captured = createTestContext();
 
     await runCli(
@@ -118,7 +118,7 @@ describe("weibo-im watch", () => {
 
   it("stops with exit code 4 when the session expires mid stream", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json:
           callIndex === 0
             ? makeMessagesResponse([makeMessage({ id: "1" })])
@@ -139,13 +139,13 @@ describe("weibo-im watch", () => {
     );
 
     expect(exitCode).toBe(EXIT_SESSION_EXPIRED);
-    expect(server.requestsFor("/api/weibo/messages")).toHaveLength(2);
-    expect(captured.stderr()).toContain("session has expired");
+    expect(server.requestsFor("/api/cli/v2/messages")).toHaveLength(2);
+    expect(captured.stderr()).toContain("SESSION_EXPIRED");
   });
 
-  it("warns once while Weibo is unreachable but keeps streaming", async () => {
+  it("refuses an offline first baseline", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: makeMessagesResponse([makeMessage({ id: String(callIndex + 1) })], {
           upstream: {
             status: "unreachable",
@@ -162,14 +162,14 @@ describe("weibo-im watch", () => {
       captured.context
     );
 
-    expect(exitCode).toBe(EXIT_SUCCESS);
-    expect(captured.stderr().match(/warning:/g)).toHaveLength(1);
-    expect(captured.stdoutLines()).toHaveLength(2);
+    expect(exitCode).toBe(1);
+    expect(captured.stderr()).toContain("UPSTREAM_UNAVAILABLE");
+    expect(captured.stdout()).toBe("");
   });
 
   it("writes NDJSON even on a TTY", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: makeMessagesResponse(
           callIndex === 0 ? [] : [makeMessage({ id: "1", text: "hi" })]
         ),

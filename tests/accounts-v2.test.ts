@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NextRequest } from "next/server";
+import { registry, resetRegistryForTests, binding, instanceId } from "@/server/accounts/registry";
+import { finish } from "@/server/accounts/operations";
+import { getServerSession } from "@/server/weibo/session";
+import { GET, POST } from "@/app/api/cli/v2/[...path]/route";
+import { GET as health } from "@/app/api/desktop/health/route";
+import { proxy } from "@/proxy";
+import { runCli } from "@/cli/run";
+import { createTestContext, startMockServer, makeContactsResponse } from "./cli/helpers";
+import { resetStoreForTests } from "@/server/store/db";
+
+let root: string;
+const one = { uid: "101", store: "1".repeat(32), cookie: "test-a" };
+const two = { uid: "202", store: "2".repeat(32), cookie: "test-b" };
+const origin = "http://127.0.0.1:39998";
+function request(path: string, body?: object, target?: { uid: string; revision: string }) {
+  const req = new NextRequest(origin + "/api/cli/v2/" + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      origin,
+      host: "127.0.0.1:39998",
+      "X-CLI-Protocol": "2",
+      "X-IM-Instance": instanceId,
+      ...(target ? { "X-IM-UID": target.uid, "X-IM-Revision": target.revision } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return body ? POST(req) : GET(req);
+}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "im-67-"));
+  vi.stubEnv("WEIBO_IM_DATA_DIR", root);
+  vi.stubEnv("WEIBO_SESSION_FILE", join(root, "weibo-session.json"));
+  vi.stubEnv("WEIBO_DESKTOP_KEY", "synthetic-desktop");
+  vi.stubEnv("WEIBO_IM_DB", join(root, "history.sqlite"));
+  vi.stubEnv("PORT", "39998");
+  resetStoreForTests();
+});
+afterEach(() => {
+  resetRegistryForTests();
+  resetStoreForTests();
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+describe("account registry and CLI v2", () => {
+  it("adopts one legacy session exactly once and never chooses a current or online account among two", async () => {
+    const file = join(root, "weibo-session.json");
+    expect((await (await request("resolve", {})).json()).error.code).toBe("NO_ACCOUNTS");
+    resetRegistryForTests();
+    writeFileSync(file, JSON.stringify(one));
+    const a = registry().resolve({});
+    expect(a.uid).toBe(one.uid);
+    expect(existsSync(file)).toBe(false);
+    expect(getServerSession()?.cookie).toBe(one.cookie);
+    resetRegistryForTests();
+    expect(registry().resolve({})).toEqual(a);
+    registry().change({ action: "add" }, two);
+    const b = registry().resolve({ uid: two.uid });
+    registry().change({ action: "logout", target: b });
+    expect((await (await request("resolve", {})).json()).error.code).toBe("ACCOUNT_REQUIRED");
+    expect((await request("search?q=x", undefined, b)).status).toBe(401);
+    expect((await request("search?q=x", undefined, a)).headers.get("x-im-uid")).toBe("101");
+    registry().change({ action: "remove", target: registry().resolve({ uid: two.uid }) });
+    expect(registry().resolve({})).toEqual(a);
+    expect((await health().json()).cliProtocol).toBe(2);
+    const list = await (await request("accounts")).json();
+    expect(Object.keys(list.accounts[0]).sort()).toEqual([
+      "desktopCurrent",
+      "login",
+      "name",
+      "online",
+      "profile",
+      "uid",
+    ]);
+    expect(JSON.stringify(list)).not.toContain(one.cookie);
+  });
+  it("pins concurrent requests independently of desktop selection and refuses stale renewal", async () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    db.change({ action: "add" }, two);
+    const [a, b] = db.rows();
+    const results = await Promise.all(
+      [a, b].map((row) =>
+        binding.run(row, async () => {
+          await Promise.resolve();
+          db.select(b);
+          await Promise.resolve();
+          return getServerSession()?.cookie;
+        }),
+      ),
+    );
+    expect(results).toEqual([one.cookie, two.cookie]);
+    expect(db.current()?.uid).toBe(two.uid);
+    db.change({ action: "renew", target: a }, { ...one, cookie: "fresh" });
+    expect(db.check(a, true).cookie).toBe("fresh");
+    expect(() => db.change({ action: "login", target: a }, two)).toThrow(/目标/);
+    db.change({ action: "logout", target: a });
+    expect(() => db.change({ action: "renew", target: a }, one)).toThrow(/状态/);
+    expect(db.check(b, true).cookie).toBe(two.cookie);
+    db.observe(b, "SESSION_EXPIRED");
+    expect((await (await request("search?q=x", undefined, b)).json()).error.code).toBe("SESSION_EXPIRED");
+  });
+  it("commits confirmed changes once and invalidates both sides of a binding move", async () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    db.change({ action: "add" }, two);
+    const [a, b] = db.rows();
+    const op = await request("profiles/bind", { name: "a" }, a);
+    expect(op.status).toBe(202);
+    const { operationId } = await op.json();
+    expect((await request("operations/" + operationId)).status).toBe(202);
+    finish(operationId, true);
+    expect((await request("operations/" + operationId)).status).toBe(200);
+    expect(() => finish(operationId, true)).toThrow();
+    expect(() => db.check(a)).toThrow();
+    expect(() => db.change({ action: "bind", target: b, name: "a" })).toThrow();
+    db.change({ action: "rename", target: db.resolve({ profile: "a" }), name: "a", newName: "observer" });
+    const original = db.resolve({ profile: "observer" });
+    db.change({
+      action: "rebind",
+      target: b,
+      name: "observer",
+      fromUid: a.uid,
+      fromRevision: original.revision,
+    });
+    expect(() => db.check(original)).toThrow();
+    expect(() => db.check(b)).toThrow();
+    const moved = db.resolve({ profile: "observer" });
+    expect(moved.uid).toBe(two.uid);
+    db.change({ action: "unbind", target: moved, name: "observer" });
+    expect(() => db.resolve({ profile: "observer" })).toThrow();
+  });
+  it("requires a private desktop channel even with same-origin headers", () => {
+    for (const path of ["weibo/contacts", "weibo/send-batch", "backup", "avatar", "agent/sessions"]) {
+      const req = new NextRequest(origin + "/api/" + path, { headers: { origin, host: "127.0.0.1:39998" } });
+      expect(proxy(req).status).toBe(426);
+      req.cookies.set("im_desktop_39998", "synthetic-desktop");
+      expect(proxy(req).status).toBe(200);
+    }
+  });
+  it.each([
+    ["--uid 01", "INVALID_UID"],
+    ["--uid uid:1", "INVALID_UID"],
+    ["--profile All", "INVALID_PROFILE"],
+    ["--profile current", "INVALID_PROFILE"],
+    ["--uid=1 --profile=a", "ACCOUNT_CONFLICT"],
+    ["--uid 1 --uid 1", "ACCOUNT_DUPLICATE"],
+    ["--account uid:1", "ACCOUNT_FLAG_REMOVED"],
+    ["--as uid:1", "AS_UNSUPPORTED"],
+  ])("rejects %s before connecting", async (args, code) => {
+    const out = createTestContext();
+    expect(await runCli(["contacts", ...args.split(" ")], out.context)).toBe(2);
+    expect(JSON.parse(out.stderr().trim().split("\n").at(-1)!).error.code).toBe(code);
+  });
+  it("rejects incompatible health, unknown aliases, implicit multiple accounts and mismatched replies", async () => {
+    const old = await startMockServer({}, { health: { json: { service: "weibo-im-desktop" } } });
+    try {
+      const out = createTestContext();
+      expect(await runCli(["contacts", "--server", old.url], out.context)).toBe(3);
+      expect(out.stderr()).toContain("CLI_INCOMPATIBLE");
+      expect(old.requests).toHaveLength(1);
+    } finally {
+      await old.close();
+    }
+    const mock = await startMockServer({
+      "/api/cli/v2/resolve": ({ body }) => {
+        const selector = JSON.parse(body.toString());
+        return selector.uid === "5566"
+          ? { json: { ok: true, uid: "5566", profile: null, revision: "r1" } }
+          : {
+              status: 400,
+              json: {
+                ok: false,
+                error: {
+                  code: selector.profile
+                    ? "PROFILE_NOT_FOUND"
+                    : selector.uid
+                      ? "ACCOUNT_NOT_FOUND"
+                      : "ACCOUNT_REQUIRED",
+                },
+              },
+            };
+      },
+      "/api/cli/v2/contacts": { json: { ...makeContactsResponse([]), uid: "5567" } },
+    });
+    try {
+      for (const [args, code] of [
+        ["", "ACCOUNT_REQUIRED"],
+        ["--profile=a", "PROFILE_NOT_FOUND"],
+        ["--uid=9", "ACCOUNT_NOT_FOUND"],
+        ["--uid=5566", "ACCOUNT_MISMATCH"],
+      ]) {
+        const out = createTestContext();
+        expect(await runCli(["contacts", "--server", mock.url, ...(args ? [args] : [])], out.context)).toBe(
+          code === "ACCOUNT_MISMATCH" ? 1 : 2,
+        );
+        expect(out.stderr()).toContain(code);
+        expect(out.stdout()).toBe("");
+      }
+    } finally {
+      await mock.close();
+    }
+  });
+});

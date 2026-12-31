@@ -73,6 +73,7 @@ function ownsPort(s) {
 function start(s, { socket, port }) {
   s.port = port;
   s.env.PORT = String(port);
+  s.env.WEIBO_DESKTOP_KEY = randomUUID();
   s.env.WEIBO_QA_INSTANCE = randomUUID();
   fs.writeFileSync(join(s.dir, "manifest.json"), JSON.stringify({ revision, buildId, qaSlot: s.token, qaPort: port }));
   s.url = "http://" + host + ":" + port;
@@ -114,9 +115,9 @@ async function verify(s) {
   const asset = html.match(/src="(\/_next\/static\/[^"]+\.js[^"]*)"/)?.[1];
   assert.ok(asset);
   assert.ok((await (await read(s, asset)).arrayBuffer()).byteLength);
-  const contacts = await (await read(s, "/api/weibo/contacts", 401)).json();
-  assert.equal(contacts.error.code, "SESSION_MISSING");
-  const handoff = await (await read(s, "/api/agent/cli")).json();
+  const contacts = await (await read(s, "/api/weibo/contacts", 426)).json();
+  assert.equal(contacts.error.code, "CLI_INCOMPATIBLE");
+  const handoff = await (await fetch(s.url + "/api/agent/cli", {headers:{cookie:"im_desktop_"+s.port+"="+s.env.WEIBO_DESKTOP_KEY}})).json();
   assert.equal(handoff.server, s.url);
   assert.equal(handoff.command, s.cli);
   fs.writeFileSync(join(s.cwd, "runtime.json"), JSON.stringify({
@@ -127,14 +128,9 @@ async function verify(s) {
     const result = spawnSync(s.cli, ["whoami", "--json", ...args], {
       cwd: s.cwd, env: s.env, encoding: "utf8", timeout: 15000,
     });
-    assert.equal(result.status, 4, s.name + " whoami exit");
-    const report = JSON.parse(result.stdout);
-    assert.equal(report.server, s.url);
-    assert.equal(report.buildId, buildId);
-    assert.equal(report.revision, revision);
-    assert.equal(report.accountId, null);
-    assert.equal(report.sessionValid, false);
-    assert.equal(report.upstream.error.code, "SESSION_MISSING");
+    assert.equal(result.status, 2, s.name + " whoami exit");
+    assert.equal(result.stdout, "");
+    assert.equal(JSON.parse(result.stderr.trim().split("\n").at(-1)).error.code, "NO_ACCOUNTS");
   }
   assert.ok(!fs.existsSync(s.env.WEIBO_SESSION_FILE));
   assert.ok(fs.readFileSync(s.log, "utf8").includes(s.url));
@@ -194,7 +190,7 @@ try {
   assert.ok(!interrupted && slots.every(s => !live(s.child)));
   evidence = {
     run: process.argv[3] || randomUUID(), revision, buildId, version, node: process.version, platform: process.platform + "-" + process.arch,
-    ports: slots.map(s => s.port), schema, whoami: "exit 4 SESSION_MISSING",
+    ports: slots.map(s => s.port), schema, whoami: "exit 2 NO_ACCOUNTS",
     concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true, isolatedStoreProbe: true, survivorRechecked: true,
   };
 } finally {

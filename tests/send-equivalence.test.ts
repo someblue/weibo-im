@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { POST as postBatch } from "@/app/api/weibo/send-batch/route";
+import { POST as postBatch } from "@/app/api/cli/v2/[...path]/route";
+import { registry,instanceId,resetRegistryForTests } from "@/server/accounts/registry";
+import {capabilities} from "@/domain/accounts";
 import { POST as postOne } from "@/app/api/weibo/send/route";
 import { transportReceiptUnclear } from "@/domain/im/send-batch";
 import { readMessages, settleBackfillsForTests } from "@/server/im/read-through";
@@ -96,7 +98,7 @@ async function startApp() {
     if (request.url === "/api/desktop/health") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({
-        service: "weibo-im-desktop", version: "test", buildId: "test", revision: "test",
+        service: "weibo-im-desktop", cliProtocol:2, instanceId,capabilities, version: "test", buildId: "test", revision: "test",
       }));
       return;
     }
@@ -178,6 +180,8 @@ async function desktopSequence(
 describe("CLI entry and desktop send the same upstream sequence", () => {
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "weibo-send-eq-"));
+    vi.stubEnv("WEIBO_IM_DATA_DIR",directory);
+    registry().change({action:"add"},{uid:session.ownUserId,cookie:session.cookie,store:"a".repeat(32)});
     vi.stubEnv("WEIBO_IM_DB", join(directory, "store.sqlite"));
     vi.stubEnv("WEIBO_ACCOUNT_ID", session.ownUserId);
     vi.stubEnv("WEIBO_COOKIE", session.cookie);
@@ -188,6 +192,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
   });
 
   afterEach(async () => {
+    resetRegistryForTests();
     await settleBackfillsForTests();
     vi.unstubAllGlobals();
     vi.stubEnv("WEIBO_IM_DB", ":memory:");
@@ -234,7 +239,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
       const app = await startApp();
       try {
         await execFileAsync(process.execPath, [
-          cliPath, "send", "--server", app.url, "--account", session.accountId,
+          cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
           "--key", key, "--text", "联合回读",
         ]);
       } finally {
@@ -272,7 +277,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     writeFileSync(join(directory, "b.txt"), file);
     const app = await startApp();
     const cli = await execFileAsync(process.execPath, [
-      cliPath, "send", "--server", app.url, "--account", session.accountId,
+      cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
       "--key", "group:30", "--reply-to", "20", "--text", "请看",
       "--image", join(directory, "a.png"), "--file", join(directory, "b.txt"),
     ], { cwd: process.cwd() });
@@ -315,7 +320,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     writeFileSync(join(directory, "b.txt"), file);
     const app = await startApp();
     const cli = await execFileAsync(process.execPath, [
-      cliPath, "send", "--server", app.url, "--account", session.accountId,
+      cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
       "--key", "dm:123", "--reply-to", "20", "--text", "收到 [微笑]",
       "--image", join(directory, "a.png"), "--file", join(directory, "b.txt"),
     ], { cwd: process.cwd() });
@@ -356,7 +361,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     writeFileSync(join(directory, "c.png"), later);
     const app = await startApp();
     const result = await execFileAsync(process.execPath, [
-      cliPath, "send", "--server", app.url, "--account", session.accountId,
+      cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
       "--key", "group:30", "--text", "请看",
       "--image", join(directory, "a.png"), "--file", join(directory, "b.txt"),
       "--image", join(directory, "c.png"),
@@ -421,7 +426,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     writeFileSync(join(directory, "c.png"), later);
     const app = await startApp();
     const result = await execFileAsync(process.execPath, [
-      cliPath, "send", "--server", app.url, "--account", session.accountId,
+      cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
       "--key", "dm:123", "--text", "收到 [微笑]",
       "--image", join(directory, "a.png"), "--file", join(directory, "b.txt"),
       "--image", join(directory, "c.png"),
@@ -482,7 +487,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
       installUpstream();
       const app = await startApp();
       const result = await execFileAsync(process.execPath, [
-        cliPath, "send", "--server", app.url, "--account", session.accountId,
+        cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
         "--key", key, "--text", "收到 [微笑]", "--image", join(directory, "a.png"),
       ], { cwd: process.cwd() }).then(
         (ok) => ({ code: 0, stdout: ok.stdout }),
@@ -518,7 +523,7 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     installUpstream();
     const app = await startApp();
     const result = await execFileAsync(process.execPath, [
-      cliPath, "send", "--server", app.url, "--account", session.accountId,
+      cliPath, "send", "--server", app.url, "--uid", session.ownUserId,
       "--key", "dm:123", "--text", "收到 [微笑]", "--image", join(directory, "a.png"),
     ], { cwd: process.cwd() }).then(
       (ok) => ({ code: 0, stdout: ok.stdout }),

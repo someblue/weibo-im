@@ -23,10 +23,10 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 // Retire sound before asynchronous cookie-store cleanup. The shared login
 // implementation (also compiled by the isolation example) has no media access.
 #[tauri::command]
-async fn weibo_logout(app: tauri::AppHandle) -> Result<(), String> {
+async fn weibo_logout(app: tauri::AppHandle, target: Option<login::Target>, operation: Option<String>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let sounds = app.try_state::<message_sound::Sounds>();
-    let result = login::weibo_logout(app.clone(), || {
+    let result = login::weibo_logout(app.clone(), target, operation, || {
         #[cfg(target_os = "macos")]
         if let Some(sounds) = &sounds {
             sounds.logout(true);
@@ -228,11 +228,21 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
         let service = runtime::DesktopRuntime::start(app.handle())?;
         (service.url.clone(), Some(service))
     };
+    let desktop_key = owner.as_ref().map(|s|s.desktop_key.clone()).or_else(|| std::env::var("WEIBO_DESKTOP_KEY").ok());
+    if let Some(key) = owner.as_ref().map(|s|s.support_key.clone()).or_else(|| std::env::var("WEIBO_SHELL_KEY").ok()) {
+        app.manage(login::Channel { url: url.join("api/desktop/credentials")?, key });
+    }
     if let Some(service) = owner {
         app.manage(service);
     }
     let allowed_origin = url.origin();
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url));
+    let builder = if let Some(key) = desktop_key {
+        builder.initialization_script(format!(
+            "if (window === window.top && location.origin === '{}') document.cookie = 'im_desktop_' + location.port + '={}; SameSite=Strict; Path=/api';",
+            allowed_origin.ascii_serialization(), uuid::Uuid::parse_str(&key)?
+        ))
+    } else { builder };
     #[cfg(target_os = "macos")]
     let builder = if !cfg!(debug_assertions) && app.config().identifier == "com.someblue.weibo-im" {
         if let Ok(resources) = app.path().resource_dir() {

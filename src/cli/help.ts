@@ -4,6 +4,8 @@
  */
 
 const COMMON_OPTIONS = `Common options:
+  --uid <digits>          Select a registered account (required with multiple accounts)
+  --profile <name>        Use a local alias instead of --uid. Single account is automatic.
   --server <url>          Base URL of the app; overrides discovery
   --json                  Force JSON output (already the default when stdout is not a TTY)
   -h, --help              Show this help and exit`;
@@ -22,6 +24,8 @@ export const ROOT_HELP = `weibo-im - local access to the Weibo IM desktop app
 ${ROOT_USAGE}
 
 Commands:
+  accounts                List, add, login, logout, remove
+  profile                 Bind, rename, rebind (--from-uid), unbind
   whoami                  Report the service, the account identity and session validity
   contacts                List conversations
   messages <key>          Read one conversation, oldest message first
@@ -59,12 +63,12 @@ Upstream status:
 
 ${EXIT_STATUS}
 
-send is the only write command. It submits one request to the local app and never talks
+send is the only command that publishes messages. It submits one request to the local app and never talks
 to weibo.com itself. There is still no command that marks a conversation read or changes
 settings.
 `;
 
-export const SEND_USAGE = "Usage: weibo-im send --key <dm:id|group:id> [--text <text>] [--image <path>] [--file <path>] [--reply-to <id>] [--account <uid:id>] [--verbatim]";
+export const SEND_USAGE = "Usage: weibo-im send --key <dm:id|group:id> [--text <text>] [--image <path>] [--file <path>] [--reply-to <id>] [--verbatim]";
 
 export const SEND_HELP = `Send through the running desktop app. Text is first, then each --image and --file
 in the order written. A group reply to someone else with a nickname prefixes one @mention
@@ -77,7 +81,6 @@ ${SEND_USAGE}
   --image <path>          Send as an image. Repeatable, interleaved with --file.
   --file <path>           Send as a file attachment, even for image extensions.
   --reply-to <id>         Quote a chat message in this conversation. Requires --text.
-  --account <uid:id>      Expected desktop account. Omit to use the account that is signed in.
   --verbatim              Send --text exactly, with no automatic group @ prefix.
 
 Stdout is always one JSON object. Diagnostics go to stderr.
@@ -99,7 +102,7 @@ ${WHOAMI_USAGE}
 
 Fields:
   server        the base URL that discovery settled on
-  accountId     "uid:<Weibo UID>", the account namespace of every stored row
+  uid, profile  Verified account UID and local alias (null when not bound)
   sessionValid  false when Weibo rejected the session
   upstream      status of the last upstream read
 
@@ -164,7 +167,7 @@ ${COMMON_OPTIONS}
 ${EXIT_STATUS}
 `;
 
-export const WATCH_USAGE = "Usage: weibo-im watch <group:id|dm:id> [--interval <seconds>] [--max-polls N]";
+export const WATCH_USAGE = "Usage: weibo-im watch <group:id|dm:id> [--interval <seconds>] [--count N] [--max-polls N]";
 
 export const WATCH_HELP = `Follow a conversation and print each newly arrived message as one line of JSON
 (NDJSON), regardless of whether stdout is a TTY.

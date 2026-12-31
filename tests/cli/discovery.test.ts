@@ -102,7 +102,7 @@ describe("CLI server discovery", () => {
 
   it("actually talks to the discovered server", async () => {
     const server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse([]) },
+      "/api/cli/v2/contacts": { json: makeContactsResponse([]) },
     });
     writeRuntimeFile({ port: server.port });
     const captured = createTestContext({ env: { WEIBO_IM_DATA_DIR: dataDirectory } });

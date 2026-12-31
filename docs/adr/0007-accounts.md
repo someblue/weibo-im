@@ -1,0 +1,10 @@
+# ADR-0007 多账号与 CLI v2
+
+本决策替代 ADR-0003 的单账号和旧 HTTP 入口，以及 ADR-0005 的单一登录文件与全局续期锁。操作示例见[账号指南](../product/accounts.md)。
+
+- 桌面数据目录的 accounts.sqlite 单独保存账号、凭据、浏览器存储标识、别名、当前展示和登记版本。旧 weibo-session.json 先事务写入再删除。每 UID 单独续期，登录和续期由 Rust 在微博验证后通过私有通道提交，错号或版本改变即丢弃。切号不改登记版本。历史库 v23 为 Agent 对话索引增加 owner，保留 v22 搜索索引。旧的无归属 Agent 记录和未核实的 cookie 命名空间不分给新账号。
+- 主窗口通过原生初始化拿到本次启动专用的桌面通道标识。原有业务 API 仅供桌面使用。原生凭据与客服接口另验宿主密钥。身份校验不提供本机程序间权限分档。
+- 先 GET /api/desktop/health 核对 service、cliProtocol=2、instanceId 及 capabilities 中的 explicit-uid、profiles、accounts、pinned-session。其后 CLI 路径均以 /api/cli/v2 开头，带 X-CLI-Protocol: 2 和 X-IM-Instance。POST 带同源 Origin。
+- GET /accounts 查看清单。POST /resolve 传 JSON `{}`、`{"uid":"101"}` 或 `{"profile":"a"}`。空对象仅在唯一登记时有效。将返回的 uid、revision 固定为 X-IM-UID、X-IM-Revision，持续核验每一页、每次轮询和二进制回包。实例不符退出 3，登记版本不符停止并重新核对。不得降级到旧服务。
+- GET /contacts、/messages、/search、/image 沿用原查询参数。POST /send-batch 用 multipart/form-data，字段为 conversationKey、text、replyTo、verbatim、image、file，不再传 accountId。服务使用异步请求上下文获取目标凭据。身份字段和业务结果见账号指南。
+- POST /accounts/add、login、logout、remove 使用空对象，add 不带目标。POST /profiles/bind 与 unbind 传 name，rename 加 newName，rebind 加 fromUid、fromRevision 并以新号为目标。返回 202 与 operationId，按秒 GET /operations/{operationId} 直到 200 或错误。任务确认窗口 180 秒，执行时复核登记版本，结果保留到窗口结束后五分钟。

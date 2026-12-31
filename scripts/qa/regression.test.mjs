@@ -396,8 +396,8 @@ test("four green manifests alone cannot stand in for the release matrix", t => {
 function recordServices(dir, meta, rows) {
   for (const row of rows.filter(r => r.kind === "service")) {
     const evidence = { revision: meta.revision, version: meta.version, buildId: "test-isolated", run: meta.id,
-      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 21, ports: [52001, 52002],
-      whoami: "exit 4 SESSION_MISSING", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
+      platform: row.platform.replace("mac-", "darwin-"), node: "v22.20.0", schema: 23, ports: [52001, 52002],
+      whoami: "exit 2 NO_ACCOUNTS", concurrentOwners: 2, crossTargetRefused: true, reboundRefused: true,
       isolatedStoreProbe: true, survivorRechecked: true, cleanedPair: true };
     assert.throws(() => record(dir, row, meta, { state: "pass", evidence: { ...evidence, extra: "sentinel" } }), /服务/);
     record(dir, row, meta, { state: "pass", evidence });

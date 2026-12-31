@@ -1,3 +1,5 @@
+import { runProfile } from "./commands/profile";
+import { runAccounts, selectArgs } from "./commands/accounts";
 import { runContacts } from "./commands/contacts";
 import { runImage } from "./commands/image";
 import { runMessages } from "./commands/messages";
@@ -12,6 +14,8 @@ import { ROOT_HELP, ROOT_USAGE } from "./help";
 type CommandHandler = (context: CliContext, argv: string[]) => Promise<number>;
 
 const COMMANDS: Record<string, CommandHandler> = {
+  accounts: runAccounts,
+  profile: runProfile,
   whoami: runWhoami,
   contacts: runContacts,
   messages: runMessages,
@@ -31,7 +35,13 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
   try {
     return await dispatch(argv, context);
   } catch (error: unknown) {
-    return reportError(error, context);
+    const exit=reportError(error, context);
+    if(!context.isTty || argv.some(arg=>["--json","watch","send"].includes(arg))) {
+      const code=error instanceof CliError && error.code || (exit===2?"INVALID_PARAMS":"REQUEST_FAILED");
+      const message=error instanceof CliError?error.message:"请求失败，请核对服务状态。";
+      context.stderr(JSON.stringify({ok:false,error:{code,message}})+"\n");
+    }
+    return exit;
   }
 }
 
@@ -67,7 +77,8 @@ async function dispatch(argv: string[], context: CliContext): Promise<number> {
     return EXIT_USAGE;
   }
 
-  return handler(context, [...leadingOptions, ...commandArgs]);
+  const {selector,rest}=selectArgs(commandArgs);
+  return handler({...context,selector}, [...leadingOptions, ...rest]);
 }
 
 interface SplitCommandLine {
@@ -115,7 +126,7 @@ function splitCommandLine(argv: string[]): SplitCommandLine {
 
 function reportError(error: unknown, context: CliContext): number {
   if (error instanceof CliError) {
-    context.stderr("weibo-im: " + error.message + "\n");
+    context.stderr("weibo-im: " + (error.code?error.code+" ":"") + error.message + "\n");
     if (error.usage !== null) {
       context.stderr(error.usage + "\n");
     }

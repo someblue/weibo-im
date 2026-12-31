@@ -438,7 +438,7 @@ describe("ACP runtime against the fake agent", () => {
     expect(updateText(first)?.split("\n")).toEqual(
       [
         "echo: <weibo-im-context conversation=\"group:123\" name=\"Team &quot;Chat&quot; &lt;A&amp;B&gt;\" kind=\"group\" />",
-        "Fetch messages with `weibo-im messages group:123`; see `weibo-im --help`.",
+        "Fetch messages with `weibo-im messages group:123 --uid 9001`; see `weibo-im --help`.",
         expect.stringContaining("weibo-im://message/group:123/MESSAGE_ID"),
         "first",
       ]
@@ -455,7 +455,7 @@ describe("ACP runtime against the fake agent", () => {
     expect(updateText(third)?.split("\n")).toEqual(
       [
         "echo: <weibo-im-context conversation=\"dm:456\" kind=\"dm\" />",
-        "Fetch messages with `weibo-im messages dm:456`; see `weibo-im --help`.",
+        "Fetch messages with `weibo-im messages dm:456 --uid 9001`; see `weibo-im --help`.",
         expect.stringContaining("weibo-im://message/dm:456/MESSAGE_ID"),
         "third",
       ]

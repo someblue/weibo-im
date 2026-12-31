@@ -1,5 +1,7 @@
 <h1 align="center"><img src="src-tauri/icons/128x128.png" width="56" alt=""> Weibo IM</h1>
 
+[多账号和 CLI v2 使用指南](docs/product/accounts.md) · 单个登记账号可以省略选号。登记多个账号时，使用 `--uid 101` 或 `--profile a`。
+
 <p align="center">在 macOS 和 Windows 上收发微博私信、跟进群聊，也可以让自己的 Agent 帮你读聊天记录。</p>
 <p align="center"><a href="https://github.com/someblue/weibo-im/releases">下载安装包</a> · <a href="#常见问题">常见问题</a> · <a href="CHANGELOG.md">更新日志</a></p>
 

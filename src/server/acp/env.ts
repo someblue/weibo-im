@@ -14,7 +14,7 @@ import { acpGlobals } from "./globals";
  */
 
 /** Variables that must never reach an adapter: the agent can read its own environment. */
-const SECRET_VARIABLES = ["WEIBO_COOKIE", "WEIBO_SESSION_FILE", "WEIBO_IM_DB"] as const;
+const SECRET_VARIABLES = ["WEIBO_SHELL_KEY", "WEIBO_DESKTOP_KEY", "WEIBO_COOKIE", "WEIBO_SESSION_FILE", "WEIBO_IM_DB"] as const;
 const DESKTOP_ENVIRONMENT = new Set([
   "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LANGUAGE",
   "TERM", "COLORTERM", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",

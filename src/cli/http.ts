@@ -8,6 +8,7 @@ import https from "node:https";
  */
 
 export interface HttpResponse {
+  uid?: string; revision?: string;
   status: number;
   contentType: string;
   body: Buffer;
@@ -67,6 +68,7 @@ export function requestHttp(
         response.on("end", () => {
           agent.destroy();
           resolve({
+            uid: response.headers["x-im-uid"] as string, revision: response.headers["x-im-revision"] as string,
             status: response.statusCode ?? 0,
             contentType: String(response.headers["content-type"] ?? ""),
             body: Buffer.concat(chunks),

@@ -498,7 +498,10 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
     const firstPrompt = page.waitForRequest((request) => request.method() === "POST" && /\/api\/agent\/sessions\/[^/]+\/prompt$/.test(new URL(request.url()).pathname));
     await page.getByTestId("agent-send").click({ timeout: AGENT_TIMEOUT });
-    expect((await firstPrompt).postDataJSON()).toEqual({ text: "挑出今天的待办。", conversationKeys: ["group:101", "group:202"] });
+    expect((await firstPrompt).postDataJSON()).toEqual({
+      text: "挑出今天的待办。", conversationKeys: ["group:101", "group:202"],
+      selection: { agentId: "custom-claude", launchId: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    });
     await expect(transcript(page)).toContainText("echo:", { timeout: AGENT_TIMEOUT });
     await page.getByRole("button", { name: "移除 河湾读书群" }).click();
     await expect(page.getByTestId("agent-scope")).not.toContainText("河湾读书群");

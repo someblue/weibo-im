@@ -39,3 +39,32 @@ test("account picker switches only the selected desktop identity", async ({ page
   await expect(card).toContainText("值班号当前");
   expect(current).toBe("202");
 });
+
+test("Escape cancels a terminal confirmation without closing history search", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  let pending = false;
+  let cancelled = false;
+  await page.route("**/api/desktop/accounts", (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ action: "cancel", id: "request" });
+      pending = false;
+      cancelled = true;
+    }
+    return route.fulfill({
+      json: { accounts: [], operation: pending ? { id: "request", change: { action: "add" } } : null },
+    });
+  });
+  await page.goto("/");
+  await page.getByTestId("message-search-toggle").click();
+  const search = page.getByTestId("message-search");
+  await expect(search).toBeVisible();
+  pending = true;
+  const confirmation = page.getByRole("dialog").filter({ hasText: "终端请求添加账号" });
+  await expect(confirmation).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden({ timeout: 3000 });
+  expect(cancelled).toBe(true);
+  await expect(search).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+});

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useLayoutEffect } from "react";
+import React, { useEffect, useEffectEvent, useRef, useState, useLayoutEffect } from "react";
 import { X } from "lucide-react";
 import { fetchConversationSearch } from "@/client/im/transport";
+import { isComposing } from "@/domain/im/group-mention";
 import { monthDays, dayFilter, localDate } from "@/domain/im/search-calendar";
 import type { ConversationSearchCursor, ConversationSearchPage, SearchFilter } from "@/types/api";
 import { SearchSlot } from "./SearchSlot";
@@ -48,7 +49,7 @@ export function MessageSearch({
   onClose,
 }: MessageSearchProps) {
   const slot = React.useContext(SearchSlot);
-  const [menu, setMenu] = useState<"top" | "calendar">();
+  const [menu, setMenu] = useState<{ trigger: HTMLButtonElement; linked: boolean }>();
   const [dayNotice, setDayNotice] = useState<{ message: string; day?: Date }>();
   const check = useRef<AbortController | null>(null);
   const epoch = useRef(0);
@@ -59,8 +60,9 @@ export function MessageSearch({
       epoch.current = generation + 1;
     };
   }, [filter]);
-  const [picker, setPicker] = useState(false);
-  const saved = useRef<SearchFilter | undefined>(undefined);
+  const [picker, setPicker] = useState<"invalid-day" | { trigger: HTMLButtonElement; restore?: SearchFilter }>();
+  const dateTrigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
 
   const list = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
@@ -72,12 +74,17 @@ export function MessageSearch({
   };
   const kind = filter?.kind;
   const hits = page?.hits ?? [];
-  const invalidDay =
+  const dayMissing =
     kind === "date" &&
     !!filter?.start &&
     filter.days?.slice(0, -1).includes(filter.start) &&
     !!page?.days &&
     !page.days.includes(new Date(filter.start * 1000).getDate());
+  // Keep the automatic picker open while a new keyword is waiting for results.
+  const invalidDay = picker === "invalid-day";
+  if (dayMissing && !invalidDay) setPicker("invalid-day");
+  if (invalidDay && page?.days && !dayMissing) setPicker(undefined);
+  const restore = invalidDay ? undefined : picker?.restore;
   const browsing =
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
   const keyboard = useRef(false);
@@ -88,30 +95,58 @@ export function MessageSearch({
   }, [activeIndex]);
   function apply(value?: SearchFilter) {
     setDayNotice(undefined);
-    setPicker(false);
+    setPicker(undefined);
     onFilter(value);
-    if (value?.kind !== "media") requestAnimationFrame(() => inputRef.current?.focus());
+    if (value?.kind !== "media") inputRef.current?.focus();
   }
-  function choose(next: SearchFilter["kind"]) {
+  function dismissPicker() {
+    // A day removed from local history has no usable selection to restore.
+    const trigger = invalidDay ? dateTrigger.current : picker?.trigger;
+    setPicker(undefined);
+    onFilter(restore);
+    trigger?.focus({ preventScroll: true });
+  }
+  function choose(next: SearchFilter["kind"], trigger: HTMLButtonElement) {
     if (next === "file" || next === "media") return apply({ kind: next });
-    if (picker && kind === next) return apply(saved.current);
-    if (!picker) saved.current = filter;
-    setPicker(true);
+    if (picker && kind === next) return dismissPicker();
+    setPicker({ trigger, restore: picker ? restore : filter });
     if (kind !== next) onFilter(next === "date" ? { kind: next, days: monthDays(new Date()) } : { kind: next });
   }
+
+  const handleEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.repeat || isComposing(composing.current, event))
+      return;
+    // Let a foreground dialog or another editor own its own keyboard events.
+    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      !panel.current?.contains(target) &&
+      (target.isContentEditable || target.closest("input, textarea, select"))
+    )
+      return;
+
+    event.preventDefault();
+    if (menu) {
+      setMenu(undefined);
+      menu.trigger.focus({ preventScroll: true });
+    } else if (picker) dismissPicker();
+    else onClose();
+  });
+
+  useEffect(() => {
+    // A mouse click on a button may leave WebKit's focus on the document.
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, []);
   function jump(i: number) {
     if (!hits[i]) return;
     onActiveIndexChange(i);
     onJump(hits[i].messageId);
   }
   function keydown(e: React.KeyboardEvent) {
-    if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (menu) setMenu(undefined);
-      else if (picker) apply(saved.current);
-      else onClose();
-    } else if (e.target === inputRef.current && hits.length) {
+    if (isComposing(composing.current, e.nativeEvent)) return;
+    if (e.target === inputRef.current && hits.length) {
       if (e.key === "Enter") {
         e.preventDefault();
         jump(activeIndex);
@@ -128,7 +163,17 @@ export function MessageSearch({
       data-testid="message-search"
       role="search"
       aria-busy={page === undefined}
+      ref={panel}
       onKeyDown={keydown}
+      onCompositionStartCapture={() => {
+        composing.current = true;
+      }}
+      onCompositionEndCapture={() => {
+        composing.current = false;
+      }}
+      onBlurCapture={() => {
+        composing.current = false;
+      }}
       className="message-search flex h-full min-h-0 flex-col overflow-hidden text-foreground"
     >
       <div className="flex h-10 shrink-0 items-center justify-between border-b bg-card px-3 text-sm font-semibold">
@@ -144,10 +189,10 @@ export function MessageSearch({
           conversation={conversation}
           page={page ?? previous}
           menu={!!menu}
-          setMenu={(open) => setMenu(open ? "top" : undefined)}
+          setMenu={(trigger) => setMenu(trigger ? { trigger, linked: false } : undefined)}
           prepare={() => {
             const generation = epoch.current;
-            const linked = menu === "calendar";
+            const linked = menu?.linked;
             return (date?: Date) => {
               onRetry();
               if (!date || generation !== epoch.current) return;
@@ -190,15 +235,6 @@ export function MessageSearch({
               aria-label="搜索本会话消息"
               className="min-w-0 flex-1 px-1 outline-none"
               placeholder={kind === "file" ? "搜索文件名" : "搜索聊天记录"}
-              onCompositionStart={() => {
-                composing.current = true;
-              }}
-              onCompositionEnd={() => {
-                composing.current = false;
-              }}
-              onBlur={() => {
-                composing.current = false;
-              }}
               onChange={(e) => onQueryChange(e.target.value)}
             />
           )}
@@ -220,7 +256,8 @@ export function MessageSearch({
               key={k}
               aria-pressed={k === kind}
               className="hover:text-primary aria-pressed:font-semibold aria-pressed:text-primary"
-              onClick={() => choose(k)}
+              ref={k === "date" ? dateTrigger : undefined}
+              onClick={(e) => choose(k, e.currentTarget)}
             >
               {labels[k]}
             </button>
@@ -240,23 +277,21 @@ export function MessageSearch({
         {kind === "date" && filter && (
           <>
             {filter.start && !invalidDay && (
-              <button className={smallButton + " mb-2"} onClick={() => choose("date")}>
+              <button className={smallButton + " mb-2"} onClick={(e) => choose("date", e.currentTarget)}>
                 {new Date(filter.start * 1000).toLocaleDateString("zh-CN", { dateStyle: "long" })} ▾
               </button>
             )}
-            {(picker || invalidDay) && (
+            {picker && (
               <Calendar
                 filter={filter}
                 available={page?.days}
                 incomplete={!!page?.edge && !page.edge.connected}
                 change={(next) => {
-                  setPicker(true);
+                  if (invalidDay && dateTrigger.current) setPicker({ trigger: dateTrigger.current });
                   onFilter(invalidDay ? { kind: "date", days: next.days } : next);
                 }}
                 pick={apply}
-                load={() => {
-                  setMenu("calendar");
-                }}
+                load={(trigger) => setMenu({ trigger, linked: true })}
               />
             )}
           </>
@@ -266,8 +301,8 @@ export function MessageSearch({
             {...{ account, conversation, contactName }}
             people={(page ?? previous)?.people}
             uid={filter?.uid}
-            open={picker}
-            toggle={() => choose("sender")}
+            open={!!picker}
+            toggle={(trigger) => choose("sender", trigger)}
             choose={(uid) => apply({ kind: "sender", uid })}
           />
         )}

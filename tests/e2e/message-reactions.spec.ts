@@ -99,7 +99,9 @@ test("immediate picker, independent quick like, aggregation and capsule undo", a
   await expect(row.getByRole("button", { name: "添加鼓掌，1 次" })).toHaveAttribute("aria-pressed", "false");
   await like.click();
   await expect(row.getByRole("listitem")).toHaveCount(1);
-  expect(writes).toEqual(["1003/good/true", "1003/鼓掌/true", "1003/鼓掌/false", "1003/good/false"]);
+  await row.getByRole("button", { name: "添加鼓掌，1 次" }).click();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  expect(writes).toEqual(["1003/good/true", "1003/鼓掌/true", "1003/鼓掌/false", "1003/good/false", "1003/鼓掌/true"]);
   await page.getByTestId("conversation-dm-303").click();
   await expect(page.getByRole("button", { name: "引用回复" }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /点赞/ })).toHaveCount(0);

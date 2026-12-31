@@ -28,7 +28,7 @@ const architecture = hostArchitecture();
 
 export function GET() {
   return NextResponse.json({
-    cliProtocol: 2, capabilities, instanceId,
+    cliProtocol: 2, capabilities: [...capabilities, "like"], instanceId,
     service: "weibo-im-desktop",
     version: appVersion(),
     buildId: process.env.WEIBO_BUILD_ID ?? "development",

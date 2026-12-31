@@ -3,6 +3,7 @@ import { GET as contacts } from "@/app/api/weibo/contacts/route";
 import { GET as messages } from "@/app/api/weibo/messages/route";
 import { GET as search } from "@/app/api/weibo/search/route";
 import { GET as image } from "@/app/api/avatar/route";
+import { POST as like } from "@/app/api/weibo/like/route";
 import { POST as send } from "@/app/api/weibo/send-batch/route";
 import { binding, fail, instanceId, registry } from "@/server/accounts/registry";
 import { enqueue, operation } from "@/server/accounts/operations";
@@ -17,6 +18,7 @@ const handlers = new Map<string, (r: NextRequest) => Response | Promise<Response
   ["GET search", search],
   ["GET image", image],
   ["POST send-batch", send],
+  ["POST like", like],
 ]);
 const name = z.string();
 const shapes = {
@@ -72,6 +74,7 @@ async function handle(req: NextRequest) {
         db.observe(row, reason);
         if (!body.items) fail(reason);
       }
+      if (path === "like" && response.status >= 500) fail("LIKE_UNKNOWN");
       if (!response.ok) return json(body, response.status);
       if (body.accountId !== "uid:" + row.uid) fail("ACCOUNT_MISMATCH");
       delete body.accountId;

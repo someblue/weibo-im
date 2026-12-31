@@ -186,6 +186,7 @@
 | cli.search | ab | cli:search --key api:weibo/search test:cli/search | C search T --count 5，再加 --key K，隔离输入复查离线缓存 | 对照 离线仅命中已保存历史；范围缩小不越会话；不产生新消息 | 命中及范围对照 |
 | cli.watch | ab | cli:watch --interval --max-polls test:cli/watch | C watch K --interval 2 --count 20 --max-polls 6，基线后 B 发 T，再开一次手动中止 | 首轮静默；新增逐行 NDJSON 仅一次；达到轮数退出；中止无残留 | 行数和退出状态 |
 | cli.image | ab | cli:image --out test:cli/image | 对上步已授权图片分别用 C image 原始fid 和消息里的 imageUrl，加 --out 空目标 | 可读图片与 B 原件相符；失败无假成功 | 大小及摘要 |
+| cli.like | ab | cli:like --message-id --remove test:cli/like | 只在隔离服务用模拟账号对缓存群消息点赞和取消，交叉切号并模拟续期、回执丢失和撤回 | 选号与回读一致，旧入口返回 426，拒绝不合资格的消息和过期版本，结果不明不重发 | 退出码、写入次数和回执 |
 | cli.write | ab | cli:send --text --image --file --reply-to --verbatim api:weibo/send-batch test:cli/send | 本机核 C send --help，不提交。用 cli/send 和 send-equivalence 在隔离输入中核 D/G、--uid、--key、--text、--reply-to、--image、--file 与 --verbatim | 随包帮助与参数一致；对照 全部受理才退出 0，单一 JSON 逐项 accepted；对照 正文引用再图和文件；对照 默认仅群他人补一次 @；对照 原样模式不补 | 随包帮助、隔离请求顺序和返回，不记真实投递 |
 | cli.stop | ab | test:send-batch +test:send-equivalence | 在隔离输入中用不匹配合成账号，用 send-equivalence 和 cli/send 给出多项明确拒绝与提交后断流 | 对照 错账号拒绝且零提交；对照 明确拒绝为 failed；对照 断流为 unknown；对照 余项 not_attempted，退出 1 且诊断走 stderr；对照 受理保留，不重复 | 隔离请求、停发位置和状态数组 |
 

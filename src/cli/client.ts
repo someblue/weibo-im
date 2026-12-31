@@ -13,17 +13,17 @@ export function issue(code: Issue): never {
   const [, exit, message] = issues[code];
   throw new CliError(message, exit, null, code);
 }
-function decode(response: HttpResponse, sending = false) {
+function decode(response: HttpResponse, uncertain?: "SEND_UNKNOWN" | "LIKE_UNKNOWN") {
   let payload;
   try {
     payload = JSON.parse(response.body.toString("utf8"));
   } catch {
-    issue(sending ? "SEND_UNKNOWN" : "INVALID_RESPONSE");
+    issue(uncertain ?? "INVALID_RESPONSE");
   }
   if (response.status < 200 || response.status >= 300) {
     const { code, message } = payload?.error ?? {};
     if (Object.hasOwn(issues, code)) issue(code);
-    if (sending && response.status >= 500) issue("SEND_UNKNOWN");
+    if (uncertain && response.status >= 500) issue(uncertain);
     throw new CliError(
       sanitizeServerMessage(message || "Request failed"),
       response.status === 401 ? 4 : response.status === 400 ? 2 : 1,
@@ -31,16 +31,17 @@ function decode(response: HttpResponse, sending = false) {
       code,
     );
   }
-  if (!payload || typeof payload !== "object") issue(sending ? "SEND_UNKNOWN" : "INVALID_RESPONSE");
+  if (!payload || typeof payload !== "object") issue(uncertain ?? "INVALID_RESPONSE");
   return payload;
 }
-export async function connectToDesktop(context: CliContext, server?: string, scoped = true) {
+export async function connectToDesktop(context: CliContext, server?: string, scoped: boolean | "like" = true) {
   const { baseUrl } = resolveServer(context, server);
   const url = new URL(baseUrl);
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.pathname !== "/")
     throw new UsageError("Expected a local desktop origin");
   const client = new ApiClient(baseUrl);
   const health = await client.probeHealth();
+  if (scoped === "like" && !health.capabilities.includes(scoped)) issue("CLI_INCOMPATIBLE");
   if (scoped) client.target = await client.resolve(context.selector ?? {});
   return { client, health };
 }
@@ -55,7 +56,7 @@ export class ApiClient {
   get heading() {
     return "UID " + this.identity.uid + "  PROFILE " + (this.identity.profile ?? "-") + "\n";
   }
-  async probeHealth(): Promise<HealthResponse> {
+  async probeHealth(): Promise<HealthResponse & { capabilities: string[] }> {
     const response = await requestHttp(new URL(this.baseUrl + HEALTH_PATH), 5000, { method: "GET" }).catch(
       () => issue("SERVICE_UNAVAILABLE"),
     );
@@ -92,7 +93,9 @@ export class ApiClient {
     if (target) Object.assign(headers, { "X-IM-UID": target.uid, "X-IM-Revision": target.revision });
     if (body) Object.assign(headers, { origin: this.baseUrl, "content-type": contentType });
     return requestHttp(url, 30000, { method: body ? "POST" : "GET", body, headers }).catch(() =>
-      issue(path === "send-batch" ? "SEND_UNKNOWN" : "SERVICE_UNAVAILABLE"),
+      issue(
+        path === "send-batch" ? "SEND_UNKNOWN" : path === "like" ? "LIKE_UNKNOWN" : "SERVICE_UNAVAILABLE",
+      ),
     );
   }
   async management(path: string, body?: object, target?: Target) {
@@ -157,9 +160,40 @@ export class ApiClient {
     this.verify(response);
     return response;
   }
+  async like(conversationKey: string, messageId: string, selected: boolean) {
+    const body = Buffer.from(JSON.stringify({ conversationKey, messageId, selected }));
+    const response = await this.call("like", {}, body, "application/json", this.target);
+    const report = decode(response, "LIKE_UNKNOWN");
+    this.verify(response, report);
+    if (
+      response.status !== 200 ||
+      report.ok !== true ||
+      report.conversationKey !== conversationKey ||
+      report.messageId !== messageId ||
+      !Array.isArray(report.reactions)
+    )
+      issue("LIKE_UNKNOWN");
+    let found = false;
+    let confirmed = false;
+    for (const item of report.reactions) {
+      if (
+        typeof item?.name !== "string" ||
+        (item.selected !== undefined && typeof item.selected !== "boolean") ||
+        !Number.isSafeInteger(item.count) ||
+        item.count <= 0
+      )
+        issue("LIKE_UNKNOWN");
+      if (item.name !== "good") continue;
+      if (found) issue("LIKE_UNKNOWN");
+      found = true;
+      confirmed = item.selected === true;
+    }
+    if (confirmed !== selected) issue("LIKE_UNKNOWN");
+    return report;
+  }
   async send(body: Buffer, contentType: string, key: string) {
     const response = await this.call("send-batch", {}, body, contentType, this.target);
-    const report = decode(response, true);
+    const report = decode(response, "SEND_UNKNOWN");
     this.verify(response, report, true);
     if (
       typeof report.ok !== "boolean" ||

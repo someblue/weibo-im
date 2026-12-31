@@ -122,13 +122,13 @@ export function messageIdOf(raw: RawWeiboMsg): string {
   return referenceId(raw.id ?? raw.mid) ?? "";
 }
 
-function requestHistoryPage(session: ServerSession, params: Parameters<typeof fetchRawMessagePage>[1],
+function requestHistoryPage(session: ServerSession, params: Parameters<typeof fetchRawMessagePage>[1] & { fresh?: boolean },
   timeout = 8000, background = false) {
   const request = () => historyRequest(session.accountId, () => {
     params.signal?.throwIfAborted();
     return fetchRawMessagePage(session.cookie, params, timeout);
   }, background, params.signal);
-  if (params.signal) return request();
+  if (params.signal || params.fresh) return request();
   return singleFlight(JSON.stringify(["page", session.accountId, params.isGroup, params.id,
     params.maxMid, params.count, timeout]), request);
 }

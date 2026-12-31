@@ -132,3 +132,45 @@ it("evicts broken configuration and shares the next successful request for this 
   expect(await (await load()).json()).toMatchObject({ names: ["good"] });
   expect(fetcher).toHaveBeenCalledTimes(6);
 });
+
+it("keeps a late configuration failure separate from the renewed session", async () => {
+  const { binding } = await import("@/server/accounts/registry");
+  const { SessionExpiredError } = await import("@/server/weibo/errors");
+  const pending = Promise.withResolvers<Response>();
+  const fetcher = vi.fn().mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(Response.json({ attitude_config: { attitudes: ["good"] } }));
+  vi.stubGlobal("fetch", fetcher);
+  const read = (credentialGeneration: number) => binding.run(
+    { uid: "42", revision: "test", desktop: true, credentialGeneration },
+    () => request({ action: "choices" }),
+  );
+  const stale = read(1);
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  const fresh = read(2);
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+  pending.reject(new SessionExpiredError());
+  expect((await stale).ok).toBe(false);
+  expect(await (await fresh).json()).toMatchObject({ names: ["good"] });
+  expect((await read(2)).ok).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("finishes read-back before the next write to the same message", async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof readGroupReactions>>>();
+  const order: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.includes("query_primary_info")) return Response.json({ attitude_config: { attitudes: ["good"] } });
+    order.push((init.body as URLSearchParams).get("type")!);
+    return Response.json({ result: true });
+  });
+  vi.mocked(readGroupReactions).mockImplementationOnce(() => pending.promise).mockResolvedValueOnce([]);
+  const first = request({ selected: true });
+  await vi.waitFor(() => expect(readGroupReactions).toHaveBeenCalledTimes(1));
+  const second = request({ selected: false });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(order).toEqual(["1"]);
+  pending.resolve([{ name: "good", count: 1, selected: true }]);
+  expect((await first).status).toBe(200);
+  expect((await second).status).toBe(200);
+  expect(order).toEqual(["1", "2"]);
+});

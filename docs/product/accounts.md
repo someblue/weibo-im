@@ -21,10 +21,16 @@ weibo-im messages group:303 --uid 202 --count 20
 
 1. 暂停旧任务，同时升级应用和 CLI。用 `accounts list --json` 找到目标。长期任务明确写数字 UID。别名改绑后，新启动的任务会指向新主人。
 2. `send --account uid:101` 原先检查桌面身份。若确实希望用 101 发送，改用 `send --uid 101`。旧提案中的 `--as` 不可用。发送前独立核对账号和会话。
-3. `whoami contacts messages search watch image send` 以及 `accounts login/logout` 适用同一选号规则。UID 为 1–20 位正整数，不能有前导零。`accounts remove` 和 `profile` 命令必须写数字 UID。命令行内不接受多次选号。
+3. `whoami contacts messages search watch image send like` 以及 `accounts login/logout` 适用同一选号规则。UID 为 1–20 位正整数，不能有前导零。`accounts remove` 和 `profile` 命令必须写数字 UID。命令行内不接受多次选号。
 4. `accounts list` 表格列为 UID、NAME、PROFILE、LOGIN、ONLINE、DESKTOP，星号只代表桌面当前展示。JSON 的 accounts 数组每行含 `uid,name,profile,login,online,desktopCurrent`，未绑定别名为 null。登录状态为 signed_in、signed_out、expired 或 blocked，online 未知为 null。
 5. 业务 JSON 顶层用 `uid` 字符串和 `profile` 替代 accountId。watch 首次在线取样后在 stderr 提示就绪，每条 NDJSON 都含 uid、profile、key、upstream 与消息字段。用 uid、key、id 联合去重。中断后用 messages 补查。senderId 是说话人。发送得到 accepted 只能证明上游接受，收到 unknown 要先核对原会话，禁止自动重发。
 6. 退出码 0 成功，1 请求失败或结果不明，2 参数或选号错误，3 桌面服务不可用或版本不兼容，4 需重新登录。机器模式错误在 stderr 末行读取 error.code。多号漏选为 ACCOUNT_REQUIRED，已知过期为 SESSION_EXPIRED。旧 HTTP 入口返回 426，直连程序见[协议说明](../adr/0007-accounts.md)。
+
+### 给一条群消息点赞
+
+在本机读到这条群消息后，运行 `weibo-im like --key group:303 --message-id 456 --uid 101`。加 `--remove` 取消自己的赞。与桌面快捷点赞一样，只支持当前账号可以表态的群消息。未缓存、已撤回或仅有摘要的消息不能点赞。
+
+命令会回读原消息，始终输出 JSON 回执。核对退出码 0、`ok`、`uid`、`conversationKey` 和 `messageId`。点赞成功时 `reactions` 里名为 `good` 的项带有 `selected: true`。取消时该标记消失。结果不明时先核对原消息，不要自动重试。脚本须先确认 health 声明 `like`，旧的 `/api/weibo/like` 仍拒绝外部直连。
 
 ### 管理别名
 

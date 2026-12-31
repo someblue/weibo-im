@@ -20,6 +20,7 @@ export interface StoreGlobals {
   rejectedDownloadOperations?: Set<string>;
   /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
   lastFetchMs: Map<string, number>;
+  reactionTails?: Map<string, Promise<void>>;
   historyLanes?: Map<string, import("../im/history-queue").HistoryLane>;
   historyRefreshFailure?: { accountId: string; retryAt: number; error: WeiboApiError };
   /** Scope key -> in-flight upstream call, so concurrent UI and CLI reads share one request. */

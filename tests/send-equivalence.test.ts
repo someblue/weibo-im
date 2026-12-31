@@ -98,7 +98,7 @@ async function startApp() {
     if (request.url === "/api/desktop/health") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({
-        service: "weibo-im-desktop", cliProtocol:2, instanceId,capabilities, version: "test", buildId: "test", revision: "test",
+        service: "weibo-im-desktop", cliProtocol:2, instanceId,capabilities:[...capabilities, "like"], version: "test", buildId: "test", revision: "test",
       }));
       return;
     }
@@ -199,6 +199,51 @@ describe("CLI entry and desktop send the same upstream sequence", () => {
     resetStoreForTests();
     vi.unstubAllEnvs();
     if (directory) rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("uses only the resolved account to like and read back a cached group message", async () => {
+    const app = await startApp();
+    const db = registry();
+    const writes: string[] = [];
+    let selected = false;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const cookie = new Headers(init?.headers).get("cookie");
+      if (cookie !== "fictional") throw Error("wrong account");
+      const target = String(url);
+      if (target.includes("query_primary_info"))
+        return Response.json({ attitude_config: { attitudes: ["good"] } });
+      if (target.includes("attitude.json")) {
+        const form = new URLSearchParams(String(init?.body));
+        selected = form.get("type") === "1";
+        writes.push(["gid", "mid", "attitude", "type"].map(k => form.get(k)).join("/"));
+        return Response.json({ result: true });
+      }
+      if (!target.includes("query_messages")) throw Error("unexpected request");
+      return Response.json({ messages: [{
+        id: "20", mid: "20", time: 1, gid: 30, content: "hello", from_uid: 8,
+        attitude_info: { attitudes: [{ name: "good", count: 2, selected: Number(selected) }] },
+      }] });
+    });
+    const run = (...args: string[]) => execFileAsync(process.execPath, [
+      cliPath, "--server", app.url, "like", "--key=group:30", "--message-id", "20", ...args, "--json",
+    ]);
+    try {
+      const report = JSON.parse((await run()).stdout);
+      expect(report).toMatchObject({ ok: true, uid: "19", profile: null, conversationKey: "group:30",
+        messageId: "20", reactions: [{ name: "good", selected: true }] });
+      expect(report).not.toHaveProperty("accountId");
+      db.change({ action: "add" }, { uid: "29", cookie: "second", store: "b".repeat(32) });
+      db.select(db.resolve({ uid: "29" }));
+      await expect(run()).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("ACCOUNT_REQUIRED") });
+      await expect(run("--uid=29")).rejects.toMatchObject({ code: 2 });
+      db.change({ action: "bind", target: db.resolve({ uid: "19" }), name: "day" });
+      const removed = JSON.parse((await run("--profile=day", "--remove")).stdout);
+      expect(removed).toMatchObject({ uid: "19", profile: "day", reactions: [{ name: "good", count: 2 }] });
+      expect(removed.reactions[0].selected).toBeUndefined();
+      expect(writes).toEqual(["30/20/good/1", "30/20/good/2"]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("pins concurrent CLI readers, watchers and writers to their own login through a desktop switch", async () => {

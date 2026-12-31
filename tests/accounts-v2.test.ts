@@ -33,6 +33,7 @@ function request(path: string, body?: object, target?: { uid: string; revision: 
     headers: {
       origin,
       host: "127.0.0.1:39998",
+      "Content-Type": "application/json",
       "X-CLI-Protocol": "2",
       "X-IM-Instance": instanceId,
       ...(target ? { "X-IM-UID": target.uid, "X-IM-Revision": target.revision } : {}),
@@ -87,6 +88,21 @@ describe("account registry and CLI v2", () => {
       "uid",
     ]);
     expect(JSON.stringify(list)).not.toContain(one.cookie);
+  });
+  it("rejects unpinned likes and desktop overrides before any upstream write", async () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    const target = db.resolve({});
+    const body = { conversationKey: "group:3", messageId: "5", selected: true };
+    expect((await health().json()).capabilities).toContain("like");
+    expect(proxy(new NextRequest(origin + "/api/weibo/like", { method: "POST", headers: { host: "127.0.0.1:39998", origin } })).status).toBe(426);
+    expect((await (await request("like", body)).json()).error.code).toBe("ACCOUNT_REQUIRED");
+    for (const extra of [{ uid: "101" }, { accountId: "uid:101" }, { action: "refresh" }, { selected: 1 },
+      { conversationKey: "dm:3" }, { name: "good" }]) {
+      expect((await request("like", { ...body, ...extra }, target)).status).toBe(400);
+    }
+    db.change({ action: "bind", name: "day", target });
+    expect((await (await request("like", body, target)).json()).error.code).toBe("ACCOUNT_CHANGED");
   });
   it("pins concurrent requests independently of desktop selection and refuses stale renewal", async () => {
     const db = registry();

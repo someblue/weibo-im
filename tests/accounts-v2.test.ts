@@ -11,6 +11,10 @@ import { GET as health } from "@/app/api/desktop/health/route";
 import { GET as video, HEAD as videoHead } from "@/app/api/video/route";
 import { GET as desktopMessages } from "@/app/api/weibo/messages/route";
 import { desktopView } from "@/server/accounts/registry";
+import { readDesktopReminder, writeDesktopReminder } from "@/client/im/desktop-group-reminder";
+import { savedSelection, saveSelection } from "@/client/agent/preference";
+import { readTemplates, writeTemplates } from "@/client/agent/templates";
+import { claim, status } from "@/server/store/support-replies";
 import { flightKey, singleFlight } from "@/server/im/history-queue";
 import { resolveAgentWorkspace } from "@/server/acp/env";
 import { insertAgentSession, getAgentSession } from "@/server/store/agent-sessions";
@@ -151,6 +155,40 @@ describe("account registry and CLI v2", () => {
     release();
     await expect(desktop).rejects.toThrow(/状态/);
     await expect(cli).resolves.toBe(a.uid);
+  });
+  it("keeps group reminders, Agent settings, templates and support receipts with the displayed UID", () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    db.change({ action: "add" }, two);
+    const [a, b] = db.rows();
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const account = () => getServerSession()!.accountId;
+    const inquiry = () => ({ accountId: account(), conversationKey: "group:30" as const, askMid: "7", session: "" });
+    const selection = { agentId: "codex" as const, model: "synthetic", effort: "high" };
+    const reminder = { enabled: true, mentions: true, redPackets: false, airborne: false, keywords: ["值班"], members: [] };
+    const templates = [{ id: "test", title: "值班记录", prompt: "汇总值班记录" }];
+    try {
+      saveSelection(account(), selection);
+      writeDesktopReminder(account(), "30", reminder);
+      expect(writeTemplates(account(), readTemplates(account()), templates).status).toBe("ready");
+      expect(claim(inquiry(), "version", 0)).toBe("version");
+      db.select(b);
+      expect(savedSelection(account())).toBeNull();
+      expect(readDesktopReminder(account(), "30")).toBeUndefined();
+      expect(readTemplates(account())).toMatchObject({ status: "ready", raw: null });
+      expect(status(inquiry()).attempt).toBe(0);
+      db.select(a);
+      expect(savedSelection(account())).toEqual(selection);
+      expect(readDesktopReminder(account(), "30")).toEqual(reminder);
+      expect(readTemplates(account())).toMatchObject({ status: "ready", items: templates });
+      expect(status(inquiry()).attempt).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("keeps Agent workspaces and old conversations private across switches", () => {
     const db = registry();

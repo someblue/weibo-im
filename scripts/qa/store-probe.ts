@@ -8,7 +8,7 @@ import { ensureAgentWorkspace } from "@/server/acp/env";
 const root = process.cwd();
 assert.equal(resolveDatabasePath(), path.join(root, "weibo-im.sqlite"));
 const workspace = ensureAgentWorkspace();
-assert.equal(workspace, path.join(root, "agent"));
+assert.equal(workspace, path.join(root, "agent", "guest"));
 assert.equal(fs.readFileSync(path.join(workspace, "CLAUDE.md"), "utf8"),
   fs.readFileSync(process.env.WEIBO_IM_AGENTS_TEMPLATE!, "utf8"));
 const db = getDatabase();

@@ -5,4 +5,3 @@ import { run } from "@tauri-apps/cli";
 process.env.WEIBO_DESKTOP_KEY = randomUUID();
 process.env.WEIBO_SHELL_KEY = randomUUID();
 await run(["dev", ...process.argv.slice(2)], "tauri");
-

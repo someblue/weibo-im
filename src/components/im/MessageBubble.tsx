@@ -9,7 +9,7 @@ import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body
 import { TextActionMenu } from "./TextActionMenu";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Star } from "lucide-react";
-import { FavoriteAction, menuItemStyle } from "./MessageActionMenu";
+import { FavoriteAction, ReactionAction, menuItemStyle } from "./MessageActionMenu";
 import { getMessageId, getMessageSenderAvatar, getMessageSenderName, getRecallNotice } from "@/domain/im/message";
 import type { ReactToMessage } from "@/domain/im/group-reactions";
 import type { MessageKind } from "@/domain/im/message-kind";
@@ -18,7 +18,7 @@ import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { HighlightedText, MessagePreviewText } from "./MessageInlineText";
 import { MessageSegments } from "./MessageSegments";
-import { ReactionPicker } from "./ReactionPicker";
+import { ReactionPicker, ReactionSubmenu } from "./ReactionPicker";
 import { MessageReactions, useReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
@@ -147,7 +147,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const recalled = presentation.kind === "recalled";
-  const actions = useReactions(message, recalled ? undefined : onLike);
+  const actions = useReactions(conversationKey, message, recalled ? undefined : onLike);
   if (recalled && !message.hasRecallArchive) {
     const notice = getRecallNotice(message) ?? "一条消息已撤回";
     const label = <HighlightedText text={notice} ranges={highlightRanges(notice, highlightQuery || "")} />;
@@ -226,6 +226,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   );
 
   return (
+    <ReactionAction value={actions.canPick ? <ReactionSubmenu actions={actions} /> : null}>
     <FavoriteAction value={changeFavorite && (!recalled || saved) ? {saved:!!saved, toggle:()=>changeFavorite(conversationKey,getMessageId(message),!saved)}:null}>
     <div
       data-testid={presentation.testId}
@@ -284,17 +285,18 @@ export const MessageBubble = React.memo(function MessageBubble({
           <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}<MessagePreviewText text={message.quote.text} /></span>
         </button>}
         {quoteFeedback}
-        {onLike && !!actions.reactions.length && <MessageReactions actions={actions} readOnly={recalled} />}
-        {actions.failed && !recalled && <span role="alert" className="text-xs text-destructive">回应未确认
+        {onLike && !!actions.reactions.length && <MessageReactions actions={actions} />}
+        {actions.failed && actions.canPick && <span role="alert" className="text-xs text-destructive">回应未确认
           <button type="button" className="ml-1 underline" disabled={actions.pending.length > 0} onClick={actions.refresh}>刷新</button>
         </span>}
       </div>
-      {!recalled && <div className="flex shrink-0 self-center items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100">
+      {!recalled && <div className="sticky top-2 bottom-2 flex shrink-0 self-center items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100">
         <Button type="button" variant="ghost" size="icon-xs" title="引用回复" aria-label="引用回复" onClick={() => onReply(message)}><Reply /></Button>
-        {onLike && <ReactionPicker actions={actions} />}
+        {actions.canPick && <ReactionPicker actions={actions} />}
       </div>}
     </div>
     </FavoriteAction>
+    </ReactionAction>
   );
 }, (previous, next) =>
   previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&

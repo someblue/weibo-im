@@ -1,8 +1,8 @@
 import type { NextRequest } from "next/server";
 import { invalidateAfterSend, readGroupReactions } from "@/server/im/read-through";
-import { activeMessageRaw } from "@/server/store/messages";
-import { configuredReactions, supportsReactionPicker } from "@/domain/im/group-reactions";
-import { normalizeMessage } from "@/server/weibo/normalize";
+import { storedMessage } from "@/server/store/messages";
+import { configuredReactions, canReactToMessage } from "@/domain/im/group-reactions";
+import { visibleMessage } from "@/server/im/history";
 import { InvalidParamsError, UpstreamNetworkError, UpstreamTimeoutError, UpstreamProtocolError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
@@ -13,9 +13,13 @@ let cached: { account: string; expires: number; names: Promise<string[]> } | und
 
 function choices(session: ReturnType<typeof sessionForAccount>) {
   if (cached?.account === session.accountId && cached.expires > Date.now()) return cached.names;
-  const names = fetchReactionConfig(session.cookie).then(configuredReactions).catch(() => {
+  const names = fetchReactionConfig(session.cookie).then(raw => {
+    const available = configuredReactions(raw);
+    if (!available.length) throw new UpstreamProtocolError("暂时无法获取表情");
+    return available;
+  }).catch(error => {
     if (cached?.names === names) cached = undefined;
-    return ["good"];
+    throw error;
   });
   cached = { account: session.accountId, expires: Date.now() + 300_000, names };
   return names;
@@ -35,17 +39,21 @@ export async function POST(request: NextRequest) {
       throw new InvalidParamsError("Expected a group conversation and a reaction state");
     }
     const mid = parseStringId(body.messageId, "messageId");
-    const raw = activeMessageRaw(accountId, key, mid);
-    if (!raw) throw new InvalidParamsError("群消息不存在或已撤回");
+    const requireTarget = () => {
+      const row = storedMessage(accountId, key, mid);
+      const message = row && visibleMessage(row, session.ownUserId);
+      if (!message || !canReactToMessage(key, message)) throw new InvalidParamsError("此消息不支持表态");
+    };
+    requireTarget();
     const gid = key.slice(6);
     const name = body.name === undefined ? "good" : body.name;
     if (!refresh) {
-      const allowed = supportsReactionPicker(normalizeMessage(JSON.parse(raw))) ? await choices(session) : ["good"];
+      const allowed = await choices(session);
       if (!allowed.includes(name)) throw new InvalidParamsError("此消息不支持该回应");
-      sessionForAccount(accountId);
-      if (!activeMessageRaw(accountId, key, mid)) throw new InvalidParamsError("群消息不存在或已撤回");
+      const current = sessionForAccount(accountId);
+      requireTarget();
       try {
-        await setGroupLike(session.cookie, gid, mid, body.selected, name);
+        await setGroupLike(current.cookie, gid, mid, body.selected, name);
       } catch (error) {
         // The upstream may have committed before the connection failed. Only read back.
         if (!(error instanceof UpstreamTimeoutError || error instanceof UpstreamNetworkError)) throw error;

@@ -1,3 +1,4 @@
+import { saveSelection, savedSelection } from "./preference";
 import * as transport from "@/client/agent/transport";
 import {
   emptyTranscript,
@@ -71,7 +72,7 @@ export interface AgentDraftSession {
   effort: string | null;
 }
 
-type DraftModelOptions = { state: "loading" } | { state: "ready"; options: AcpConfigOption[] } | { state: "unavailable" };
+type DraftModelOptions = { state: "loading" } | { state: "ready"; options: AcpConfigOption[] } | { state: "unavailable"; message: string };
 
 export function agentModelOptions(options: AcpConfigOption[] | null) {
   const selects = options?.filter((option) => option.type === "select");
@@ -102,6 +103,7 @@ export interface AgentSnapshot {
 }
 
 export interface AgentControllerOptions {
+  accountId?: string;
   conversationKey: ConversationKey | null;
   conversationName?: string | null;
 }
@@ -208,14 +210,9 @@ export class AgentController {
   /** Timestamps of the stream opens still inside `STREAM_OPEN_WINDOW_MS`. */
   private streamOpens: number[] = [];
 
-  /**
-   * Config options seen for each agent, so the new-session form can offer the real model and
-   * effort choices. They only exist once a session of that agent has been created; before that
-   * the form falls back to the agent's own defaults.
-   */
-  private knownOptions = new Map<AgentId, AcpConfigOption[]>();
-
-  constructor(private options: AgentControllerOptions) {}
+  constructor(private options: AgentControllerOptions) {
+    this.snapshot.draftSession = savedSelection(options.accountId) ?? this.snapshot.draftSession;
+  }
 
   getSnapshot = () => this.snapshot;
 
@@ -351,24 +348,22 @@ export class AgentController {
     this.agentsRequest?.abort();
     const request = new AbortController();
     this.agentsRequest = request;
-    this.publish({ agentsLoading: true, agentsError: null });
+    this.draftOptionsRequest?.abort();
+    this.publish({ agentsLoading: true, agentsError: null, draftModelOptions: null });
     try {
       const agents = await transport.fetchAgents(force, { signal: request.signal });
       if (!this.running || this.agentsRequest !== request) {
         return;
       }
       const preferred = agents.find((agent) => agent.available) ?? agents[0] ?? null;
-      const selected = agents.find((agent) => agent.id === this.snapshot.draftSession.agentId);
-      if (force) this.knownOptions.clear();
+      const draft = this.snapshot.draftSession;
       this.publish({
         agents,
         agentsLoading: false,
         agentsError: null,
-        draftSession: selected?.available || (selected && !preferred?.available)
-          ? this.snapshot.draftSession
-          : { agentId: preferred?.id ?? null, model: null, effort: null },
+        draftSession: draft.agentId ? draft : { ...draft, agentId: preferred?.id ?? null },
       });
-      void this.refreshDraftModelOptions();
+      if (!this.snapshot.view || this.snapshot.composing) await this.refreshDraftModelOptions(force);
     } catch (error: unknown) {
       if (isAbort(error) || !this.running || this.agentsRequest !== request) {
         return;
@@ -412,7 +407,12 @@ export class AgentController {
       this.pendingPrompts.delete(sessionId);
       this.sessionDrafts.delete(sessionId);
     }
+    const { view } = this.snapshot;
+    if (view?.record?.promptCount === 0 && view.draft && !this.snapshot.newDraft) {
+      this.publish({ newDraft: view.draft, newDraftScope: view.draftScope, createError: view.sendError });
+    }
     this.publish({ selectedId: null, view: null });
+    if (this.running) void this.refreshDraftModelOptions();
   }
 
   selectSession = (sessionId: string) => {
@@ -440,10 +440,14 @@ export class AgentController {
   }
 
   openComposer = () => {
+    if (this.snapshot.view && !this.snapshot.composing && !this.snapshot.newDraft) {
+      const last = savedSelection(this.options.accountId);
+      if (last) this.publish({ draftSession: last });
+    }
     this.publish({ composing: true, createError: null, newDraftScope: this.snapshot.newDraftScope ?? this.currentConversationScope() });
     if (this.snapshot.agents.length === 0 && !this.snapshot.agentsLoading) {
       void this.refreshAgents(false);
-    }
+    } else if (!this.snapshot.agentsLoading) void this.refreshDraftModelOptions();
   };
 
   closeComposer = () => {
@@ -457,17 +461,20 @@ export class AgentController {
     if (next.agentId !== previous.agentId) {
       next.model = null;
       next.effort = null;
+    } else if (patch.effort && !next.model) {
+      const { model } = agentModelOptions(this.optionsForDraft());
+      if (model?.options?.some(choice => choice.value === model.currentValue)) next.model = String(model.currentValue);
     }
     const modelChanged = next.agentId !== previous.agentId || next.model !== previous.model;
     if (modelChanged && patch.effort === undefined) next.effort = null;
     this.publish({ draftSession: next, createError: null, ...(modelChanged ? { draftModelOptions: null } : {}) });
-    if (modelChanged) void this.refreshDraftModelOptions();
+    if (modelChanged) void this.refreshDraftModelOptions(false, next.agentId === previous.agentId);
   };
 
-  /** Model and effort options known for an agent, or null before its first session existed. */
+  /** Never seed a new conversation with another live session’s current values. */
   optionsForAgent = (agentId: AgentId | null): AcpConfigOption[] | null =>
     agentId
-      ? this.snapshot.agents.find((agent) => agent.id === agentId)?.configOptions ?? this.knownOptions.get(agentId) ?? null
+      ? this.snapshot.agents.find((agent) => agent.id === agentId)?.configOptions ?? null
       : null;
 
   optionsForDraft = () => {
@@ -484,41 +491,75 @@ export class AgentController {
     return options;
   };
 
-  private refreshDraftModelOptions = async () => {
+  private refreshDraftModelOptions = async (refresh = false, reuseBase = false) => {
     this.draftOptionsRequest?.abort();
-    this.draftOptionsRequest = null;
     const { agentId, model } = this.snapshot.draftSession;
-    const { model: advertised } = agentModelOptions(this.optionsForAgent(agentId));
-    if (!agentId || !model || model === advertised?.currentValue || !advertised?.options?.some(({ value }) => value === model)) {
-      if (this.snapshot.draftModelOptions) this.publish({ draftModelOptions: null });
+    const agent = this.snapshot.agents.find(entry => entry.id === agentId);
+    if (!agentId || !agent?.available) {
+      this.publish({ draftModelOptions: null });
       return;
     }
     const request = new AbortController();
     this.draftOptionsRequest = request;
+    const { signal } = request;
     this.publish({ draftModelOptions: { state: "loading" } });
     try {
-      const options = await transport.fetchDraftModelOptions(agentId, model, { signal: request.signal });
-      if (!request.signal.aborted && this.draftOptionsRequest === request) {
-        this.publish({ draftModelOptions: { state: "ready", options } });
+      let base = agent.configOptions;
+      let launchId = agent.launchId;
+      if (agent.unchecked || (launchId && !reuseBase)) {
+        const result = await transport.fetchDraftModelOptions(agentId, undefined, { signal, refresh });
+        if (signal.aborted) return;
+        base = result.configOptions;
+        launchId = result.launchId;
+        this.publish({ agents: this.snapshot.agents.map(entry => entry.id === agentId
+          ? { ...entry, ...result, unchecked: false, probedAt: Date.now() / 1000 } : entry) });
       }
-    } catch {
-      if (!request.signal.aborted && this.draftOptionsRequest === request) {
-        this.publish({ draftModelOptions: { state: "unavailable" } });
+      const { model: advertised } = agentModelOptions(base ?? null);
+      if (!model || model === advertised?.currentValue || !advertised?.options?.some(choice => choice.value === model)) {
+        this.publish({ draftModelOptions: null });
+        return;
       }
-    } finally {
-      if (this.draftOptionsRequest === request) this.draftOptionsRequest = null;
+      const result = await transport.fetchDraftModelOptions(agentId, model, { signal, refresh });
+      if (signal.aborted) return;
+      if (launchId && launchId !== result.launchId) throw new Error("Agent 已变化，请刷新后重选。");
+      this.publish({ draftModelOptions: { state: "ready", options: result.configOptions } });
+    } catch (error) {
+      if (signal.aborted) return;
+      const message = error instanceof transport.AgentTransportError && error.code === "AUTH_REQUIRED"
+        ? `请先在 ${agent.name} 登录，再重试。` : "无法读取模型或思考程度，请重试或换一个 Agent。";
+      this.publish({ draftModelOptions: { state: "unavailable", message } });
     }
+  };
+
+  canSubmitDraft = () => {
+    const { agentsLoading, agents, draftSession, draftModelOptions, creating } = this.snapshot;
+    const selected = agents.find(agent => agent.id === draftSession.agentId);
+    return !agentsLoading && !this.snapshot.agentsError && !creating && !!selected?.available && !selected.unchecked &&
+      (!draftModelOptions || draftModelOptions.state === "ready") && !this.draftConfigUnavailable();
   };
 
   draftConfigUnavailable = () => {
     const draft = this.snapshot.draftSession;
     const { model, effort } = agentModelOptions(this.optionsForDraft());
+    if (this.snapshot.agentsLoading || this.snapshot.draftModelOptions?.state === "loading") return false;
+    if (draft.agentId && !this.snapshot.agents.some(agent => agent.id === draft.agentId && agent.available)) return true;
     return (draft.model !== null && !model?.options?.some(({ value }) => value === draft.model))
-      || (draft.effort !== null && this.snapshot.draftModelOptions?.state !== "loading"
+      || (draft.effort !== null
         && !effort?.options?.some(({ value }) => value === draft.effort));
   };
 
-  resetDraftConfig = () => this.updateDraftSession({ model: null, effort: null });
+  resetDraftConfig = () => {
+    const { agents, draftSession } = this.snapshot;
+    const agent = agents.find(entry => entry.id === draftSession.agentId && entry.available) ?? agents.find(entry => entry.available);
+    this.updateDraftSession({ agentId: agent?.id ?? null, model: null, effort: null });
+  };
+
+  refreshOptions = () => {
+    const { selectedId, composing } = this.snapshot;
+    if (selectedId && !composing) void this.refreshDetail(selectedId);
+    else if (this.snapshot.agentsError) void this.refreshAgents(true);
+    else void this.refreshDraftModelOptions(true);
+  };
 
   createSession = async (scope = this.composerScope()) => {
     const draft = this.snapshot.draftSession;
@@ -535,6 +576,7 @@ export class AgentController {
       const created = await transport.createSession(
         {
           agentId: draft.agentId,
+          launchId: this.snapshot.agents.find(agent => agent.id === draft.agentId)?.launchId,
           model: draft.model ?? undefined,
           effort: draft.effort ?? undefined,
           conversationKey: scope[0]?.key,
@@ -544,7 +586,13 @@ export class AgentController {
       if (!this.running || this.createRequest !== request) {
         return;
       }
-      this.rememberOptions(created.session.agentId, created.configOptions);
+
+      const { session } = created;
+      if (session.agentId !== draft.agentId || (draft.model !== null && session.model !== draft.model)
+        || (draft.effort !== null && session.effort !== draft.effort)) {
+        this.publish({ creating: false, createError: "设置已变化，问题还没发出。请刷新后重选。" });
+        return;
+      }
       this.publish({
         creating: false,
         createError: null,
@@ -589,12 +637,6 @@ export class AgentController {
     void this.refreshSessions();
   };
 
-  private rememberOptions(agentId: AgentId, options: AcpConfigOption[] | null) {
-    if (options) {
-      this.knownOptions.set(agentId, options);
-    }
-  }
-
   private refreshDetail = async (sessionId: string) => {
     const { request, current } = this.begin("detail");
     try {
@@ -603,7 +645,7 @@ export class AgentController {
         return;
       }
       const configPending = Boolean(this.snapshot.view?.configPending);
-      if (!configPending) this.rememberOptions(detail.session.agentId, detail.configOptions);
+
       // While the stream is live the event log is the authority on `busy`. Outside it — the
       // first fetch of a selection, a reconnect, a recycled process — the transcript can be
       // stuck on a `turn_start` whose `turn_end` was never delivered, and the server's answer
@@ -968,22 +1010,23 @@ export class AgentController {
       await this.send();
       return;
     }
-    const { draftSession, draftModelOptions } = this.snapshot;
-    if (!newDraft.trim() || this.draftConfigUnavailable()
-        || (draftSession.effort !== null && draftModelOptions?.state === "loading")) {
-      return;
-    }
+    const { draftSession } = this.snapshot;
+    if (!newDraft.trim() || !this.canSubmitDraft()) return;
     const scope = this.composerScope();
     const sessionId = await this.createSession(scope);
     if (!sessionId || this.snapshot.selectedId !== sessionId || this.snapshot.composing) {
       return;
     }
+    if (this.snapshot.draftSession !== draftSession || this.snapshot.newDraft !== newDraft) {
+      this.publish({ composing: true, createError: "设置已变化，问题还没发出。请确认后再发送。" });
+      return;
+    }
     this.publish({ newDraft: "", newDraftScope: null });
     this.updateSessionDraft(sessionId, newDraft, scope);
-    await this.send();
+    await this.send(draftSession);
   };
 
-  send = async () => {
+  send = async (firstSelection?: AgentDraftSession) => {
     const view = this.snapshot.view;
     const sessionId = this.snapshot.selectedId;
     if (!view || !sessionId || view.sending || view.busy || view.configPending || view.phase === "unavailable") {
@@ -1033,6 +1076,7 @@ export class AgentController {
       if (!current()) {
         return;
       }
+      if (firstSelection) saveSelection(this.options.accountId, firstSelection);
       // The server's turn id is what lets a later replay recognise this prompt and lets the
       // echo sit above the answer instead of after it.
       this.setPendingPrompts(
@@ -1062,7 +1106,7 @@ export class AgentController {
         entries: this.entriesFor(sessionId),
       });
       if (!this.snapshot.view?.draft) {
-        this.updateSessionDraft(sessionId, text, scope);
+        this.updateSessionDraft(sessionId, view.draft, scope);
       }
     }
   };
@@ -1118,10 +1162,6 @@ export class AgentController {
       );
       if (!current()) {
         return;
-      }
-      const record = this.snapshot.view?.record;
-      if (record) {
-        this.rememberOptions(record.agentId, configOptions);
       }
       this.patchView(sessionId, { configOptions, configPending: null });
       void this.refreshDetail(sessionId);

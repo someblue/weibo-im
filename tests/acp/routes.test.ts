@@ -13,7 +13,8 @@ import { POST as postCancel } from "@/app/api/agent/sessions/[id]/cancel/route";
 import { POST as postConfig } from "@/app/api/agent/sessions/[id]/config/route";
 import { POST as postPermission } from "@/app/api/agent/sessions/[id]/permission/route";
 import type { AgentSessionResponse, AgentsResponse, AgentSessionsResponse } from "@/types/agent";
-import { configureLocalAgent, isAgentChunk, readSse, setupAcpHarness, updateText, type AcpHarness } from "./helpers";
+import { acpGlobals } from "@/server/acp";
+import { readFakeState, configureLocalAgent, isAgentChunk, readSse, setupAcpHarness, updateText, type AcpHarness } from "./helpers";
 
 const BASE = "http://127.0.0.1:43999";
 
@@ -86,6 +87,33 @@ describe("/api/agent route contracts", () => {
     });
     const unavailable = await getModelOptions(new Request(`${BASE}/api/agent/agents/custom-codex/options?model=missing`), context("custom-codex"));
     expect(await unavailable.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
+  });
+
+  it("probes only the selected detected entry, coalesces, refreshes and discards temporary sessions", async () => {
+    harness = setupAcpHarness();
+    vi.mocked(discoverLocalAgents).mockReturnValue([{
+      id: "custom-native", name: "Native", version: "local", command: process.execPath,
+      args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")],
+      env: { FAKE_ACP_STATE_FILE: "fake-acp-state-custom-codex.json" },
+    }]);
+    const response = await getAgents(new NextRequest(`${BASE}/api/agent/agents?installed=1`));
+    expect((await response.json()).agents).toContainEqual(expect.objectContaining({ id: "custom-native", unchecked: true }));
+    const state = () => readFakeState(harness!.workspace, "custom-codex");
+    expect(state().counter).toBe(0);
+    const read = (suffix = "") => getModelOptions(new Request(`${BASE}/api/agent/agents/custom-native/options${suffix}`), context("custom-native"));
+    expect((await read("?model=")).status).toBe(400);
+    const [first] = await Promise.all([read(), read()]);
+    const catalog = await first.json();
+    expect(catalog.configOptions).toContainEqual(expect.objectContaining({ category: "model" }));
+    await read();
+    expect(state()).toMatchObject({ counter: 1, sessions: {} });
+    await read("?refresh=1");
+    expect(state().counter).toBe(2);
+    expect(Object.keys(state().sessions)).toHaveLength(0);
+    expect(acpGlobals().processes.size).toBe(0);
+    expect((await getSessions().json()).sessions).toEqual([]);
+    const changed = await postSession(jsonRequest("/api/agent/sessions", "POST", { agentId: "custom-native", launchId: "different" }));
+    expect(changed.status).toBe(409);
   });
 
   it("validates session creation input", async () => {

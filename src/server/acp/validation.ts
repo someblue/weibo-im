@@ -51,7 +51,7 @@ function optionalShortString(value: unknown, fieldName: string): string | undefi
     throw new InvalidParamsError(`${fieldName} must be a string`);
   }
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_OPTION_VALUE_LENGTH) {
+  if (trimmed !== value || trimmed.length === 0 || trimmed.length > MAX_OPTION_VALUE_LENGTH) {
     throw new InvalidParamsError(
       `${fieldName} must be between 1 and ${MAX_OPTION_VALUE_LENGTH} characters`
     );
@@ -66,6 +66,7 @@ export function parseCreateSessionBody(body: Record<string, unknown>): CreateAge
   const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
   return {
     agentId: body.agentId,
+    launchId: optionalShortString(body.launchId, "launchId"),
     model: optionalShortString(body.model, "model"),
     effort: optionalShortString(body.effort, "effort"),
     conversationKey: conversationKey ?? undefined,

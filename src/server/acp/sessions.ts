@@ -18,7 +18,7 @@ import type {
   SetSessionConfigRequest,
 } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
-import { getAdapterSpec, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
+import { getAdapterSpec, resolutionFingerprint, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
 import { CODEX_MODEL_UNAVAILABLE } from "./codex-diagnostics";
 import { currentSelectValue, findConfigOption, selectOffersValue, type ConfigOptionKind } from "./config";
 import { composePrompt } from "./context";
@@ -36,6 +36,7 @@ import {
   cancelTurn,
   closeAgentSession,
   createAgentSession,
+  discardAgentSession,
   emitEvent,
   endTurn,
   getLiveProcess,
@@ -122,6 +123,23 @@ function requireAdapter(agentId: string): ResolvedAdapter {
   return resolveAdapter(requireAdapterSpec(agentId));
 }
 
+function changed() {
+  return new AcpError("设置已变化，问题还没发出。请重新选择模型或新建对话。", 409, "CONFIG_CHANGED");
+}
+
+function assertSelection(managed: ManagedProcess, agentId: string) {
+  const expected = managed.expected;
+  const spec = getAdapterSpec(agentId);
+  if (!expected || managed.adapter.id !== agentId || !spec ||
+      resolutionFingerprint(resolveAdapter(spec)) !== expected.launchId) throw changed();
+  for (const kind of ["model", "effort"] as const) {
+    const value = expected[kind];
+    if (value === undefined) continue;
+    const option = findConfigOption(managed.configOptions, kind);
+    if (!option || option.currentValue !== value || !selectOffersValue(option, value)) throw changed();
+  }
+}
+
 async function selectOption(
   managed: ManagedProcess,
   kind: ConfigOptionKind,
@@ -129,9 +147,10 @@ async function selectOption(
 ): Promise<void> {
   const option = findConfigOption(managed.configOptions, kind);
   if (!option || !selectOffersValue(option, value)) {
-    throw new InvalidParamsError(`The requested ${kind} is not available for this Agent`);
+    throw new InvalidParamsError("设置已变化，问题还没发出。请重新选择。");
   }
-  await setConfigOption(managed, option.id, value);
+  if (option.currentValue !== value) await setConfigOption(managed, option.id, value);
+  if (currentSelectValue(managed.configOptions, kind) !== value) throw changed();
 }
 
 async function restoreSessionConfig(managed: ManagedProcess, record: AgentSessionRecord): Promise<void> {
@@ -180,6 +199,7 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
     throw new NeverPromptedError();
   }
   const adapter = requireAdapter(record.agentId);
+  const launchId = resolutionFingerprint(adapter);
   // Rewrites AGENTS.md when this server process has not done so yet; the session keeps its cwd.
   ensureAgentWorkspace();
   const managed = spawnAgentProcess({
@@ -194,6 +214,7 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
       await restoreSessionConfig(managed, record);
+      managed.expected = { launchId, model: record.model ?? undefined, effort: record.effort ?? undefined };
       markReady(managed);
       recordCurrentConfig(managed);
     } catch (error: unknown) {
@@ -209,6 +230,8 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
 
 export async function createSession(input: CreateAgentSessionRequest): Promise<AgentSessionResponse> {
   const adapter = requireAdapter(input.agentId);
+  const launchId = resolutionFingerprint(adapter);
+  if (input.launchId && launchId !== input.launchId) throw changed();
   const workspace = ensureAgentWorkspace();
   const id = randomUUID();
   const managed = spawnAgentProcess({
@@ -221,6 +244,7 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   managed.ready = (async () => {
     await initializeAgent(managed);
     await createAgentSession(managed, workspace);
+    managed.expected = { launchId, model: input.model, effort: input.effort };
     if (input.model !== undefined) {
       await selectOption(managed, "model", input.model);
     }
@@ -230,7 +254,9 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   })();
   try {
     await managed.ready;
+    assertSelection(managed, input.agentId);
   } catch (error: unknown) {
+    await discardAgentSession(managed);
     const failure = toAcpError(managed, error, "session.new");
     retireProcess(managed, "failed");
     await waitForExit(managed);
@@ -279,7 +305,7 @@ export function getSessionDetail(id: string): AgentSessionResponse {
 export async function promptSession(id: string, input: PromptRequest): Promise<{ turnId: string }> {
   const managed = acquireProcess(requireSession(id));
   await awaitWritableProcess(managed);
-  if (managed.turn) {
+  if (managed.turn || managed.changingConfig) {
     throw new SessionBusyError();
   }
   const model = isCodexAdapter(managed) ? findConfigOption(managed.configOptions, "model") : null;
@@ -291,6 +317,7 @@ export async function promptSession(id: string, input: PromptRequest): Promise<{
   // landed meanwhile has already written a title the derived one must not clobber.
   const record = requireSession(id);
 
+  assertSelection(managed, record.agentId);
   const effectiveKey: ConversationKey | null =
     input.conversationKeys !== undefined ? input.conversationKeys[0] ?? null :
       input.conversationKey === undefined ? record.conversationKey : input.conversationKey;
@@ -353,12 +380,30 @@ export async function setSessionConfig(
   const record = requireSession(id);
   const managed = acquireProcess(record);
   await awaitWritableProcess(managed);
+  if (managed.turn || managed.changingConfig) throw new SessionBusyError();
   const option = managed.configOptions.find((entry) => entry.id === input.configId);
   const allowed = option?.type === "boolean"
     ? typeof input.value === "boolean"
     : option && typeof input.value === "string" && selectOffersValue(option, input.value);
   if (!allowed) throw new InvalidParamsError("The Agent did not offer this configuration value");
-  const options = await setConfigOption(managed, input.configId, input.value);
+  const modelChanged = option === findConfigOption(managed.configOptions, "model");
+  const effortChanged = option === findConfigOption(managed.configOptions, "effort");
+  managed.changingConfig = true;
+  let options;
+  try {
+    options = await setConfigOption(managed, input.configId, input.value);
+    if (modelChanged || effortChanged) {
+      if (options.find(entry => entry.id === input.configId)?.currentValue !== input.value) throw changed();
+      if (managed.expected) {
+        if (modelChanged) {
+          managed.expected.model = currentSelectValue(options, "model") ?? undefined;
+          managed.expected.effort = undefined;
+        } else managed.expected.effort = currentSelectValue(options, "effort") ?? undefined;
+      }
+    }
+  } finally {
+    managed.changingConfig = false;
+  }
   updateAgentSession(id, {
     model: currentSelectValue(options, "model"),
     effort: currentSelectValue(options, "effort"),

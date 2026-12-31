@@ -568,6 +568,10 @@ async function handleRequest(id, method, params) {
         fail(id, -32602, error);
         return;
       }
+      // A provider can accept a change but reset another option in the same response.
+      if (process.env.FAKE_ACP_RESET_MODEL && params.configId === "thought_level") {
+        session.config.model = "fast-1";
+      }
       if (!CONFIG_EPHEMERAL) persist(session);
       respond(id, { configOptions: buildConfigOptions(session) });
       publishConfig(session);

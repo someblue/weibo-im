@@ -22,6 +22,7 @@ async function selectClaude(page: Page): Promise<void> {
   const claude = page.getByTestId("agent-choice-custom-claude");
   await expect(claude).toBeEnabled({ timeout: AGENT_TIMEOUT });
   await claude.click();
+  await page.keyboard.press("Escape");
 }
 
 async function send(page: Page, text: string): Promise<void> {
@@ -48,12 +49,6 @@ async function openProcess(page: Page, index = 0): Promise<void> {
     await block.getByTestId("agent-process-toggle").click();
   }
   await expect(block).toHaveAttribute("data-expanded", "true");
-}
-
-/** Picks a value from a shadcn select by its trigger test id. */
-async function chooseOption(page: Page, testId: string, label: string): Promise<void> {
-  await page.getByTestId(testId).click();
-  await page.getByRole("option", { name: label, exact: true }).click();
 }
 
 test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
@@ -395,35 +390,83 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
 
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
-    await expect(page.getByTestId("agent-draft-model-select")).toContainText("跟随 Agent 默认", { timeout: AGENT_TIMEOUT });
-    const draftOptions = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent/agents/custom-claude/options");
-    await chooseOption(page, "agent-draft-model-select", "Smart · Smart 1");
-    expect((await draftOptions).ok()).toBe(true);
-    const draftEffort = page.getByTestId("agent-draft-effort-select");
-    await expect(draftEffort).toHaveAccessibleName("推理强度");
-    await draftEffort.click();
-    await expect(page.getByRole("option")).toHaveText(["跟随 Agent 默认", "medium", "high", "max"]);
-    await page.getByRole("option", { name: "max", exact: true }).click();
-
+    const trigger = page.getByTestId("agent-select");
+    await trigger.click();
+    const search = page.getByRole("textbox", { name: "搜索当前 Agent 的模型" });
+    await search.fill("smart");
+    await expect(page.getByRole("button", { name: "Fast · Fast 1" })).toHaveCount(0);
+    await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(trigger).toContainText("跟随 Agent 默认");
+    await search.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    const slider = page.getByRole("slider", { name: "思考程度" });
+    await expect(slider).toBeVisible({ timeout: AGENT_TIMEOUT });
+    await slider.press("End");
+    await expect(trigger).toContainText("max");
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(search).toBeHidden();
     await send(page, "Check model choices");
     await expect(page.getByTestId("agent-entry-text").first()).toBeVisible({ timeout: AGENT_TIMEOUT });
-
-    const model = page.getByTestId("agent-model-select");
-    await expect(model).toBeVisible({ timeout: 15000 });
-    await expect(model).toContainText("Smart 1");
-    await expect(page.getByTestId("agent-effort-select")).toContainText("max");
-    await chooseOption(page, "agent-model-select", "Fast · Fast 1");
-    await expect(model).toContainText("Fast 1", { timeout: 15000 });
-
-    // The fake agent cascades the effort choices from the model, proving the round trip landed.
-    await page.getByTestId("agent-effort-select").click();
-    await expect(page.getByRole("option")).toHaveText(["low", "medium", "high"]);
+    await expect(trigger).toContainText("Smart 1");
+    await expect(trigger).toContainText("max");
+    await trigger.click();
+    await expect(page.getByTestId("agent-choice-custom-codex")).toHaveCount(0);
+    await page.getByRole("button", { name: "Fast · Fast 1" }).click();
+    await expect(trigger).toContainText("Fast 1", { timeout: AGENT_TIMEOUT });
+    await expect(slider).toHaveAttribute("aria-valuetext", "low");
     await page.keyboard.press("Escape");
+    await page.reload();
+    await expect(trigger).toContainText("Smart 1", { timeout: AGENT_TIMEOUT });
+    await expect(trigger).toContainText("max");
 
     await page.getByTestId("agent-panel-toggle").click();
     await expect(page.getByTestId("agent-panel")).toHaveCount(0);
     await expect(page.getByTestId("message-pane")).toBeVisible();
   });
+
+  test("retired preferences stay visible until the user explicitly restores defaults", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("weibo-im.agent-selection.v1.test-account",
+      JSON.stringify({ agentId: "custom-claude", model: "retired", effort: "high" })));
+    await openPanel(page);
+    await page.getByTestId("agent-composer-input").fill("keep my draft");
+    await expect(page.getByTestId("agent-send-error")).toContainText("不可用");
+    await expect(page.getByTestId("agent-send")).toBeDisabled();
+    await page.getByTestId("agent-reset-draft-config").click();
+    await expect(page.getByTestId("agent-send")).toBeEnabled();
+    await expect(page.getByTestId("agent-composer-input")).toHaveValue("keep my draft");
+  });
+
+  for (const scale of [90, 100, 115, 140]) {
+    test(`picker fits at ${scale}% and only searches the selected agent`, async ({ page }) => {
+      await page.setViewportSize({ width: 840, height: 560 });
+      await page.addInitScript(value => localStorage.setItem("weibo-im.display-scale", String(value)), scale);
+      const probes: string[] = [];
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path.endsWith("/options")) probes.push(path);
+      });
+      await openPanel(page);
+      await page.getByTestId("agent-select").click();
+      const dialog = page.getByRole("dialog", { name: "选择模型和思考程度" });
+      const search = dialog.getByRole("textbox");
+      await search.fill("smart-1");
+      await expect(dialog.getByRole("button", { name: "Smart · Smart 1" })).toBeVisible();
+      expect(probes).toEqual(["/api/agent/agents/custom-claude/options"]);
+      await dialog.getByTestId("agent-choice-custom-codex").click();
+      await expect(search).toHaveValue("");
+      await expect(dialog.getByRole("slider")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "刷新模型" })).toBeEnabled();
+      const box = (await dialog.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(840);
+      expect(box.y + box.height).toBeLessThanOrEqual(560);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("agent-select")).toBeFocused();
+    });
+  }
 
   test("a copied prompt and the first ACP turn both use the draft's original scope", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -470,7 +513,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
   });
 
   test("an external handoff is available without an installed ACP Agent", async ({ page }) => {
-    await page.route("**/api/agent/agents", (route) => route.fulfill({ json: { ok: true, agents: [] } }));
+    await page.route("**/api/agent/agents?installed=1", (route) => route.fulfill({ json: { ok: true, agents: [] } }));
     await page.route("**/api/agent/cli", (route) => route.fulfill({
       json: { ok: true, command: "/Applications/Weibo IM.app/Contents/Resources/CLI/weibo-im", server: "http://127.0.0.1:43183" },
     }));

@@ -26,6 +26,7 @@ const AgentTranscript = dynamic(
 );
 
 interface AgentPanelProps {
+  accountId: string;
   contacts: WeiboContact[];
   open: boolean;
   onToggle: () => void;
@@ -134,8 +135,8 @@ function PermissionRequests({
   );
 }
 
-export function AgentPanel({ contacts, open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
-  const { controller, snapshot } = useAgentController({ conversationKey, conversationName, enabled: open });
+export function AgentPanel({ accountId, contacts, open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
+  const { controller, snapshot } = useAgentController({ accountId, conversationKey, conversationName, enabled: open });
   const [historyOpen, setHistoryOpen] = useState(false);
   const [allHistory, setAllHistory] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -158,9 +159,8 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
   const selectedAgent = snapshot.agents.find((agent) => agent.id === snapshot.draftSession.agentId);
   const draftConfigUnavailable = !view && controller.draftConfigUnavailable();
   const draftOptionsLoading = !view && snapshot.draftModelOptions?.state === "loading";
-  const waitingForPinnedEffort = draftOptionsLoading && snapshot.draftSession.effort !== null;
-  const canSend = view ? view.phase !== "unavailable" && !view.configPending
-    : Boolean(selectedAgent?.available) && !draftConfigUnavailable && !waitingForPinnedEffort;
+  const draftFailure = !view && snapshot.draftModelOptions?.state === "unavailable" ? snapshot.draftModelOptions.message : undefined;
+  const canSend = view ? view.phase !== "unavailable" && !view.configPending : controller.canSubmitDraft();
   const running = Boolean(view?.busy || view?.sending);
   const error = view?.sendError ?? view?.configError ?? snapshot.createError ?? snapshot.agentsError;
   const shownSessions = allHistory
@@ -254,8 +254,8 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
           canSend={canSend && !snapshot.creating}
           creating={snapshot.creating}
           running={running}
-          sendError={draftConfigUnavailable ? "所选模型或推理强度已不可用。请重新选择或恢复默认。" :
-            error ?? (!view && !snapshot.agentsLoading && !selectedAgent?.available ? selectedAgent?.reason ?? null : null)}
+          sendError={draftFailure ?? (draftConfigUnavailable ? "所选 Agent、模型或思考程度已不可用。请重新选择或恢复默认。" :
+            error ?? (!view && !snapshot.agentsLoading && !selectedAgent?.available ? selectedAgent?.reason ?? null : null))}
           onDraftChange={controller.updateDraft}
           onSend={() => void controller.submitDraft()}
           onCancel={() => void controller.cancel()}
@@ -264,8 +264,9 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
             <>
               <AgentOptions agents={snapshot.agents} view={view} draft={snapshot.draftSession}
                 draftOptions={controller.optionsForDraft()}
+                failure={draftFailure} onRefresh={controller.refreshOptions}
                 draftOptionsLoading={draftOptionsLoading}
-                loading={snapshot.agentsLoading} locked={snapshot.creating || running}
+                loading={snapshot.agentsLoading} locked={snapshot.creating || running || view?.phase === "unavailable" || view?.phase === "disconnected"}
                 onDraftChange={controller.updateDraftSession}
                 onSetConfig={(id, value) => void controller.setConfig(id, value)} />
               {draftConfigUnavailable && (

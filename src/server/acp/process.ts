@@ -81,6 +81,9 @@ export interface ManagedProcess {
   /** App-side session id carried by every event. */
   sessionId: string;
   adapter: ResolvedAdapter;
+  /** Independent of the mutable session index and incoming config notifications. */
+  expected?: { launchId: string; model?: string; effort?: string };
+  changingConfig?: boolean;
   child: ChildProcess;
   connection: acp.ClientConnection;
   state: ProcessState;

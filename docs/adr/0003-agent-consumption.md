@@ -162,9 +162,10 @@ contacts():
 | `GET /api/weibo/search?q&key&count` | 本地子串搜索（#111 起按当前展示正文匹配，更正后查新文，撤回后查留存正文，D5 留存规则不变），不访问上游 |
 | `GET /api/avatar?url` | 不变 |
 | `GET /api/desktop/health` | 不变，去 token；响应不带 `ok` |
-| `GET /api/agent/agents?refresh=1` | 探测结果，缓存按 agent id + adapter version |
+| `GET /api/agent/agents?installed=1` | 侧栏只扫描安装项，`unchecked` 表示尚未启动。省略 installed 保留原诊断探测。refresh=1 重新检查环境 |
+| `GET /api/agent/agents/:id/options` | 所选入口的临时会话返回 launchId、agentVersion、configOptions。省略 model 取基础目录，传 model 取该模型的可选档位，refresh=1 强刷 |
 | `GET /api/agent/sessions` | 本程序发起的会话索引 |
-| `POST /api/agent/sessions` | 新建：`{ agentId, model?, effort?, conversationKey? }` |
+| `POST /api/agent/sessions` | 新建：`{ agentId, launchId?, model?, effort?, conversationKey? }` |
 | `GET /api/agent/sessions/:id` | 索引记录、当前 `configOptions`、`busy` |
 | `GET /api/agent/sessions/:id/events` | SSE，见下 |
 | `POST /api/agent/sessions/:id/prompt` | `{ text, conversationKey? }` → `{ turnId }`；事件走 SSE |
@@ -212,10 +213,11 @@ exec node "$directory/cli.cjs" "$@"
 
 ### ACP 运行时
 
-- adapter：`@agentclientprotocol/claude-agent-acp`、`@agentclientprotocol/codex-acp`，固定版本；Codex 可用 `CODEX_PATH` 指向本机二进制。随包位置由 `WEIBO_IM_ADAPTER_ROOT` 给出（launcher 注入 `<runtime>/adapters`，其下是用 `npm install --omit=dev` 生成的完整 `node_modules` 树，避开 pnpm 软链接，并包含与随包 Node 同架构的平台二进制）；acp 层先查该变量，再回退 `require.resolve`。
-- 探测：对每个 adapter 拉起进程做 `initialize`（60 秒超时），记录 `agentInfo`、`agentCapabilities`、`authMethods`；`available = false` 时给出 `reason`。Claude 的 `bypassPermissions` 不在 `availableModes` 中（例如以 root 运行）时同样 `available = false`，不静默降级。
-- 新建会话：`session/new { cwd, mcpServers: [] }` → `session/set_config_option` 把 mode 设为 full access（Claude `bypassPermissions`，Codex `agent-full-access`，Codex 同时注入 `INITIAL_AGENT_MODE=agent-full-access`）→ 按请求设置 model / effort → 写索引。`configOptions` 中的分组选项由 Node 展平后下发。
-- 权限：`request_permission` 优先选 `allow_always`，否则 `allow_once`，记 `permission` 事件；`session/cancel` 时对挂起的请求回 `{ outcome: { outcome: "cancelled" } }`。
+- #171 更新 D7、D9。新对话只列出本机入口，手动配置优先。原诊断接口保持独立，普通自动发现只握手，DeepSeek、手动配置及旧 registry 配置做完整探测。侧栏只对选中项启动临时会话。能力来自 `session/new` 返回的 `configOptions`，按类别和兼容 ID 识别模型与思考档位，分组展平并保留组名。搜索仅在当前目录本地过滤。
+- 目录按启动配置和入口文件指纹、模型值在服务进程内缓存 120 秒，相同请求合并。手动刷新跳过结果缓存，Copilot 保留失败冷却。控制器取消旧查询并丢弃迟到结果。探测不传问题或聊天上下文，不写会话索引。
+- 新建时核对目录的启动指纹，保留 Agent 原生模式，先设置显式模型，再从新选项里校验并设置思考程度。最终值一致才写入索引。独立保留期望值，配置通知不能覆盖它。开轮前再校验入口和实时选项，配置变更与发送互斥。设置不符不调用 `session/prompt`。已有会话只能修改自身选项。
+- 新对话偏好按微博账号键写入本机 WebView 的 localStorage，仅首轮提交获确认后写入，不进入 SQLite 或聊天备份。跟随默认的选项记为 null。恢复时重新核验，缺项需用户重选或明确恢复默认。
+- 权限请求沿用当前会话的交互授权，非活动回合的请求取消。
 - 历史会话：`prompt_count = 0` 的会话在进程退出（关闭或空闲回收）时删除索引；打开历史会话即拉起进程并 `session/load`，回放通过 SSE 转发；load 失败时发 `session_error`，UI 提供"新建会话"。
 - 上下文注入：仅当会话首轮或本次 prompt 的 `conversationKey` 与索引中的绑定不同时，在 user message 前加：
 
@@ -224,9 +226,9 @@ exec node "$directory/cli.cjs" "$@"
 Fetch messages with `weibo-im messages group:123`; see `weibo-im --help`.
 ```
 
-- 子进程环境：捕获的登录环境 + `PATH=$WEIBO_IM_CLI_DIR:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`；Codex 另加 `INITIAL_AGENT_MODE`。`WEIBO_IM_CLI_DIR` 由 launcher 注入并指向 `<runtime>/cli`，开发态回退到 `<cwd>/dist/cli`（需先 `pnpm build:cli`）。子进程环境额外剔除 `WEIBO_COOKIE`、`WEIBO_SESSION_FILE`、`WEIBO_IM_DB`。adapter 的 stdout 只承载 JSON-RPC；stderr 每行先经 `sanitizeErrorMessage` 脱敏再写日志，因此日志与 `session_error` 都不含 Cookie、会话路径或消息正文。
+- 子进程环境：捕获的登录环境 + `PATH=$WEIBO_IM_CLI_DIR:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`。`WEIBO_IM_CLI_DIR` 由 launcher 注入并指向 `<runtime>/cli`，开发态回退到 `<cwd>/dist/cli`（需先 `pnpm build:cli`）。子进程环境额外剔除 `WEIBO_COOKIE`、`WEIBO_SESSION_FILE`、`WEIBO_IM_DB`。adapter 的 stdout 只承载 JSON-RPC；stderr 每行先经 `sanitizeErrorMessage` 脱敏再写日志，因此日志与 `session_error` 都不含 Cookie、会话路径或消息正文。
 - 事件日志有上限，超出后丢弃最旧事件。订阅者按单调序号而非数组下标推进；被截断追上的订阅者会收到 `session_error { code: "LOG_TRUNCATED" }`，明确告知回放不完整，而不是静默停流。
-- 探测会真实 `session/new`，结束时用 `session/delete`（agent 声明 `sessionCapabilities.delete` 时）或 `session/close` 归还，不在 Agent 自己的历史里留下空会话。
+- 探测会真实 `session/new`，结束时用 `session/delete`（agent 声明 `sessionCapabilities.delete` 时）或 `session/close` 归还，随后回收进程。第三方不支持删除或清理失败时仍可能留下记录。
 
 ### 登录环境捕获（Rust）
 

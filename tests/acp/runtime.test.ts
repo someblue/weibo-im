@@ -213,6 +213,30 @@ describe("ACP runtime against the fake agent", () => {
     expect(changed.configOptions).toBeUndefined();
   });
 
+  it("refuses creation when selecting effort silently resets the model", async () => {
+    harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_RESET_MODEL: "1" } });
+    await expect(createSession({ agentId: "custom-claude", model: "smart-1", effort: "high" }))
+      .rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(acpGlobals().processes.size).toBe(0);
+    expect(Object.keys(readFakeState(harness.workspace, "custom-claude").sessions)).toEqual([]);
+  });
+
+  it("checks pinned options and launch identity again immediately before the first turn", async () => {
+    harness = setupAcpHarness();
+    const agentId = configureLocalAgent(harness);
+    const { session } = await createSession({ agentId, model: "smart-1", effort: "high" });
+    const live = getLiveProcess(session.id)!;
+    const effort = option(live.configOptions, "thought_level");
+    effort.currentValue = "medium";
+    const attempt = () => promptSession(session.id, { text: "must never arrive" });
+    await expect(attempt()).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    effort.currentValue = "high";
+    configureLocalAgent(harness, { FAKE_ACP_NAME: "changed" });
+    await expect(attempt()).rejects.toMatchObject({ errorCode: "CONFIG_CHANGED" });
+    expect(getAgentSession(session.id)?.promptCount).toBe(0);
+    expect(live.turn).toBeNull();
+  });
+
   it("only offers genuine Codex model catalog entries and follows real effort metadata", async () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_MODEL_ECHO: "1" } });
     const { session, configOptions } = await createSession({ agentId: "custom-codex" });

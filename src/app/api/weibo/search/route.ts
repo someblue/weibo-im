@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { NextRequest } from "next/server";
 import type { SearchResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
@@ -11,6 +12,12 @@ import { searchConversation, searchRevision } from "@/server/im/conversation-sea
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { InvalidParamsError, SessionMissingError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
+
+const selection = z.object({
+  kind:z.enum(["file","media","sender","date"]),
+  start:z.int().optional(),end:z.int().optional(),uid:z.string().max(32).optional(),
+  days:z.array(z.int()).max(32).optional(),
+});
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +64,9 @@ export async function POST(request: NextRequest) {
           (cursor.direction !== "older" && cursor.direction !== "newer")))) {
       throw new InvalidParamsError("Invalid conversation search");
     }
-    const page = await searchConversation(session, conversationKey, input.query.trim(), cursor, request.signal);
+    const parsed = selection.optional().safeParse(input.filter);
+    if (!parsed.success) throw new InvalidParamsError("Invalid search filter");
+    const page = await searchConversation(session, conversationKey, input.query.trim(), cursor, request.signal, parsed.data);
     sessionForAccount(session.accountId);
     return jsonResponse({ ok: true, accountId: session.accountId, conversationKey, ...page });
   } catch (error) {

@@ -1,268 +1,270 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
-import { AlertCircle, ChevronsDown, RefreshCw, Search, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
-import { highlightRanges } from "@/domain/im/search";
-import { Spinner } from "@/components/ui/spinner";
-import { cn, formatSmartTime } from "@/lib/utils";
-import type { ConversationSearchCursor, ConversationSearchPage } from "@/types/api";
-import { MessagePreviewText } from "./MessageInlineText";
-import { buildSearchSnippet, formatCoverageTime } from "./message-presentation";
+import React, { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { monthDays, dayFilter } from "@/domain/im/search-calendar";
+import type { ConversationSearchCursor, ConversationSearchPage, SearchFilter } from "@/types/api";
+import { SearchLoad, smallButton } from "./SearchLoad";
+import { Calendar, SenderChoice } from "./SearchChoices";
+import { Gallery, ResultRow } from "./SearchResults";
 
 interface MessageSearchProps {
+  account: string;
+  conversation: string;
+  contactName?: string;
+  filter?: SearchFilter;
+  onFilter: (filter?: SearchFilter) => void;
   page: ConversationSearchPage | null | undefined;
+  previous?: ConversationSearchPage | null;
   onPageChange: (cursor: ConversationSearchCursor | null) => void;
   onRetry: () => void;
   query: string;
   activeIndex: number;
-  searchExtending: boolean;
-  searchExtendError: string | null;
-  /** An ordinary load or history page is in flight; extending would fight it for the cursor. */
-  busy: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onQueryChange: (value: string) => void;
   onActiveIndexChange: (index: number) => void;
   onJump: (id: string) => void;
-  onExtendHistory?: () => void;
   onClose: () => void;
 }
 
 export function MessageSearch({
+  account,
+  conversation,
+  contactName,
+  filter,
+  onFilter,
   page,
+  previous,
   onPageChange,
   onRetry,
   query,
   activeIndex,
-  searchExtending,
-  searchExtendError,
-  busy,
   inputRef,
   onQueryChange,
   onActiveIndexChange,
   onJump,
-  onExtendHistory,
   onClose,
 }: MessageSearchProps) {
-  const listRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const saved = useRef<SearchFilter | undefined>(undefined);
+  const fromCalendar = useRef(false);
+  const list = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
-  const trimmedQuery = query.trim();
-
-  const coverageLabel = formatCoverageTime(page?.earliest ?? 0);
-  const matches = page?.hits ?? [];
-  const searching = page === undefined;
-
+  const labels = {
+    file: "文件",
+    media: "图片与视频",
+    date: "日期",
+    sender: conversation.startsWith("group:") ? "群成员" : "发送人",
+  };
+  const kind = filter?.kind;
+  const hits = page?.hits ?? [];
+  const browsing =
+    kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
   useEffect(() => {
-    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, page]);
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
-      return;
-    }
-    if (event.target !== inputRef.current || matches.length === 0) {
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      onActiveIndexChange((activeIndex + 1) % matches.length);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      onActiveIndexChange((activeIndex - 1 + matches.length) % matches.length);
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      const target = matches[Math.max(0, activeIndex)];
-      if (target) {
-        onJump(target.messageId);
+    list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
+  function apply(value?: SearchFilter) {
+    setPicker(false);
+    onFilter(value);
+    if (value?.kind !== "media") requestAnimationFrame(() => inputRef.current?.focus());
+  }
+  function choose(next: SearchFilter["kind"]) {
+    if (next === "file" || next === "media") return apply({ kind: next });
+    if (picker && kind === next) return apply(saved.current);
+    if (!picker) saved.current = filter;
+    setPicker(true);
+    if (kind !== next) onFilter(next === "date" ? { kind: next, days: monthDays(new Date()) } : { kind: next });
+  }
+  function jump(i: number) {
+    if (!hits[i]) return;
+    onActiveIndexChange(i);
+    onJump(hits[i].messageId);
+  }
+  function keydown(e: React.KeyboardEvent) {
+    if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (menu) setMenu(false);
+      else if (picker) apply(saved.current);
+      else onClose();
+    } else if (e.target === inputRef.current && hits.length) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        jump(activeIndex);
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        onActiveIndexChange((activeIndex + hits.length + (e.key === "ArrowDown" ? 1 : -1)) % hits.length);
       }
     }
-  };
-
+  }
   return (
     <div
       data-testid="message-search"
       role="search"
-      aria-busy={searching}
-      onKeyDown={handleKeyDown}
-      className="message-search flex max-h-[36vh] flex-shrink-0 flex-col overflow-y-auto border-b border-border bg-surface-raised px-4 py-2"
+      aria-busy={page === undefined}
+      onKeyDown={keydown}
+      className="message-search flex h-full min-h-0 flex-col overflow-hidden text-foreground"
     >
-      <div className="sticky top-0 z-10 flex items-center gap-2 bg-surface-raised">
-        <Search className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-        <Input
-          ref={inputRef}
-          data-testid="message-search-input"
-          value={query}
-          autoFocus
-          aria-label="搜索本会话消息"
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={() => { composing.current = false; }}
-          onBlur={() => { composing.current = false; }}
-          placeholder="搜索本会话消息（↑↓ 选择，回车跳转）"
-          onChange={(event) => {
-            onQueryChange(event.target.value);
+      <div className="flex h-10 shrink-0 items-center justify-between border-b bg-card px-3 text-sm font-semibold">
+        搜索聊天记录
+        <button data-testid="message-search-close" aria-label="关闭搜索" className="p-1" onClick={onClose}>
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="px-3">
+        <SearchLoad
+          account={account}
+          conversation={conversation}
+          page={page ?? previous}
+          menu={menu}
+          setMenu={setMenu}
+          onFinish={(date) => {
+            if (date && fromCalendar.current && kind === "date") apply(dayFilter(date));
+            fromCalendar.current = false;
+            onRetry();
           }}
-          className="h-7 flex-1 bg-card text-sm"
         />
-        {trimmedQuery.length > 0 && page !== null && (
-          <span
-            data-testid="message-search-count"
-            className="flex flex-shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground"
-          >
-            {searching ? (
-              <>
-                <Spinner className="size-3 text-primary" />
-                <span>搜索中...</span>
-              </>
-            ) : (
-              <>{page?.matchCount} 条匹配</>
-            )}
-          </span>
-        )}
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          data-testid="message-search-close"
-          aria-label="关闭搜索"
-          title="关闭搜索 (Esc)"
-          onClick={onClose}
-        >
-          <X className="h-3 w-3" />
-        </Button>
-      </div>
-
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span data-testid="message-search-coverage" className="text-2xs text-muted-foreground">
-          {searching ? "正在搜索本地消息..." : !page ? "本地搜索失败" :
-            coverageLabel ? "本地消息最早至 " + coverageLabel :
-              page.total ? "本地消息" : "当前会话还没有可搜索的消息"}
-        </span>
-        {page && <>
-          <Separator orientation="vertical" className="h-3" />
-          <span className="font-mono text-2xs text-muted-foreground">本地共 {page.total} 条</span>
-        </>}
-        {page === null && <Button type="button" size="xs" variant="outline" onClick={onRetry}>重试</Button>}
-        {page && (page.olderCursor ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="message-search-extend"
-            disabled={searchExtending || busy}
-            onClick={() => {
-              onExtendHistory?.();
-            }}
-          >
-            {searchExtending ? (
-              <>
-                <Spinner className="size-3 text-primary" />
-                <span>正在拉取更早消息...</span>
-              </>
-            ) : (
-              <>
-                <ChevronsDown className="h-3 w-3" />
-                <span>继续搜索更早消息</span>
-              </>
-            )}
-          </Button>
-        ) : (
-          <span data-testid="message-search-exhausted" className="text-2xs text-muted-foreground">
-            暂时没有更早的消息
-          </span>
-        ))}
-      </div>
-
-      {searchExtendError && page?.olderCursor && (
-        <div
-          data-testid="message-search-error"
-          role="alert"
-          className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-warning-border bg-warning-surface px-2 py-1 text-2xs text-warning"
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
-            <span className="truncate">拉取更早消息失败: {searchExtendError}</span>
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="message-search-retry"
-            disabled={searchExtending || busy}
-            onClick={() => {
-              onExtendHistory?.();
-            }}
-          >
-            <RefreshCw className="h-3 w-3" />
-            <span>重试</span>
-          </Button>
+        <div className="flex min-h-9 items-center gap-1 rounded-[10px] border bg-card px-1.5 text-sm shadow-xs focus-within:border-ring">
+          {kind && (
+            <button
+              className="flex shrink-0 items-center gap-1 rounded-full bg-surface-raised px-2 py-0.5 text-xs"
+              aria-label={"取消" + labels[kind] + "筛选"}
+              onClick={() => apply()}
+            >
+              {labels[kind]} <X className="size-3" />
+            </button>
+          )}
+          {kind === "media" ? (
+            <span className="text-xs text-muted-foreground">按时间浏览图片与视频</span>
+          ) : (
+            <input
+              autoFocus
+              ref={inputRef}
+              data-testid="message-search-input"
+              value={query}
+              aria-label="搜索本会话消息"
+              className="min-w-0 flex-1 px-1 outline-none"
+              placeholder={kind === "file" ? "搜索文件名" : "搜索聊天记录"}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={() => {
+                composing.current = false;
+              }}
+              onBlur={() => {
+                composing.current = false;
+              }}
+              onChange={(e) => onQueryChange(e.target.value)}
+            />
+          )}
+          {kind !== "media" && query && (
+            <button
+              aria-label="清除关键词"
+              onClick={() => {
+                onQueryChange("");
+                inputRef.current?.focus();
+              }}
+            >
+              <X className="size-4" />
+            </button>
+          )}
         </div>
-      )}
-
-      {trimmedQuery.length > 0 && page !== null && (
-        <ScrollArea className="mt-1.5 max-h-[min(18vh,13rem)] shrink-0 overflow-hidden rounded-lg border border-border bg-card">
-          <div ref={listRef} data-testid="message-search-results" className="flex flex-col p-1">
-            {searching ? (
-              <span className="flex items-center justify-center gap-1.5 px-2 py-3 text-2xs text-muted-foreground">
-                <Spinner className="size-3 text-primary" />
-                正在搜索最新输入...
-              </span>
-            ) : matches.length === 0 ? (
-              <span className="px-2 py-3 text-center text-2xs text-muted-foreground">
-                本地消息中没有匹配项
-              </span>
+        <div className="flex justify-between gap-1 whitespace-nowrap px-1 py-2.5 text-sm text-secondary-foreground">
+          {(Object.keys(labels) as SearchFilter["kind"][]).map((k) => (
+            <button
+              key={k}
+              aria-pressed={k === kind}
+              className="hover:text-primary aria-pressed:font-semibold aria-pressed:text-primary"
+              onClick={() => choose(k)}
+            >
+              {labels[k]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs">
+        {kind === "date" && filter && (
+          <>
+            {filter.start && (
+              <button className={smallButton + " mb-2"} onClick={() => choose("date")}>
+                {new Date(filter.start * 1000).toLocaleDateString("zh-CN", { dateStyle: "long" })} ▾
+              </button>
+            )}
+            {picker && (
+              <Calendar
+                filter={filter}
+                available={page?.days}
+                change={onFilter}
+                pick={apply}
+                load={() => {
+                  fromCalendar.current = true;
+                  setMenu(true);
+                }}
+              />
+            )}
+          </>
+        )}
+        {kind === "sender" && (
+          <SenderChoice
+            {...{ account, conversation, contactName }}
+            people={(page ?? previous)?.people}
+            uid={filter?.uid}
+            open={picker}
+            toggle={() => choose("sender")}
+            choose={(uid) => apply({ kind: "sender", uid })}
+          />
+        )}
+        {page === null ? (
+          <button onClick={onRetry}>本地搜索失败，重试</button>
+        ) : (
+          <div className="flex justify-between gap-1 text-2xs text-muted-foreground">
+            {browsing && (
+              <span data-testid="message-search-count">{page ? page.matchCount + " 条匹配" : "搜索中..."}</span>
+            )}
+            {page && <span>本地共 {page.total} 条</span>}
+          </div>
+        )}
+        {kind === "file" && !!page?.unknownFiles && <p>{page.unknownFiles} 个文件暂无文件名</p>}
+        {page && browsing && (
+          <div ref={list} data-testid="message-search-results">
+            {!hits.length && (
+              <p className="py-3 text-center text-muted-foreground">
+                {kind === "date" ? "当天未找到匹配消息" : "本地消息中没有匹配项"}
+              </p>
+            )}
+            {kind === "media" ? (
+              <Gallery {...{ account, conversation, hits, jump }} active={activeIndex} />
             ) : (
-              matches.map((match, matchIndex) => {
-                const snippet = buildSearchSnippet(match.text, highlightRanges(match.text, trimmedQuery));
-                const isActive = matchIndex === activeIndex;
-                return (
-                  <Button
-                    key={match.messageId}
-                    type="button"
-                    variant="ghost"
-                    data-testid="message-search-result"
-                    data-message-id={match.messageId}
-                    data-active={isActive}
-                    onClick={() => {
-                      onActiveIndexChange(matchIndex);
-                      onJump(match.messageId);
-                    }}
-                    className={cn(
-                      "h-auto w-full flex-col items-start gap-0.5 px-2 py-1.5 text-left whitespace-normal",
-                      isActive && "bg-muted"
-                    )}
-                  >
-                    <span className="flex w-full items-center gap-1.5 font-mono text-3xs text-muted-foreground">
-                      <span className="truncate font-sans">{match.sender}</span>
-                      <span>·</span>
-                      <span>{formatSmartTime(match.time)}</span>
-                    </span>
-                    <span className="line-clamp-2 w-full text-xs font-normal text-foreground">
-                      <MessagePreviewText text={snippet.text} ranges={snippet.ranges} />
-                    </span>
-                  </Button>
-                );
-              })
+              hits.map((hit, i) => (
+                <ResultRow
+                  key={hit.messageId}
+                  hit={hit}
+                  query={query}
+                  file={kind === "file"}
+                  active={activeIndex === i}
+                  onClick={() => jump(i)}
+                />
+              ))
             )}
           </div>
-        </ScrollArea>
-      )}
+        )}
+      </div>
       {page && (page.previous || page.next) && (
-        <div data-testid="message-search-results-limited" className="flex items-center justify-center gap-2 text-2xs">
-          <Button type="button" variant="ghost" size="xs" disabled={!page.previous}
-            onClick={() => onPageChange(page.previous)}>上一页</Button>
-          <span>{page.offset + 1}–{page.offset + matches.length} / {page.matchCount}</span>
-          <Button type="button" variant="ghost" size="xs" disabled={!page.next}
-            onClick={() => onPageChange(page.next)}>下一页</Button>
+        <div
+          data-testid="message-search-results-limited"
+          className="flex items-center justify-center gap-2 border-t py-2 text-2xs"
+        >
+          <button className={smallButton} disabled={!page.previous} onClick={() => onPageChange(page.previous)}>
+            上一页
+          </button>
+          <span>
+            {page.offset + 1}–{page.offset + hits.length} / {page.matchCount}
+          </span>
+          <button className={smallButton} disabled={!page.next} onClick={() => onPageChange(page.next)}>
+            下一页
+          </button>
         </div>
       )}
     </div>

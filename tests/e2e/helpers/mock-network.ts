@@ -103,6 +103,18 @@ export async function setupDeterministicMocks(
     saved.set(key, options.savedMessages?.[key] ?? payload.messages as WeiboMessage[]);
     cursors.set(key, payload.hasMore ? String(payload.nextCursor) : null);
   }
+  await page.route("**/api/weibo/search/load", route => {
+    const {conversationKey:key} = route.request().postDataJSON();
+    const older = options.historyMessagesMap?.[key.split(":")[1]];
+    const before = saved.get(key) ?? [];
+    const added = older?.messages as WeiboMessage[] | undefined;
+    const rows = [...new Map([...(added ?? []),...before].map(m=>[m.id,m])).values()];
+    saved.set(key,rows);
+    cursors.set(key,older?.hasMore ? String(older.nextCursor) : null);
+    const edge={cursor:String(rows[0]?.id),time:rows[0]?.time,head:String(rows.at(-1)?.id),connected:true};
+    return route.fulfill({contentType:"application/x-ndjson",
+      body: JSON.stringify({edge,added:rows.length-before.length,stopped:"budget"})+"\n"});
+  });
   await page.route("**/api/weibo/search", route => {
     const { accountId, conversationKey, query, cursor, revisionOnly } = route.request().postDataJSON();
     const rows = saved.get(conversationKey) ?? [];

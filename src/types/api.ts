@@ -95,7 +95,33 @@ export interface ConversationSearchCursor {
   messageId: string;
 }
 
+export interface SearchFilter {
+  kind: "file" | "media" | "date" | "sender";
+  uid?: string;
+  start?: number;
+  end?: number;
+  /** Consecutive local midnights for the displayed month, including next month's first day. */
+  days?: number[];
+}
+
+export interface SearchEdge {
+  cursor: string;
+  time: number;
+  head: string | null;
+  connected: boolean;
+}
+
+export interface SearchProgress {
+  edge: SearchEdge;
+  added: number;
+  stopped?: "earliest" | "stalled" | "crossed" | "budget" | "cancelled" | "limited" | "failed";
+}
+
 export interface ConversationSearchPage {
+  edge?: SearchEdge;
+  days?: number[];
+  people?: { uid: string; name: string }[];
+  unknownFiles?: number;
   revision: string;
   offset: number;
   previous: ConversationSearchCursor | null;
@@ -104,7 +130,8 @@ export interface ConversationSearchPage {
   earliest: number;
   olderCursor: string | null;
   matchCount: number;
-  hits: { messageId: string; time: number; sender: string; text: string }[];
+  hits: { messageId: string; time: number; sender: string; text: string;
+    filename?: string; bytes?: number; media?: "image" | "video"; preview?: string }[];
 }
 
 export interface SearchHit {

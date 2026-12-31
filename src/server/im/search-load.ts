@@ -1,0 +1,105 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { ConversationKey, SearchProgress } from "@/types/api";
+import { getDatabase } from "@/server/store/db";
+import { findRangeContaining } from "@/server/store/ranges";
+import { storedMessage } from "@/server/store/messages";
+import { WeiboApiError } from "@/server/weibo/errors";
+import type { ServerSession } from "@/server/weibo/session";
+import { fetchAndStorePage, visibleMessage } from "./history";
+import { searchEdge } from "./search-edge";
+import { searchRevision } from "./conversation-search";
+
+export type LoadGoal = "batch" | "all" | number;
+
+function canConfirm(session: ServerSession, key: ConversationKey, cursor: string) {
+  const edge = searchEdge(session.accountId, key);
+  if (!edge.connected || !edge.time || edge.cursor !== cursor || cursor === "0") return false;
+  const low = storedMessage(session.accountId, key, cursor);
+  return (
+    low &&
+    !low.summaryOnly &&
+    visibleMessage(low, session.ownUserId) &&
+    !getDatabase()
+      .prepare(`select 1 from messages where account_id=? and conversation_key=? and time>0 and time<? limit 1`)
+      .get(session.accountId, key, edge.time)
+  );
+}
+
+/** A bounded batch or a single user-initiated walk. Never persist a
+ * negative probe as coverage. The latest page can change independently. */
+export async function loadSearchHistory(
+  session: ServerSession,
+  key: ConversationKey,
+  goal: LoadGoal,
+  signal: AbortSignal,
+  publish: (page: SearchProgress) => void,
+  checkSession: () => void,
+) {
+  const account = session.accountId;
+  const isGroup = key.startsWith("group:");
+  const limit = isGroup ? 10 : 15;
+  let edge = searchEdge(account, key);
+  let cursor = edge.head ? edge.cursor : "0";
+  let added = 0;
+  let unknown = 0;
+  let probe: string | undefined;
+  const finish = (stopped: SearchProgress["stopped"]) => ({ edge, added, stopped });
+  try {
+    for (let n = 0; goal !== "batch" || n < limit; n++) {
+      signal.throwIfAborted();
+      checkSession();
+      if (typeof goal === "number" && cursor !== "0" && edge.time > 0 && edge.time < goal)
+        return finish("crossed");
+      const before = cursor;
+      const revision = searchRevision(account, key);
+      let count = 0;
+      const page = await fetchAndStorePage(session, {
+        id: key.split(":")[1],
+        isGroup,
+        conversationKey: key,
+        maxMid: before,
+        count: isGroup ? 50 : 20,
+        signal,
+        background: true,
+        countNew: (delta) => {
+          checkSession();
+          count = delta;
+        },
+      });
+      added += count;
+      edge = searchEdge(account, key);
+      if (page.minOrd === null) {
+        if (goal === "batch" || !canConfirm(session, key, before) || revision !== searchRevision(account, key))
+          return finish("stalled");
+        if (probe === revision) return finish("earliest");
+        probe = revision;
+        await delay(2000, undefined, { signal });
+        if (!canConfirm(session, key, before) || revision !== searchRevision(account, key))
+          return finish("stalled");
+        continue;
+      }
+      probe = undefined;
+      const chain = findRangeContaining(account, key, page.minOrd);
+      if (!chain || (before !== "0" && chain.minOrd >= BigInt(before))) return finish("stalled");
+      cursor = String(chain.minOrd);
+      const row = storedMessage(account, key, cursor);
+      edge = { ...edge, cursor, time: row && !row.summaryOnly ? row.time : 0 };
+      publish({ edge, added });
+      if (typeof goal === "number") {
+        unknown = edge.time > 0 ? 0 : unknown + 1;
+        if (unknown >= limit) return finish("stalled");
+      }
+    }
+    return finish("budget");
+  } catch (error) {
+    return finish(
+      signal.aborted
+        ? "cancelled"
+        : error instanceof WeiboApiError &&
+            (error.statusCode === 429 ||
+              /429|403|1002[234]|RATE_LIMITED/.test(error.errorCode + " " + error.message))
+          ? "limited"
+          : "failed",
+    );
+  }
+}

@@ -94,7 +94,6 @@ export default function Home() {
     locateQuote,
     loadHistory,
     retryPollGap,
-    extendSearch,
     reconcileSearchWindow,
     markCurrentConversationAsRead,
     readBlockedReason,
@@ -302,7 +301,6 @@ export default function Home() {
       jumpToMessageId={messageJump?.key === selectedKey ? messageJump.messageId : undefined}
       onMessageJump={handleMessageJump}
       onLoadHistory={loadHistory}
-      onExtendHistory={extendSearch}
       reconcileSearchWindow={reconcileSearchWindow}
       onSaveDesktopReminder={saveDesktopReminder}
       onBannerFilterSaved={bannerFilterSaved}
@@ -317,6 +315,7 @@ export default function Home() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
+        pauseSearch={!!favorites.list || !!favorites.visit?.archived}
         accountId={accountId}
         scale={scale}
         key={accountId}

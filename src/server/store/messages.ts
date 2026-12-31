@@ -37,7 +37,7 @@ export interface MessageUpsert {
   quoteSourceId?: string;
 }
 
-const SELECT_COLUMNS =
+export const SELECT_COLUMNS =
   `message_id, message_ord, time, raw_json, original_json, ${projectedQuoteColumn}, preserved_text, preserved_image, is_recalled, summary_only`;
 
 interface RawMessageRecord {
@@ -57,7 +57,7 @@ export interface RawSearchRecord extends RawMessageRecord {
   conversation_key: string;
 }
 
-function toStoredRow(record: RawMessageRecord): StoredMessageRow {
+export function toStoredRow(record: RawMessageRecord): StoredMessageRow {
   return {
     summaryOnly: Boolean(record.summary_only),
     messageId: record.message_id,

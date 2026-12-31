@@ -83,7 +83,7 @@ it("migrates v20, persists a pending claim as unknown and never replays it", asy
   }, selection);
   getDatabase().exec("drop trigger support_deleted; drop table support_replies; alter table messages drop column from_history; update schema_version set version=20");
   resetStoreForTests();
-  expect(currentSchemaVersion()).toBe(21);
+  expect(currentSchemaVersion()).toBe(22);
   expect(getSessionSelection("prior")).toEqual(selection);
   expect(await submit("inspect")).toBeNull();
   upsertMessages(target.accountId, target.conversationKey, [toUpsert(raw)], 100);

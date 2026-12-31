@@ -260,6 +260,7 @@ export async function fetchAndStorePage(
     count: number;
     background?: boolean;
     commitPage?: (page: PageOutcome) => void;
+    countNew?: (count: number) => void;
     probe?: boolean;
     signal?: AbortSignal;
   }
@@ -321,6 +322,12 @@ export async function fetchAndStorePage(
   const scope = messagesScope(session.accountId, params.conversationKey);
   const now = Date.now();
   runInTransaction(() => {
+    if (params.countNew) {
+      const seen = getDatabase().prepare(`select 1 from messages where account_id=? and conversation_key=?
+        and message_id=? and summary_only=0`);
+      params.countNew(new Set(upserts.filter(r => !seen.get(session.accountId,params.conversationKey,r.messageId))
+        .map(r => r.messageId)).size);
+    }
     upsertMessages(session.accountId, params.conversationKey, upserts, Math.floor(now / 1000));
     if (incoming) mergeRange(session.accountId, params.conversationKey, incoming);
     if (!params.probe) recordPage(session.accountId, params.conversationKey, params.maxMid,

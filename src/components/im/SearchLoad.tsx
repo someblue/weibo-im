@@ -1,0 +1,207 @@
+import { useContext, useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import type { ConversationSearchPage, SearchProgress } from "@/types/api";
+import { localDate, priorMonth } from "@/domain/im/search-calendar";
+import { startSearchLoad, type Goal } from "@/client/im/load-search";
+import { SearchSlot } from "./SearchSlot";
+
+export const smallButton =
+  "inline-flex items-center justify-center rounded-lg border bg-card px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-60";
+export function SearchLoad({
+  account,
+  conversation,
+  page,
+  menu,
+  setMenu,
+  onFinish,
+}: {
+  account: string;
+  conversation: string;
+  page?: ConversationSearchPage | null;
+  menu: boolean;
+  setMenu: (open: boolean) => void;
+  onFinish: (day?: Date) => void;
+}) {
+  const paused = useContext(SearchSlot)?.paused;
+  const [target, setTarget] = useState<string>();
+  const [progress, setProgress] = useState<SearchProgress>();
+  const [notice, setNotice] = useState("");
+  const [retry, setRetry] = useState<Goal>();
+  const [stopping, setStopping] = useState(false);
+  const job = useRef<ReturnType<typeof startSearchLoad> | null>(null);
+  const running = !!progress && !progress.stopped;
+  const edge = running ? progress.edge : page?.edge;
+  const time = edge?.time ?? page?.earliest ?? 0;
+  const day = time ? new Date(time * 1000) : null;
+  const terminal =
+    progress?.stopped === "earliest" &&
+    day &&
+    edge?.connected &&
+    progress.edge.cursor === edge.cursor &&
+    progress.edge.head === edge.head &&
+    progress.edge.time === time;
+  const group = conversation.startsWith("group:");
+  const base = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (paused) job.current?.cancel();
+    return () => {
+      job.current?.cancel(true);
+    };
+  }, [paused]);
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(""), 4500);
+    return () => window.clearTimeout(id);
+  }, [notice]);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (e: PointerEvent) => {
+      if (!base.current?.contains(e.target as Node)) setMenu(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [menu, setMenu]);
+  function start(goal: Goal) {
+    if (job.current || paused) return;
+    setMenu(false);
+    setRetry(undefined);
+    setStopping(false);
+    setNotice("");
+    const begin: SearchProgress = { edge: edge ?? { time, cursor: "0", connected: false, head: null }, added: 0 };
+    setProgress(begin);
+    const task = startSearchLoad(account, conversation, goal, setProgress);
+    job.current = task;
+    void task.done
+      .then((p) => {
+        if (job.current !== task) return;
+        if (p.stopped === "limited" || p.stopped === "failed" || p.stopped === "stalled") {
+          setRetry(goal);
+          setNotice(
+            p.stopped === "limited"
+              ? "请求太频繁，请稍后继续"
+              : p.stopped === "stalled"
+                ? "暂未取到更早消息"
+                : "加载中断，已保存 " + p.added + " 条",
+          );
+        } else if (p.stopped !== "earliest") {
+          setNotice(
+            p.stopped === "cancelled" ? "已取消，已保存 " + p.added + " 条" : "本次新增 " + p.added + " 条",
+          );
+        }
+        onFinish(
+          typeof goal === "number" && (p.stopped === "crossed" || p.stopped === "earliest")
+            ? new Date(goal * 1000)
+            : undefined,
+        );
+      })
+      .catch(() => {
+        setProgress(undefined);
+        setRetry(goal);
+        setNotice("加载中断，请重试");
+        onFinish();
+      })
+      .finally(() => {
+        job.current = null;
+      });
+  }
+  const today = localDate(new Date());
+  const date = target ?? localDate(priorMonth(day ?? new Date()));
+  return (
+    <div ref={base} className="relative">
+      <div className="flex h-12 items-center justify-between gap-1 whitespace-nowrap text-xs">
+        <span data-testid="message-search-coverage" className="text-secondary-foreground">
+          {terminal
+            ? "已加载到最早消息 " + day.toLocaleDateString("zh-CN", { dateStyle: "long" })
+            : !page && !running
+              ? "读取中…"
+              : day
+                ? (edge && !edge.head ? "本机最早 " : "已加载到 ") + localDate(day)
+                : page?.total
+                  ? "时间未知"
+                  : "本机暂无消息"}
+        </span>
+        {terminal ? (
+          <button className={smallButton} onClick={() => start("all")}>
+            再查一次
+          </button>
+        ) : (
+          <div className="flex rounded-lg border bg-card font-medium">
+            <button
+              disabled={running}
+              data-testid={retry !== undefined ? "message-search-retry" : "message-search-extend"}
+              className="rounded-l-lg px-2 py-1 hover:bg-muted disabled:opacity-60"
+              onClick={() => start(retry ?? "batch")}
+            >
+              {retry !== undefined ? "重试" : group ? "往前加载 500 条" : "往前加载 300 条"}
+            </button>
+            <button
+              disabled={running}
+              className="rounded-r-lg border-l px-1.5 hover:bg-muted"
+              aria-label="更多加载方式"
+              aria-expanded={menu}
+              onClick={() => {
+                setTarget(undefined);
+                setMenu(!menu);
+              }}
+            >
+              <ChevronDown className="size-4" />
+            </button>
+          </div>
+        )}
+      </div>
+      {menu && (
+        <div className="absolute right-0 top-11 z-20 max-w-full rounded-lg border bg-card p-2 text-xs shadow-md">
+          <div className="flex flex-wrap items-center gap-1 pb-2">
+            <label htmlFor="load-target">加载到指定日期：</label>
+            <input
+              id="load-target"
+              className="min-w-0 rounded-md border p-1"
+              type="date"
+              max={today}
+              value={date}
+              onChange={(e) => setTarget(e.target.value)}
+            />
+            <button
+              className="rounded-md bg-primary px-2 py-1 text-primary-foreground"
+              disabled={!date || date > today}
+              onClick={() => start(new Date(date + "T00:00:00").getTime() / 1000)}
+            >
+              确认
+            </button>
+          </div>
+          <button className="w-full border-t px-1 pt-2 text-left hover:text-primary" onClick={() => start("all")}>
+            加载完整历史消息
+          </button>
+        </div>
+      )}
+      {running && (
+        <div className="mb-2 text-2xs" role="status">
+          <div className="flex items-center justify-between">
+            已新增 {progress.added} 条{day && " · 已拉到 " + (day.getMonth() + 1) + " 月 " + day.getDate() + " 日"}
+            <button
+              className={smallButton}
+              disabled={stopping}
+              onClick={() => {
+                setStopping(true);
+                job.current?.cancel();
+              }}
+            >
+              {stopping ? "正在停止" : "取消"}
+            </button>
+          </div>
+          <div role="progressbar" aria-label="加载历史消息" className="mt-1 h-0.5 rounded bg-muted">
+            <div className="ml-[28%] h-full w-1/3 animate-pulse bg-primary" />
+          </div>
+        </div>
+      )}
+      {notice && (
+        <div
+          role="status"
+          className="absolute right-0 top-24 z-10 rounded-lg border bg-card p-2 text-xs shadow-sm"
+        >
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}

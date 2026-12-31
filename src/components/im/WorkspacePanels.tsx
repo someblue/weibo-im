@@ -1,5 +1,6 @@
 "use client";
 
+import { SearchSlot } from "./SearchSlot";
 import type { WeiboContact } from "@/types/im";
 
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
@@ -83,13 +84,16 @@ type WorkspacePanelsProps = {
   scale: number;
   contacts: WeiboContact[];
   conversations: ReactNode;
+  pauseSearch?: boolean;
   children: ReactNode;
   conversationKey: ConversationKey | null;
   conversationName: string | null;
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ accountId, scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ pauseSearch=false, accountId, scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+  const [searchOpen,setSearchOpen] = useState(false);
+  const [target,setTarget] = useState<HTMLElement | null>(null);
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -103,8 +107,9 @@ export default function WorkspacePanels({ accountId, scale, contacts, conversati
   const messageMin = Math.round(MESSAGE_MIN_WIDTH * factor);
   const agentMin = Math.round(AGENT_MIN_WIDTH * factor);
   const contactsMin = Math.round(CONTACT_WIDTH.min * factor);
-  const workspaceMin = agentOpen ? messageMin + agentMin + 4 : messageMin + Math.round(40 * factor);
-  const compact = agentOpen && width < contactsMin + workspaceMin + 2;
+  const searchWidth = Math.min(width-messageMin-5,Math.round(380*scale/100),480);
+  const workspaceMin = searchOpen ? messageMin+searchWidth+4 : agentOpen ? messageMin + agentMin + 4 : messageMin + Math.round(40 * factor);
+  const compact = (searchOpen || agentOpen) && width < contactsMin + workspaceMin + 2;
   const maxContacts = compact ? 0 : Math.max(0, Math.min(CONTACT_WIDTH.max, width - workspaceMin - 1));
 
   useLayoutEffect(() => {
@@ -117,10 +122,10 @@ export default function WorkspacePanels({ accountId, scale, contacts, conversati
   useLayoutEffect(() => {
     const frame = requestAnimationFrame(() => {
       contactsPanel.current?.resize(Math.min(maxContacts, storedWidth(CONTACT_WIDTH)));
-      agentPanel.current?.resize(storedWidth(AGENT_WIDTH) + "%");
+      agentPanel.current?.resize(searchOpen ? 0 : storedWidth(AGENT_WIDTH) + "%");
     });
     return () => cancelAnimationFrame(frame);
-  }, [maxContacts, scale, agentOpen, contactsPanel, agentPanel]);
+  }, [maxContacts, scale, agentOpen, searchOpen, contactsPanel, agentPanel]);
 
   function toggleAgent() {
     if (!agentOpen) setAgentWidth(storedWidth(AGENT_WIDTH));
@@ -176,37 +181,42 @@ export default function WorkspacePanels({ accountId, scale, contacts, conversati
           className="min-w-0 flex-1"
           onLayoutChanged={(layout, { isUserInteraction }) => {
             const width = layout["agent-side-panel"];
-            if (isUserInteraction && typeof width === "number") saveSetting(AGENT_WIDTH.key, width.toFixed(2));
+            if (!searchOpen && isUserInteraction && typeof width === "number") saveSetting(AGENT_WIDTH.key, width.toFixed(2));
           }}
         >
           <ResizablePanel id="im-main-panel" minSize={messageMin} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
-            {children}
+            <SearchSlot.Provider value={{target,setOpen:setSearchOpen,paused:pauseSearch}}>
+              {children}
+            </SearchSlot.Provider>
           </ResizablePanel>
           {agentOpen && (
             <>
               <WorkspaceHandle
                 panel={agentPanel}
+                disabled={searchOpen}
                 side="agent"
                 withHandle
                 id="agent-panel-resize-handle"
                 aria-label="调整 Agent 面板宽度"
-                className="z-10 w-1 after:w-3 hover:bg-primary/40 focus-visible:bg-primary"
+                className={searchOpen ? "hidden" : "z-10 w-1 after:w-3 hover:bg-primary/40 focus-visible:bg-primary"}
               />
               <ResizablePanel
                 id="agent-side-panel"
                 panelRef={agentPanel}
                 defaultSize={`${agentWidth}%`}
-                minSize={agentMin}
-                maxSize={`${AGENT_WIDTH.max}%`}
+                minSize={searchOpen ? 0 : agentMin}
+                maxSize={searchOpen ? 0 : `${AGENT_WIDTH.max}%`}
                 className="flex min-w-0"
                 style={PANEL_STYLE}
               >
-                {agent}
+                <div hidden={searchOpen} className="flex w-full">{agent}</div>
               </ResizablePanel>
             </>
           )}
         </ResizablePanelGroup>
-        {!agentOpen && agent}
+        {!agentOpen && <div hidden={searchOpen} className="flex">{agent}</div>}
+        <aside ref={setTarget} hidden={!searchOpen} style={{width:searchWidth+4}}
+          className="min-h-0 shrink-0 border-l-4 border-border bg-background" />
       </ResizablePanel>
     </ResizablePanelGroup>
   );

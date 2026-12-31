@@ -61,6 +61,8 @@ import {
   type CurrentUserSummary,
   type MessagePresentation,
 } from "./MessageBubble";
+import type { SearchFilter } from "@/types/api";
+import { SearchPortal } from "./SearchSlot";
 import { MessageSearch } from "./MessageSearch";
 import { timelineMessages, timelineWindow, useTimeline, type ReconcileSearchWindow, type WindowMove } from "@/client/im/useTimeline";
 import { QuoteFeedback, useQuoteLookup, type LocateQuote } from "./QuoteLookup";
@@ -228,7 +230,6 @@ interface MessagePaneProps {
   searchExtending?: boolean;
   /** Why the last extension stopped early; the pages fetched before it are kept. */
   searchExtendError?: string | null;
-  onExtendHistory?: (cursor: string, refresh: () => void) => void;
 }
 
 export const MessagePane = React.memo(function MessagePane({
@@ -263,8 +264,6 @@ export const MessagePane = React.memo(function MessagePane({
   onMessageJump, favoritePage, favoriteBar, endFavorite, stars, changeFavorite,
   currentUser,
   searchExtending = false,
-  searchExtendError = null,
-  onExtendHistory,
 }: MessagePaneProps) {
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const timeline = useTimeline(accountId, conversationKey, live, tailHasOlder, reconcileSearchWindow, filter, verifyHistoryMoves, favoritePage?.page);
@@ -298,8 +297,10 @@ export const MessagePane = React.memo(function MessagePane({
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const filterKey = JSON.stringify(filter ?? null);
-  const search = useConversationSearch(accountId, conversationKey, searchOpen, searchQuery, filterKey);
+  const [selection,setSelection] = useState<SearchFilter>();
+  const term = selection?.kind === "media" ? "" : searchQuery;
+  const filterKey = JSON.stringify([filter,selection]);
+  const search = useConversationSearch(accountId, conversationKey, searchOpen, term, filterKey, selection);
   const { setCursor, refresh: refreshSearch } = search;
   const searchJump = useRef<AbortController | null>(null);
   // A background revision can change a neighbour while a jump is in flight.
@@ -388,7 +389,7 @@ export const MessagePane = React.memo(function MessagePane({
     dismissedJumpKey !== conversationKey &&
     messages.length > 0;
 
-  const highlightQuery = searchOpen && search.page ? searchQuery.trim() : undefined;
+  const highlightQuery = searchOpen && search.page ? term.trim() : undefined;
   const renderEndMessageId = renderWindowState.conversationKey === conversationKey
     ? renderWindowState.endMessageId
     : null;
@@ -1244,6 +1245,7 @@ export const MessagePane = React.memo(function MessagePane({
   const handleCloseSearch = useCallback(() => {
     setReveal(current => current?.reason === "search-result" ? null : current);
     setSearchOpen(false);
+    setSelection(undefined);
     setSearchQuery("");
     searchJump.current?.abort();
     setCursor(null);
@@ -1611,32 +1613,34 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
 
-      {searchOpen && (
-        <MessageSearch
-          page={search.page}
-          onPageChange={cursor => {
-            searchJump.current?.abort();
-            setActiveMatchIndex(0);
-            setCursor(cursor);
-          }}
-          onRetry={refreshSearch}
-          query={searchQuery}
-          activeIndex={Math.min(activeMatchIndex, Math.max(0, (search.page?.hits.length ?? 0) - 1))}
-          searchExtending={searchExtending}
-          searchExtendError={searchExtendError}
-          busy={loading || tailLoading || loadingHistory}
-          inputRef={searchInputRef}
-          onQueryChange={handleQueryChange}
-          onActiveIndexChange={setActiveMatchIndex}
-          onJump={handleJumpToMatch}
-          onExtendHistory={onExtendHistory ? () => {
-            if (loadingHistory || searchExtending || !search.page?.olderCursor) return;
-            advanceScrollIntent("search-extension");
-            captureReadingAnchor("page");
-            onExtendHistory(search.page.olderCursor, refreshSearch);
-          } : undefined}
-          onClose={handleCloseSearch}
-        />
+      {searchOpen && conversationKey && (
+        <SearchPortal>
+          <MessageSearch
+            account={accountId}
+            conversation={conversationKey}
+            contactName={contact?.user.name}
+            page={search.page}
+            previous={search.previous}
+            filter={selection}
+            onFilter={value => {
+              setSelection(value);
+              handleQueryChange(searchQuery);
+            }}
+            onPageChange={cursor => {
+              searchJump.current?.abort();
+              setActiveMatchIndex(0);
+              setCursor(cursor);
+            }}
+            onRetry={refreshSearch}
+            query={searchQuery}
+            activeIndex={Math.min(activeMatchIndex, Math.max(0, (search.page?.hits.length ?? 0) - 1))}
+            inputRef={searchInputRef}
+            onQueryChange={handleQueryChange}
+            onActiveIndexChange={setActiveMatchIndex}
+            onJump={handleJumpToMatch}
+            onClose={handleCloseSearch}
+          />
+        </SearchPortal>
       )}
 
       {readError && (

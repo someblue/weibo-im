@@ -47,7 +47,8 @@ impl DesktopRuntime {
     pub fn start(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let data = app.path().app_data_dir()?;
         fs::create_dir_all(&data)?;
-        crate::desktop_log::prepare_directory(&data)?;
+        // A relocated profile is valid. Only the startup lock and application
+        // data are required here. Optional diagnostics start after reservation.
         // Serialize the gap between releasing the port reservation and Node taking it.
         // Keep the lock file in place so all launches lock the same inode.
         let _startup_lock = lock_startup(&data)?;

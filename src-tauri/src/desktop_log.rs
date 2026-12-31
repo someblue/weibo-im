@@ -313,7 +313,7 @@ fn quarantine(dir: &Path, path: &Path) -> io::Result<()> {
     fs::rename(path, legacy.join(uuid::Uuid::new_v4().to_string()))
 }
 
-pub fn prepare_directory(dir: &Path) -> io::Result<()> {
+fn prepare_directory(dir: &Path) -> io::Result<()> {
     checked(dir, true)?;
     // Preserve the host's existing Windows profile DACL. A writable profile
     // need not grant WRITE_DAC. Only the log files and legacy directory get a DACL.
@@ -324,6 +324,17 @@ pub fn prepare_directory(dir: &Path) -> io::Result<()> {
 
 fn rotate(dir: &Path) -> io::Result<File> {
     prepare_directory(dir)?;
+    // Never follow links below the profile, even for an existing quarantine.
+    let legacy = dir.join("legacy-logs");
+    match checked(&legacy, true) {
+        Ok(_) => {
+            for entry in fs::read_dir(&legacy)? {
+                checked(&entry?.path(), false)?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     for name in [PREVIOUS, CURRENT] {
         let path = dir.join(name);
         let meta = match checked(&path, false) {
@@ -366,6 +377,7 @@ impl Writer {
     }
 
     fn verify(&self) -> io::Result<()> {
+        checked(&self.dir, true)?;
         let path = self.dir.join(CURRENT);
         let file = self.file.as_ref().ok_or_else(invalid)?;
         #[cfg(windows)]
@@ -459,9 +471,12 @@ impl Log {
         } else {
             "dev"
         };
+        // Resolve only the user-selected profile root. Pin the destination
+        // for rotation, tail reads and reveal, never canonicalize a log entry.
+        let dir = dir.canonicalize()?;
         let mut writer = Writer {
-            dir: dir.into(),
-            file: Some(rotate(dir)?),
+            file: Some(rotate(&dir)?),
+            dir,
             size: 0,
             build: build.into(),
         };
@@ -477,7 +492,7 @@ impl Log {
         f(&mut w).map_err(|_| {
             w.file.take();
             let path = w.dir.join(CURRENT);
-            if checked(&path, false).is_ok() {
+            if checked(&w.dir, true).is_ok() && checked(&path, false).is_ok() {
                 let _ = quarantine(&w.dir, &path);
             }
             "missing"
@@ -688,6 +703,73 @@ mod tests {
         fs::write(dir.path().join(CURRENT), "中文私信").unwrap();
         assert!(log.tail().is_err());
         assert!(!dir.path().join(CURRENT).exists());
+    }
+
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+
+    #[test]
+    fn relocated_profile_is_resolved_once_and_rotates_inside_its_target() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("real profile");
+        let profile = root.path().join("relocated");
+        fs::create_dir(&target).unwrap();
+        link_directory(&target, &profile);
+        for name in [CURRENT, PREVIOUS] {
+            fs::write(target.join(name), "old log").unwrap();
+        }
+        let log = Log::open(&profile, "").unwrap();
+        log.record(Event::ServiceReady).unwrap();
+        let tail = log.tail().unwrap();
+        assert!(tail.contains("service_ready") && !tail.contains("old log"));
+        assert_eq!(fs::read_dir(target.join("legacy-logs")).unwrap().count(), 2);
+        assert_eq!(log.0.lock().unwrap().dir, target.canonicalize().unwrap());
+        drop(log);
+        let reopened = Log::open(&profile, "").unwrap();
+        assert_eq!(fs::read_to_string(target.join(PREVIOUS)).unwrap(), tail);
+        assert!(!reopened.tail().unwrap().contains("service_ready"));
+    }
+
+    #[test]
+    fn inner_links_disable_only_diagnostics_without_touching_the_target() {
+        for name in [CURRENT, PREVIOUS, "legacy-logs"] {
+            let root = tempfile::tempdir().unwrap();
+            let target = root.path().join("sibling");
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("untouched"), "private").unwrap();
+            link_directory(&target, &root.path().join(name));
+            let log = Log::open(root.path(), "").ok();
+            assert!(log.is_none());
+            drain(Cursor::new(b"raw private output\n"), log);
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_to_string(target.join("untouched")).unwrap(),
+                "private"
+            );
+        }
+    }
+
+    #[test]
+    fn quarantined_hard_links_disable_logging_without_changing_linked_data() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("unrelated");
+        fs::write(&target, "private").unwrap();
+        let legacy = root.path().join("legacy-logs");
+        fs::create_dir(&legacy).unwrap();
+        fs::hard_link(&target, legacy.join("old")).unwrap();
+        assert!(Log::open(root.path(), "").is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "private");
     }
 
     #[cfg(unix)]

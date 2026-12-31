@@ -291,7 +291,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         {quoteFeedback}
         {supportAccount && presentation.kind === "chat" && !isSelf && isDesktopApp() &&
           conversationKey.startsWith("group:") && bodyText.includes(VERSION_QUESTION) &&
-          <SupportVersionCard key={supportAccount + conversationKey + "/" + getMessageId(message)}
+          <SupportVersionCard key={JSON.stringify([supportAccount, conversationKey, getMessageId(message), currentUser?.screen_name || currentUser?.name])}
             accountId={supportAccount} conversationKey={conversationKey as `group:${string}`} askMid={getMessageId(message)} />}
         {onLike && !!actions.reactions.length && <MessageReactions actions={actions} />}
         {actions.failed && actions.canPick && <span role="alert" className="text-xs text-destructive">回应未确认

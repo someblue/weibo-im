@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { LOG_NAME, type Action, type Inquiry, type SupportCard } from "@/domain/im/support";
+import { registry } from "@/server/accounts/registry";
 import { appVersion, system } from "@/server/desktop-version";
 import { getDatabase } from "@/server/store/db";
 import { claim, finish, markBusy, status } from "@/server/store/support-replies";
@@ -17,19 +18,34 @@ export interface SupportRequest {
   text: string | null;
 }
 
-// A preview belongs to one credential epoch. Never return the credential to the WebView.
-const credentialTag = (cookie: string) => createHash("sha256").update(cookie).digest("hex");
-let identity: { account: string; tag: string; id: string; name: string; checked: number } | undefined;
+// A -> B -> A must invalidate A's old buttons even when its cookie didn't change.
+// The registry name is an invalidation hint, never a substitute for a verified profile.
+function currentIdentity(accountId: string) {
+  const session = sessionForAccount(accountId);
+  const accounts = process.env.WEIBO_DESKTOP_KEY ? registry() : undefined;
+  const row = accounts?.current();
+  if (accounts && row?.uid !== session.ownUserId) throw new InvalidParamsError("Account changed");
+  const tag = createHash("sha256").update(JSON.stringify([
+    session.accountId, session.cookie, accounts?.viewToken(), row?.revision, row?.generation,
+  ])).digest("hex");
+  return { tag, session, row };
+}
+
+let identity: { tag: string; id: string; name: string; checked: number } | undefined;
 async function identify(q: Inquiry) {
-  const session = sessionForAccount(q.accountId);
-  const tag = credentialTag(session.cookie);
-  if (identity?.tag === tag && identity.account === session.accountId && Date.now() - identity.checked < 300000) {
+  const { tag, session, row } = currentIdentity(q.accountId);
+  if (identity?.tag === tag && (!row?.name || row.name === identity.name) && Date.now() - identity.checked < 300000) {
     return identity;
   }
   const profile = await fetchAccountProfile(session);
-  if (sessionForAccount(q.accountId).cookie !== session.cookie) throw new InvalidParamsError("Account changed");
-  if (identity?.tag !== tag || identity.account !== session.accountId || identity.name !== profile.screen_name) {
-    identity = { account: session.accountId, tag, name: profile.screen_name, id: randomUUID(), checked: Date.now() };
+  const current = currentIdentity(q.accountId);
+  const name = profile.screen_name || profile.name;
+  if (current.tag !== tag || (current.row?.name !== row?.name && current.row?.name !== name)) {
+    throw new InvalidParamsError("Account changed");
+  }
+  if (row && row.name !== name) registry().observe(row, "ok", name);
+  if (identity?.tag !== tag || identity.name !== name) {
+    identity = { tag, name, id: randomUUID(), checked: Date.now() };
   } else identity.checked = Date.now();
   return identity;
 }
@@ -50,9 +66,9 @@ export async function supportReply(
   const person = await identify(q);
   if (action !== "inspect" && q.session !== person.id) return null;
   const eligible = () => {
-    const session = sessionForAccount(q.accountId);
+    const { session, tag, row } = currentIdentity(q.accountId);
     const current = source(q);
-    return current && credentialTag(session.cookie) === person.tag &&
+    return current && tag === person.tag && (!row?.name || row.name === person.name) &&
       supportQuestion(current, q, session.ownUserId, person.name, allowed);
   };
   if (!eligible()) return null;

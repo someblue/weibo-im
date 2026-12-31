@@ -18,7 +18,7 @@ function request(target: Inquiry, action: Action, attempt: number, snapshot?: st
 
 export function SupportVersionCard({ accountId, conversationKey, askMid }: Target) {
   const [card, setCard] = useState<SupportCard | null>(null);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<Preview | null>();
   const [expanded, setExpanded] = useState(false);
   const [supplement, setSupplement] = useState(false);
   const [pending, setPending] = useState<Action | null>(null);
@@ -97,11 +97,11 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
         action, card.attempt, action === "both" || action === "log" ? preview?.id : undefined, retry);
       setCard(result);
       setExpanded(false);
-      setPreview(null);
+      setPreview(undefined);
       setSupplement(false);
       if (result && !delivered(result.log)) setRefresh(n => n + 1);
     } catch (cause) {
-      setPreview(null);
+      setPreview(undefined);
       setExpanded(false);
       setNeedsCheck(cause !== "unsafe" && cause !== "expired");
       setError(cause === "unsafe" ? "日志检查未通过，未发送日志。" + (sent ? "" : "可单独发送版本信息。")
@@ -139,7 +139,7 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
             {preview && <button type="button" aria-expanded={expanded} className={link}
               onClick={() => setExpanded(!expanded)}>{expanded ? "收起全文" : "查看全文 ›"}</button>}</div>
           {preview ? <p className="mt-1">最近 {preview.text.split("\n").length - 1} 行 · {new TextEncoder().encode(preview.text).length.toLocaleString("zh-CN")} 字节</p>
-            : <p>暂无可发送的日志。<button type="button" className={link} disabled={busy} onClick={() => setRefresh(n => n + 1)}>重新读取</button></p>}
+            : preview === undefined ? <p>正在读取日志…</p> : <p>本次日志暂不可用。{!sent && "可单独发送版本信息。"}<button type="button" className={link} disabled={busy} onClick={() => setRefresh(n => n + 1)}>重新读取</button></p>}
           <p className="mt-1 leading-relaxed text-muted-foreground">包含运行时间、版本和故障记录，可能涉及其他登录时段。</p>
           {expanded && preview && <><p className="mt-2">{LOG_NAME}</p>
             <pre tabIndex={0} className="mt-1 max-h-40 select-text overflow-auto rounded-lg bg-muted p-2 whitespace-pre-wrap wrap-anywhere">{preview.text}</pre></>}

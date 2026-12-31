@@ -50,8 +50,8 @@ function attachmentReader(account: string, key: string) {
     // Only the registered name and size are needed. Do not open paths or probe the network.
     const local = download.get(account, key, id, segment.url);
     const label = segment.label.trim();
-    const original = file?.name || (/^[^/\\\r\n]+\.[a-z0-9]{1,12}$/i.test(label) ? label : null);
-    const name = local?.filename || original;
+    const original = (/^[^/\\\r\n]+\.[a-z0-9]{1,12}$/i.test(label) ? label : null) || file?.name;
+    const name = local?.filename || file?.name || original;
     const bytes =
       local?.byte_length ??
       (file?.digest

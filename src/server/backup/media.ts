@@ -317,7 +317,13 @@ export async function readMedia(
     return previous || undefined;
   }
   const url = media.kind === "file" ? media.url : weiboFileUrl(media.fid);
-  const existing = getDownloadedFile(record.id, url, db, session.accountId);
+  // Downloaded files used to have only an account owner. The same message
+  // number and URL can occur in two threads. Never export another thread's
+  // saved name or turn it into an apparently trusted imported attachment.
+  const scope = db.prepare(`select conversation_key from search_download_scope
+    where account_id=? and message_id=? and attachment_url=?`).get(session.accountId, record.id, url);
+  const existing = scope && scope.conversation_key !== thread ? null :
+    getDownloadedFile(record.id, url, db, session.accountId);
   if (
     !existing &&
     db
@@ -339,7 +345,9 @@ export async function readMedia(
       return {
         bytes,
         mime: existing.contentType,
-        name: existing.filename.replace(/[\\:]/g, "_"),
+        // Keep the original bytes of account-owned legacy attachments,
+        // without guessing which conversation supplied their local name.
+        name: scope ? existing.filename.replace(/[\\:]/g, "_") : "",
         quality: "original",
       };
   }

@@ -12,6 +12,9 @@ import { messageBody } from "@/server/backup/protocol";
 import { hash } from "@/server/backup/media";
 import { mergeArchive } from "@/server/backup/merge";
 import { appendChunk, cancel, commit, findJob, preview, startExport, startImport, status } from "@/server/backup/jobs";
+import { searchConversation } from "@/server/im/conversation-search";
+import { closeSearchWorker } from "@/server/store/search-worker";
+import { toUpsert } from "@/server/im/history";
 import { historyPage, offlineResource } from "@/server/backup/history";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
 import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
@@ -90,6 +93,41 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it.each(["both", "removed", "legacy"])("does not move local names across threads during offline exchange (%s)", async mode => {
+    const group = "group:202";
+    const filename = "私聊专用.pdf", localPath = path.join(root, filename);
+    const url = (await import("@/domain/im/message")).weiboFileUrl("889");
+    const row = toUpsert({id: a, time: 100, text: "原名.pdf", media_type: 5, fids: ["889"], from_uid: "202"});
+    for (const thread of [key, group]) upsertMessages(session.accountId, thread, [row], 100);
+    writeFileSync(localPath, "sample");
+    const download = {
+      messageId: a, attachmentUrl: url, filename, localPath, byteLength: 6, contentType: "application/pdf",
+      savedAt: 10, operationId: "save-as:example", fileIdentity: fileIdentity(statSync(localPath, {bigint:true}))!,
+    };
+    stageDownload(download);
+    confirmDownload(download, session.accountId, mode === "legacy" ? undefined : key);
+    if (mode !== "both") getDatabase().prepare("delete from messages where conversation_key=?").run(key);
+    const zip = path.join(root, "scoped.zip");
+    const manifest = await exportArchive(zip, session, "", false, op);
+    expect(manifest.coverage.original).toBe(mode === "removed" ? 0 : 1);
+    const stage = openStaging(":memory:");
+    try {
+      const validated = await validateArchive(zip, stage, session.accountId, "", op);
+      machine("restored");
+      mergeArchive(stage, validated, true, op);
+      const find = async (thread: typeof key | typeof group, q: string) =>
+        (await searchConversation(session, thread, q, null, op.signal, {kind:"file"})).matchCount;
+      expect(await find(group, "私聊专用")).toBe(0);
+      expect(await find(group, "原名")).toBe(1);
+      if (mode === "both") {
+        expect(await find(key, "私聊专用")).toBe(1);
+        expect(await find(key, "原名")).toBe(1);
+      }
+    } finally {
+      await closeSearchWorker();
+      stage.close();
+    }
+  });
   it("does not restore local support replies or turn imported records into live inquiries", async () => {
     save(a, "portable");
     getDatabase().prepare(`insert into search_index(account_id,conversation_key,message_id,message_ord,sent,visibility,body)
@@ -434,7 +472,7 @@ describe("portable backup", () => {
         fileIdentity: fileIdentity(statSync(path.join(root, "fixture.txt"), { bigint: true }))!,
       };
       stageDownload(download);
-      confirmDownload(download, session.accountId);
+      confirmDownload(download, session.accountId, key);
       for (const id of [a, b])
         mergeRange(session.accountId, key, {
           minOrd: BigInt(id),

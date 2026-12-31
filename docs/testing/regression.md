@@ -77,7 +77,7 @@
 | inbox.load | ab | test:e2e/performance +ui:MessageSearch | 用 performance 的合成万条历史，另取同轮 animated-image 的消息图视口记录。实机按现有规模查已知标记，跳转后回最新，与 B 核对 | 对照 高频限制 100 条且有提示；对照 稀有词唯一命中序号 43 并定位；对照 万条挂载不超过 240、头像请求少于 50，另在 32 个消息图槽核按需加载及换屏；本机定位正确，返回后持续可操作 | 分别记规模、挂载、分类请求和耗时，不从头像推算消息图。另记实机规模及定位结果 |
 | inbox.gap | ab | test:store test:route-integration test:astro-contracts +test:controller +test:history-upgrade +api:weibo/poll | 本机核 D/G 实有区间、双方锚点和后台未读。隔离件核断网重启、缓存与空列表，分页边界中断，重入后单次恢复。另用受控分页响应核历史升级、停滞和两种 502 | 对照 离线提示、上次同步与已缓存内容可见；对照 中断重入后同号可核区间无漏重；后台群不代读，可核区间无漏重；对照 已确认撤回不复现；对照 预览领先或回落时不丢正文和提及，旧确认不清新未读；对照 分页停滞后保留游标，手动重试一次，引用与搜索定位可回退；对照 首次后台补拉遇 502 未写停滞，下轮仍可自动取同游标；对照 空页或仅重复已停滞，手动重试原游标遇 502 不自动重发，恢复后双击只发一次，旧提醒不重放 | 两种游标状态与请求次数、双端区间、缺失计数、重启前后未读 |
 | inbox.logs | ab | test:upstream-log +ui:DiagnosticsDialog | 本机核 B 到达顺序，隔离件离线刷新再恢复。用 upstream-log 的受控时钟核持续故障 | 对照 断连与恢复各有阶段记录；无凭证、路径、账号或会话号泄漏；对照 持续失败心跳按分钟限频 | 事件种类和脱敏核对结果，不留原日志 |
-| inbox.search | ab | ui:MessageSearch test:domain-search test:conversation-search test:search-sidebar test:e2e/history-sidebar test:e2e/local-search +test:controller +test:history-upgrade +api:weibo/poll | D、G 分别用 Cmd/Ctrl+F 空查，再搜 B 的测试标记，改词，有同文、表情或多页时一并核实，方向键选中、回车跳转后返回，Tab 操作按钮，Esc 关闭再开。本机重开核已存可见范围。隔离样本用表情、同文和多页输入，断网重启复查首屏外已存消息，恢复后搜本地尚缺的更早标记，核右栏单行加载和四种筛选，点「往前加载」，按日和连续加载分别试取消、重试与终点复查，再离线重启复查 | 首次、重开和重启均覆盖当前账号本会话全部本地可见消息；空查显示总数和最早时间，不列匹配项；对照 表情和同文翻页不漏重，已存消息无需补拉，只补缺页；对照 标记入库即从零命中变为一次，重叠翻页和离线重启后仍为一次；对照 旧请求不覆盖新词；结果时间和作者正确；选中项定位高亮；返回和关闭后可继续阅读 | 各次范围、命中数和序号、返回位置、两次探查间隔、取消后已保存条数 |
+| inbox.search | ab | ui:MessageSearch ui:SearchSlot ui:SearchLoad ui:SearchChoices ui:SearchResults api:weibo/search/load test:domain-search test:conversation-search test:search-sidebar test:e2e/history-sidebar test:e2e/local-search +test:controller +test:history-upgrade +api:weibo/poll | D、G 分别用 Cmd/Ctrl+F 空查，再搜 B 的测试标记，改词，有同文、表情或多页时一并核实，方向键选中、回车跳转后返回，Tab 操作按钮，Esc 关闭再开。本机重开核已存可见范围。隔离样本用表情、同文和多页输入，断网重启复查首屏外已存消息，恢复后搜本地尚缺的更早标记，核右栏单行加载和四种筛选，点「往前加载」，按日和连续加载分别试取消、重试与终点复查，再离线重启复查 | 首次、重开和重启均覆盖当前账号本会话全部本地可见消息；空查显示总数和最早时间，不列匹配项；对照 表情和同文翻页不漏重，已存消息无需补拉，只补缺页；对照 标记入库即从零命中变为一次，重叠翻页和离线重启后仍为一次；对照 旧请求不覆盖新词；结果时间和作者正确；选中项定位高亮；返回和关闭后可继续阅读 | 各次范围、命中数和序号、返回位置、两次探查间隔、取消后已保存条数 |
 | inbox.trace | ab | ui:useHistoryTrace | Cmd/Ctrl+Shift+D 开启本次诊断，切换 7/8 级，在本轮测试会话上翻后核记录状态，不复制私人内容，停止并重开 | 默认无采集；开启后有滚动记录；可停止；B 无新消息 | 级别、记录条数及停止状态，不留快照 |
 
 ## compose 起草与发送
@@ -222,13 +222,4 @@
 | observe.history | quote.fallback quote.jump inbox.history | 旧引文缺标识、自然缺页及保留期另核历史，固定离线反例不证明上游事实。 |
 | observe.provider | agent.permission agent.cite | 模型自发请求与输出非确定，真实模型连接、读取和交接另经授权，例行核本地隔离对照。 |
 
-### 右侧搜索的本地基准
-
-用 `IM_BENCH_SIDEBAR=1 pnpm exec vitest run tests/search-sidebar.test.ts` 跑 1.2 万条。在命令前再加 `IM_BENCH_ROWS=100000` 跑十万条。只用临时 SQLite 文件和合成数据，文本占七成，文件、图片、视频各一成。下表为 Node 22 本机各一次的毫秒数，供复测对照。
-
-| 消息数 | 原表逐条匹配 | 首次打开含补建 | 热搜 | 下一页 | 取消响应 | 连续改词 | 最大事件循环延迟 | 补建增加的库页空间 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 12,000 | 591 | 682 | 2.5 | 8.1 | 7.5 | 10.7 | 11.8 | 2.52 MiB |
-| 100,000 | 4,886 | 6,274 | 12.6 | 81.1 | 8.1 | 91.8 | 29.5 | 21.73 MiB |
-
-首次打开计入投影和查询，热搜按相同关键词核对原表命中总数，下一页从第 101 条开始。取消从发起补建到收到中止计时，随后重新打开核对媒体数量。连续改词从发起八次很快被取消的热搜算到最后一次有效查询返回，已排队的旧查询会跳过，已经在执行的 SQL 仍可执行完。库页按补建前后页数差算，不含日志文件。实际时间会随硬件和负载变化。远端加载取消另用受控分页响应验证，不用这些数字推算微博请求耗时。
+[右侧搜索的本地基准](search-sidebar-benchmark.md)

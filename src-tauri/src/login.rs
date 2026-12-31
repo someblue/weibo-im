@@ -65,10 +65,27 @@ enum Mode {
 pub struct Channel {
     pub key: String,
     pub url: tauri::Url,
+    pub owner_alive: fn(&AppHandle, &Channel) -> bool,
 }
 async fn request(app: &AppHandle, body: Value) -> Result<Value, String> {
     let channel = app.try_state::<Channel>().ok_or("state_failed")?;
+    if !(channel.owner_alive)(app, &channel) {
+        return Err("state_failed".into());
+    }
+    // Recheck AFTER connecting, before the socket can carry credentials.
+    // A replacement listener cannot inherit a TCP connection to a dead child.
+    let owner = app.clone();
+    let check_owner = tower::ServiceBuilder::new().and_then(move |socket| {
+        let channel = owner.state::<Channel>();
+        let valid = (channel.owner_alive)(&owner, &channel);
+        std::future::ready(if valid {
+            Ok(socket)
+        } else {
+            Err("owner unavailable".into())
+        })
+    });
     let client = reqwest::Client::builder()
+        .connector_layer(check_owner)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -81,6 +98,9 @@ async fn request(app: &AppHandle, body: Value) -> Result<Value, String> {
         .send()
         .await
         .map_err(|_| "save_failed")?;
+    if !(channel.owner_alive)(app, &channel) {
+        return Err("state_failed".into());
+    }
     let ok = reply.status().is_success();
     let response = reply.json::<Value>().await.map_err(|_| "save_failed")?;
     if !ok {
@@ -558,7 +578,7 @@ pub async fn weibo_logout(
     app: AppHandle,
     target: Option<Target>,
     operation: Option<String>,
-    on_removed: impl FnOnce(),
+    on_removed: impl FnOnce(&str, bool),
 ) -> Result<(), String> {
     let target = match target {
         Some(value) => value,
@@ -576,7 +596,8 @@ pub async fn weibo_logout(
         json!({"action":"logout","target":target,"id":operation}),
     )
     .await?;
-    on_removed();
+    let removed = result["result"]["uid"].as_str().ok_or("state_failed")?;
+    on_removed(removed, result["wasCurrent"].as_bool().unwrap_or(false));
     if let Some(store) = result["discard"].as_str().and_then(parse_store) {
         remove_store(&app, store).await;
     }

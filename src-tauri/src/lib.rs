@@ -23,22 +23,28 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 // Retire sound before asynchronous cookie-store cleanup. The shared login
 // implementation (also compiled by the isolation example) has no media access.
 #[tauri::command]
-async fn weibo_logout(app: tauri::AppHandle, target: Option<login::Target>, operation: Option<String>) -> Result<(), String> {
+async fn weibo_logout(
+    app: tauri::AppHandle,
+    target: Option<login::Target>,
+    operation: Option<String>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let sounds = app.try_state::<message_sound::Sounds>();
-    let result = login::weibo_logout(app.clone(), target, operation, || {
-        #[cfg(target_os = "macos")]
-        if let Some(sounds) = &sounds {
-            sounds.logout(true);
+    let mut paused = None;
+    let result = login::weibo_logout(app.clone(), target, operation, |uid, current| {
+        let account = format!("uid:{uid}");
+        support::clear(&app, &account);
+        notification_click::clear(&app, &account);
+        if current {
+            #[cfg(target_os = "macos")]
+            if let Some(sounds) = app.try_state::<message_sound::Sounds>() {
+                sounds.logout(true);
+                paused = Some(sounds);
+            }
         }
     }).await;
-    if result.is_ok() {
-        support::clear(&app);
-        notification_click::clear(&app);
-        #[cfg(target_os = "macos")]
-        if let Some(sounds) = sounds {
-            sounds.logout(false);
-        }
+    #[cfg(target_os = "macos")]
+    if let Some(sounds) = paused {
+        sounds.logout(false);
     }
     result
 }
@@ -230,7 +236,19 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     };
     let desktop_key = owner.as_ref().map(|s|s.desktop_key.clone()).or_else(|| std::env::var("WEIBO_DESKTOP_KEY").ok());
     if let Some(key) = owner.as_ref().map(|s|s.support_key.clone()).or_else(|| std::env::var("WEIBO_SHELL_KEY").ok()) {
-        app.manage(login::Channel { url: url.join("api/desktop/credentials")?, key });
+        app.manage(login::Channel {
+            url: url.join("api/desktop/credentials")?,
+            key,
+            owner_alive: |app, channel| {
+                if let Some(runtime) = app.try_state::<runtime::DesktopRuntime>() {
+                    runtime.alive() && runtime.support_key == channel.key
+                        && runtime.url.origin() == channel.url.origin()
+                } else {
+                    cfg!(debug_assertions)
+                        && std::env::var("WEIBO_SHELL_KEY").is_ok_and(|key| key == channel.key)
+                }
+            },
+        });
     }
     if let Some(service) = owner {
         app.manage(service);

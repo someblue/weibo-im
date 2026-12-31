@@ -8,8 +8,10 @@ import { finish } from "@/server/accounts/operations";
 import { getServerSession } from "@/server/weibo/session";
 import { GET, POST } from "@/app/api/cli/v2/[...path]/route";
 import { GET as health } from "@/app/api/desktop/health/route";
+import { GET as video, HEAD as videoHead } from "@/app/api/video/route";
 import { GET as desktopMessages } from "@/app/api/weibo/messages/route";
-import { flightKey } from "@/server/im/history-queue";
+import { desktopView } from "@/server/accounts/registry";
+import { flightKey, singleFlight } from "@/server/im/history-queue";
 import { resolveAgentWorkspace } from "@/server/acp/env";
 import { insertAgentSession, getAgentSession } from "@/server/store/agent-sessions";
 import { proxy } from "@/proxy";
@@ -125,9 +127,30 @@ describe("account registry and CLI v2", () => {
     db.select(b);
     expect(proxy(req).status).toBe(409);
     expect((await desktopMessages(req)).status).toBe(409);
+    expect((await video(req)).status).toBe(409);
+    expect((await videoHead(req)).status).toBe(409);
     db.select(a);
     expect(proxy(req).status).toBe(409);
     expect(db.check(a, true).revision).toBe(a.revision);
+  });
+  it("does not join a desktop request whose view can expire while CLI is reading the same page", async () => {
+    const db = registry();
+    db.change({action:"add"},one);
+    db.change({action:"add"},two);
+    const [a,b]=db.rows();
+    const who = { uid:a.uid,revision:a.revision,credentialGeneration:a.generation };
+    let release!:()=>void;
+    const gate = new Promise<void>(resolve => { release=resolve; });
+    const load = () => singleFlight("same-page", async () => {
+      await gate;
+      return getServerSession()?.ownUserId;
+    });
+    const desktop = desktopView.run(db.viewToken(), () => binding.run({...who,desktop:true},load));
+    const cli = binding.run(who,load);
+    db.select(b);
+    release();
+    await expect(desktop).rejects.toThrow(/状态/);
+    await expect(cli).resolves.toBe(a.uid);
   });
   it("keeps Agent workspaces and old conversations private across switches", () => {
     const db = registry();

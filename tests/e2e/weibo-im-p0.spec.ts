@@ -703,7 +703,14 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(identity).toContainText("我的微博");
     release();
     await expect(identity).toContainText("新昵称");
+    // A successful login renews the document's private view and closes settings.
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+    await expect(page.getByTestId("settings-logout")).toBeVisible();
+    await page.route("**/api/weibo/contacts*", route => route.fulfill({
+      status: 401, json: { ok:false, error:{code:"SESSION_MISSING", message:"signed out"} },
+    }));
     await page.getByTestId("settings-logout").click();
+    await expect(page.getByTestId("session-prompt")).toContainText("尚未登录微博");
     await expect(identity).toContainText("我的微博");
   });
 

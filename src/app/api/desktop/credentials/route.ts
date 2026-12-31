@@ -36,7 +36,11 @@ export async function POST(request: Request) {
           .catch(() => {});
       }
     }
-    return jsonResponse({ result, discard: previous?.store !== credential?.store ? previous?.store : null });
+    return jsonResponse({
+      result,
+      wasCurrent: previous?.current === 1,
+      discard: previous?.store !== credential?.store ? previous?.store : null,
+    });
   } catch (error) {
     return toErrorResponse(error);
   }

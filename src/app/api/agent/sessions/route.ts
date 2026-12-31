@@ -6,7 +6,7 @@ import type { AgentSessionsResponse } from "@/types/agent";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withDesktopView(function GET(_request?: Request) {
+export const GET = withDesktopView(function GET() {
   try {
     const body: AgentSessionsResponse = { ok: true, sessions: listSessions() };
     return jsonResponse(body);

@@ -8,7 +8,7 @@ import { getServerSession } from "@/server/weibo/session";
 
 export const dynamic = "force-dynamic";
 
-export const GET = withDesktopView(async function GET(_request?: Request) {
+export const GET = withDesktopView(async function GET() {
   const session = getServerSession();
   if (!session) return toErrorResponse(new SessionMissingError());
   try {

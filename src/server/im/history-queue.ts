@@ -1,4 +1,5 @@
-import { binding } from "@/server/accounts/registry";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { binding, desktopView } from "@/server/accounts/registry";
 import { storeGlobals } from "@/server/store/globals";
 import { WeiboApiError } from "@/server/weibo/errors";
 
@@ -24,6 +25,9 @@ async function drain(lane: HistoryLane) {
 }
 
 export function historyRequest<T>(account: string, work: () => Promise<T>, background = false, signal?: AbortSignal): Promise<T> {
+  // The lane may be drained by a different caller. Keep the enqueuing
+  // request's credentials and view even across a desktop switch.
+  const execute = AsyncLocalStorage.bind(work);
   const lanes = storeGlobals().historyLanes ??= new Map<string, HistoryLane>();
   const lane: HistoryLane = lanes.get(account) ?? { next: 0, blocked: 0, strikes: 0, running: false, jobs: [] };
   lanes.set(account, lane);
@@ -43,7 +47,7 @@ export function historyRequest<T>(account: string, work: () => Promise<T>, backg
       }
       lane.next = Date.now() + 150;
       try {
-        resolve(await work());
+        resolve(await execute());
         lane.strikes = 0;
       } catch (error) {
         if (error instanceof WeiboApiError && (error.statusCode === 429 ||
@@ -61,8 +65,8 @@ export function historyRequest<T>(account: string, work: () => Promise<T>, backg
 }
 
 /**
- * Concurrent UI and CLI reads of the same page share one upstream call. The key carries the
- * cursor because two callers asking for different pages cannot be served by a single request.
+ * Share reads only inside the same credential generation and window view.
+ * A desktop switch must not cancel a CLI reader of the same page.
  */
 export function singleFlight<Result>(key: string, run: () => Promise<Result>): Promise<Result> {
   key = flightKey(key);
@@ -81,5 +85,7 @@ export function singleFlight<Result>(key: string, run: () => Promise<Result>): P
 /** A renewal leaves the public revision intact but retires upstream requests using the old cookie. */
 export function flightKey(key: string) {
   const target = binding.getStore();
+  const view = desktopView.getStore();
+  if (view) key += ":view:" + view;
   return target?.credentialGeneration ? key + ":" + target.revision + ":" + target.credentialGeneration : key;
 }

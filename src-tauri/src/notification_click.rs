@@ -122,14 +122,26 @@ pub fn register(app: &tauri::AppHandle, target: Target) -> Option<String> {
         .save(&app.path().app_local_data_dir().ok()?, target)
 }
 
-pub fn clear(app: &tauri::AppHandle) {
-    let clicks = app.state::<Clicks>();
-    if let Ok(mut pending) = clicks.pending.lock() {
-        *pending = None;
-        if let Ok(dir) = app.path().app_local_data_dir() {
-            let _ = fs::remove_file(dir.join("notification-targets.json"));
+impl Clicks {
+    fn clear_account(&self, dir: &Path, account: &str) {
+        if let Ok(mut pending) = self.pending.lock() {
+            if pending
+                .as_ref()
+                .is_some_and(|target| target.account_id == account)
+            {
+                *pending = None;
+            }
+            let _ = update(dir, |entries| {
+                entries.retain(|entry| entry.target.account_id != account)
+            });
         }
-    };
+    }
+}
+
+pub fn clear(app: &tauri::AppHandle, account: &str) {
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        app.state::<Clicks>().clear_account(&dir, account);
+    }
 }
 
 pub fn activate(app: &tauri::AppHandle, url: &str) -> bool {
@@ -171,6 +183,23 @@ mod tests {
             key: "group:202".into(),
             message_id: id.into(),
         }
+    }
+
+    #[test]
+    fn logout_keeps_the_other_accounts_pending_and_saved_clicks() {
+        let dir = tempfile::tempdir().unwrap();
+        let clicks = Clicks::default();
+        let first = clicks.save(dir.path(), target("1")).unwrap();
+        let second = clicks.save(dir.path(), target("2")).unwrap();
+        let mut other = target("3");
+        other.account_id = "uid:42".into();
+        let third = clicks.save(dir.path(), other).unwrap();
+        clicks.activate(dir.path(), &first).unwrap();
+        clicks.clear_account(dir.path(), "uid:42");
+        assert_eq!(clicks.take(), Some(target("1")));
+        assert!(clicks.activate(dir.path(), &third).is_none());
+        clicks.activate(dir.path(), &second).unwrap();
+        assert_eq!(clicks.take(), Some(target("2")));
     }
 
     #[test]

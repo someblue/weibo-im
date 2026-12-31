@@ -26,12 +26,43 @@ struct Snapshot {
 #[derive(Default)]
 pub struct Snapshots(Mutex<HashMap<String, Snapshot>>);
 
-pub fn clear(app: &tauri::AppHandle) {
-    if let Some(snapshots) = app.try_state::<Snapshots>() {
-        if let Ok(mut snapshots) = snapshots.0.lock() {
-            snapshots.clear();
+impl Snapshots {
+    fn clear_account(&self, account: &str) {
+        if let Ok(mut snapshots) = self.0.lock() {
+            snapshots.retain(|_, snapshot| snapshot.target.account_id != account);
         }
     }
+}
+
+pub fn clear(app: &tauri::AppHandle, account: &str) {
+    if let Some(snapshots) = app.try_state::<Snapshots>() {
+        snapshots.clear_account(account);
+    }
+}
+
+#[test]
+fn logout_invalidates_only_the_signed_out_accounts_preview() {
+    let previews = Snapshots::default();
+    for account in ["uid:101", "uid:202"] {
+        let target = Inquiry {
+            account_id: account.into(),
+            conversation_key: "group:7".into(),
+            ask_mid: "8".into(),
+            session: "synthetic".into(),
+        };
+        previews.0.lock().unwrap().insert(
+            account.into(),
+            Snapshot {
+                created: Instant::now(),
+                target,
+                text: String::new(),
+            },
+        );
+    }
+    previews.clear_account("uid:202");
+    let pending = previews.0.lock().unwrap();
+    assert!(pending.contains_key("uid:101"));
+    assert!(!pending.contains_key("uid:202"));
 }
 
 #[derive(Serialize)]

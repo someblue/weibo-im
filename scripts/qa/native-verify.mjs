@@ -160,12 +160,17 @@ export async function verify(slots, revision, hold = false) {
       await new Promise(resolve => s.socket.close(resolve));
       await rejectLocked(s);
       console.error("Starting background-only host", s.port);
-      fs.mkdirSync(s.data, { recursive: true });
+      // A relocated profile is supported. Its individual log entries must stay regular files.
+      const moved = join(s.home, "relocated", s.identifier);
+      fs.mkdirSync(join(s.home, "relocated"));
+      fs.renameSync(s.data, moved);
+      fs.symlinkSync(moved, s.data, "dir");
       for (const name of ["desktop.log", "desktop.previous.log"]) fs.writeFileSync(join(s.data, name), "qa-private");
       await waitReady(s);
       check(s);
+      assert.ok(fs.lstatSync(s.data).isSymbolicLink());
       evidence.push({ port: s.port, buildId: s.manifest.buildId, busyRejected: true, startupLockRejected: true, busyExit,
-        logIPC: true, rotated: true, legacyIsolated: true, hiddenPageFinished: true, ephemeralWebKit: true, ownerVerified: true, cliExit: 4, profile: "isolated" });
+        relocatedProfile: true, logIPC: true, rotated: true, legacyIsolated: true, hiddenPageFinished: true, ephemeralWebKit: true, ownerVerified: true, cliExit: 4, profile: "isolated" });
     }
     for (const s of slots) checkOwner(s);
     if (slots.length > 1) {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/desktop/support/route";
 import { groupReplyDivider } from "@/domain/im/message-quote";
 import { LOG_NAME, VERSION_QUESTION, type Inquiry } from "@/domain/im/support";
+import { registry, resetRegistryForTests } from "@/server/accounts/registry";
 import { toUpsert } from "@/server/im/history";
 import { pairDigest, supportQuestion } from "@/server/im/support-question";
 import { supportReply, type SupportRequest } from "@/server/im/support-reply";
@@ -18,8 +19,8 @@ import type { RawWeiboMsg } from "@/server/weibo/normalize";
 vi.mock("@/server/weibo/upload", { spy: true });
 const pairs = new Set([pairDigest("100", "911"), pairDigest("9007199254740993", "912")]);
 const target: Inquiry = { accountId: "uid:11", conversationKey: "group:100", askMid: "22", session: "" };
-const content = "@小明 收到。\n" + VERSION_QUESTION + "。谢谢！";
-const raw = { group_chat_xinfo: { at: 1 }, mid: "22", gid: "100", from_uid: "911", content, time: 100 };
+const content = "收到，正在排查。@小明 收到。\n" + VERSION_QUESTION + "。谢谢！";
+const raw = { mid: "22", gid: "100", from_uid: "911", content, time: 100 };
 const matches = (patch: Partial<RawWeiboMsg>, q = target) =>
   supportQuestion({ ...raw, ...patch }, q, "11", "小明", pairs);
 
@@ -39,8 +40,20 @@ describe("support question", () => {
     for (const name of ["小明同学", "所有人", "其他人"]) {
       expect(matches({ content: content.replace("小明", name), group_chat_xinfo: { at: 1 } })).toBe(false);
     }
-    expect(matches({ group_chat_xinfo: { at: 0 } })).toBe(false);
-    expect(matches({ group_chat_xinfo: undefined })).toBe(false);
+    for (const at of [undefined, 0, 1]) {
+      expect(matches({ group_chat_xinfo: { at } })).toBe(true);
+      expect(matches({ content: "@其他人 " + VERSION_QUESTION, group_chat_xinfo: { at } })).toBe(false);
+    }
+    expect(supportQuestion(raw, target, "911", "小明", pairs)).toBe(false);
+    for (const suffix of ["", " ", "\n", "，", ",", "。", "！", ":", "：", ".", "？"]) {
+      expect(matches({ content: VERSION_QUESTION + " @小明" + suffix })).toBe(true);
+    }
+    for (const suffix of ["同学", "a", "1", "_", "-"]) {
+      expect(matches({ content: VERSION_QUESTION + " @小明" + suffix })).toBe(false);
+    }
+    for (const name of ["所有人", "全体成员", "全体"]) {
+      expect(supportQuestion({ ...raw, content: "@" + name + " " + VERSION_QUESTION }, target, "11", name, pairs)).toBe(false);
+    }
     expect(matches({ type: 344 })).toBe(false);
     expect(matches({ sub_type: 101, type: 344, content: "某人撤回了一条消息" })).toBe(false);
   });
@@ -69,6 +82,7 @@ beforeEach(async () => {
   upstream.mockClear();
 });
 afterEach(() => {
+  resetRegistryForTests();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   resetStoreForTests();
@@ -198,4 +212,50 @@ it("does not promote a backup, stale session or summary into an authorized inqui
     expect(await submit("inspect")).toBeNull();
   }
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it("uses the desktop account's verified screen name across switches, restart and history reload", async () => {
+  vi.stubEnv("WEIBO_IM_DATA_DIR", root);
+  vi.stubEnv("WEIBO_SESSION_FILE", join(root, "synthetic-session.json"));
+  vi.stubEnv("WEIBO_DESKTOP_KEY", "test-only");
+  const db = registry();
+  for (const uid of ["11", "12"]) {
+    db.change({ action: "add" }, { uid, store: uid.repeat(16), cookie: "synthetic-" + uid });
+  }
+  const a = db.resolve({ uid: "11" });
+  const b = db.resolve({ uid: "12" });
+  const history = { ...raw, content: "收到，我帮你排查。@TestUser，" + VERSION_QUESTION + "。" };
+  for (const account of ["uid:11", "uid:12"]) {
+    upsertMessages(account, target.conversationKey, [toUpsert(history)], 100);
+  }
+  let name = "TestUser";
+  upstream.mockImplementation(async url => {
+    const id = new URL(String(url)).searchParams.get("uid");
+    return Response.json({ ok: 1, data: { user: id === "11" ? { id, screen_name: name, name: "Other" } : { id, name: "TestUser2" } } });
+  });
+  const first = await submit("inspect");
+  expect(first).not.toBeNull();
+  expect(getDatabase().prepare("select from_history from messages where account_id='uid:11'").get()?.from_history).toBe(1);
+  request.target = { ...target, session: first!.session };
+  db.select(b);
+  await expect(submit("version")).rejects.toThrow();
+  expect(await supportReply({ ...request, target: { ...target, accountId: "uid:12" } }, pairs)).toBeNull();
+  db.select(a);
+  expect(await submit("version")).toBeNull();
+  const second = await submit("inspect");
+  expect(second?.session).not.toBe(first!.session);
+  expect(second).not.toBeNull();
+  request.target = { ...target, session: second!.session };
+  name = "NewName";
+  db.observe(db.current()!, "ok", name);
+  expect(await submit("version")).toBeNull();
+  expect(await submit("inspect")).toBeNull();
+  upsertMessages(target.accountId, target.conversationKey, [
+    toUpsert({ ...history, content: history.content.replace("TestUser", name) }),
+  ], 200);
+  resetRegistryForTests();
+  resetStoreForTests();
+  expect(await submit("inspect")).not.toBeNull();
+  expect(upstream.mock.calls.every(([url]) => String(url).includes("/profile/info"))).toBe(true);
+  expect(status(target).attempt).toBe(0);
 });

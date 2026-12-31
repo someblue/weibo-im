@@ -31,7 +31,7 @@ function DiagnosticActions({ summary }: { summary: string }) {
       await invoke("reveal_desktop_log");
       setStatus("已在文件管理器中显示 desktop.log");
     } catch (error) {
-      setStatus(error === "missing" ? "未找到本次启动日志。仍可使用摘要反馈问题。" : "无法显示日志文件。可以重试，或直接使用摘要反馈问题。");
+      setStatus(error === "missing" ? "本次日志暂不可用，可单独发送版本信息。" : "无法显示日志文件。可以重试，或直接使用摘要反馈问题。");
     } finally {
       setPending(false);
     }

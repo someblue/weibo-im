@@ -35,8 +35,8 @@ export function supportQuestion(
   if (typeof text !== "string" || !screenName || ["所有人", "全体成员", "全体"].includes(screenName)) return false;
   const body = ownMessageText(text);
   if (!body.includes(VERSION_QUESTION)) return false;
-  // A name alone cannot distinguish recipients with identical display names.
-  if (raw.group_chat_xinfo?.at !== 1) return false;
+  // WebIM can omit the notification flag even for a real mention. It is
+  // not a recipient UID and must never substitute for the author's text.
   const name = screenName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp("@" + name + "(?![\\p{L}\\p{N}\\p{M}_-])", "u").test(body);
 }

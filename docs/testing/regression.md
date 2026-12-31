@@ -203,6 +203,7 @@
 | agent.npm | win/provider | test:acp/windows-npm | 用 windows-npm 对照全局 Claude Code 与 Codex 布局和随包桥 | 对照 各入口解析到对应程序；对照 不依赖开发环境 | 两种布局与解析结果 |
 | agent.custom | provider | native:save_custom_agent native:remove_desktop_agent | 在隔离配置中分别用无效路径与本地 ACP 测试件，重开再移除 | 对照 非法路径被拒；对照 合法配置持久且能连接测试件；对照 移除不影响其他项 | 隔离配置前后和连接结果 |
 | agent.options | provider | ui:AgentOptions ui:AgentPicker api:agent/agents/[id]/options api:agent/sessions/[id]/config test:agent-controller | 在隔离新对话首发前搜索当前 Agent、选模型与思考程度，切换会话模式，重启并给出失效选项 | 对照 只显示测试件支持项；对照 首发配置实际应用并回读；对照 同账号恢复且换号隔离；对照 失效有提示；对照 入口或配置变化时不误发且保留草稿与引用 | 配置请求与回读 |
+| agent.templates | provider | ui:AgentTemplates test:agent-templates test:e2e/agent-templates | 用隔离样本切换范围、模型和账号，添加、替换、删空、重开、恢复；模拟损坏和写入失败，840×560 逐档操作 | 对照 只有新对话有范围时出现；只填草稿，保留选择和历史；12、2000 字与 20 条边界、重名同文和恢复冲突有提示；删空保持，换号隔离，写失败可重试 | 发送请求数、重开与换号后的列表、四档按钮可见性 |
 | agent.ask | provider | ui:AgentComposer ui:AgentPanel api:agent/sessions api:agent/sessions/[id]/prompt test:e2e/agent-panel test:e2e/screenshots | 用合成会话增删引用范围，向本地 ACP 测试件提交只读问题，收起重开 | 对照 可见范围与实际请求一致；对照 未选内容不被读取；对照 流式结果与合成输入相符；对照 提示文本原样；对照 无业务外发 | 选择范围、实际请求及回复次数 |
 | agent.cite | provider | ui:AgentMarkdown ui:AgentTranscript test:agent-markdown test:agent-transcript | 用隔离回复展开执行与思考过程，核 Markdown、复制与跨会话引用定位 | 对照 过程与结果可区分；对照 复制内容准确；对照 引用定位合成原话；对照 不可定位有提示 | 工具结果和引用命中数 |
 | agent.permission | provider | api:agent/sessions/[id]/permission api:agent/sessions/[id]/cancel test:acp/routes | 本地测试件请求权限，分别拒绝和允许，回合中停止再提问。另以隔离 CLI 核合成数据读取边界 | 对照 决定前零执行；对照 拒绝不越权；对照 仅原请求收到允许决定，另核指定范围只读结果；对照 停止后可继续；对照 无业务外发 | 请求、决定、调用顺序与次数 |

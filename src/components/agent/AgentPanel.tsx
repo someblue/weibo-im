@@ -8,6 +8,7 @@ import {
   AlertCircle, Bot, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, ShieldAlert,
 } from "lucide-react";
 import { useAgentController } from "@/client/agent/useAgentController";
+import { AgentTemplates } from "@/components/agent/AgentTemplates";
 import { AgentComposer } from "@/components/agent/AgentComposer";
 import type { OpenAgentMessage } from "@/components/agent/AgentMarkdown";
 import { AgentOptions } from "@/components/agent/AgentOptions";
@@ -54,18 +55,16 @@ function AgentSessionStatus({ view, reconnect }: { view: AgentSessionView; recon
   );
 }
 
-const QUICK_PROMPTS = [
-  { label: "总结聊天", prompt: "群里最近讨论了哪些核心议题？梳理各方的主要观点，并附上关键发言。" },
-  { label: "提取待办", prompt: "这段聊天有哪些待办？列出事项、负责人和截止时间。" },
-  { label: "查找消息", prompt: "帮我找这段聊天里关于「」的消息。" },
-];
-
 function EmptyAgentPanel({
   scoped,
+  accountId,
+  draft,
   creating,
   onPrompt,
 }: {
   scoped: boolean;
+  accountId: string;
+  draft: string;
   creating: boolean;
   onPrompt(prompt: string): void;
 }) {
@@ -81,12 +80,8 @@ function EmptyAgentPanel({
           </h2>
           {!scoped && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">选中一段聊天，或直接说出你想查看的范围。</p>}
         </div>
-        {scoped && (
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map(({ label, prompt }) => (
-              <Button key={label} type="button" variant="outline" size="xs" disabled={creating} onClick={() => onPrompt(prompt)}>{label}</Button>
-            ))}
-          </div>
+        {scoped && accountId && (
+          <AgentTemplates accountId={accountId} draft={draft} creating={creating} onPrompt={onPrompt} />
         )}
       </div>
     </div>
@@ -236,11 +231,14 @@ export function AgentPanel({ accountId, contacts, open, onToggle, conversationKe
           )}
         </>
       ) : (
-        <EmptyAgentPanel scoped={scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
-          controller.updateDraft(prompt);
-          input.current?.focus();
-          const insertion = prompt.indexOf("」");
-          if (insertion >= 0) requestAnimationFrame(() => input.current?.setSelectionRange(insertion, insertion));
+        <EmptyAgentPanel accountId={accountId} draft={draft} scoped={scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
+          if (draft !== prompt) controller.updateDraft(prompt);
+          const placeholder = prompt.indexOf("「」");
+          const caret = placeholder < 0 ? prompt.length : placeholder + 1;
+          requestAnimationFrame(() => {
+            input.current?.focus();
+            input.current?.setSelectionRange(caret, caret);
+          });
         }} />
       )}
       {view && <PermissionRequests requests={view.permissions} error={view.permissionError} onResolve={controller.resolvePermission} />}

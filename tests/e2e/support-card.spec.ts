@@ -47,3 +47,37 @@ for (const scale of [90, 100, 115, 140]) {
     expect(await editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.textContent)).toBe("草稿不动");
   });
 }
+
+test("a lost receipt survives reload without a second send or automatic upload", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
+      transformCallback() { return 1; },
+      async invoke(command: string, args: { action: string }) {
+        if (command === "read_desktop_log") return { id: "snapshot", text: "safe\n" };
+        if (command !== "support_request") return null;
+        if (args.action !== "inspect") {
+          sessionStorage.setItem("actions", (sessionStorage.getItem("actions") || "") + args.action);
+          if (args.action === "both") throw "unknown";
+        }
+        const actions = sessionStorage.getItem("actions");
+        return { session: "demo", attempt: actions ? 1 : 0, versionText: "版本",
+          version: actions === "bothconfirm" ? "manual" : actions ? "unknown" : "idle",
+          log: "idle", updatedAt: Date.now(), busy: false };
+      },
+    } });
+  });
+  const text = "@测试账号 " + VERSION_QUESTION;
+  await setupDeterministicMocks(page, { messagesMap: { "101": { accountId, conversationKey: "group:101",
+    messages: [{ id: "502", text, content: text, sender_screen_name: "客服", time: 1700000501, kind: "chat" }],
+    hasMore: false, nextCursor: null } } });
+  await page.goto("/");
+  const card = page.getByRole("region", { name: "回复版本信息" });
+  await card.getByText("发送版本信息与脱敏日志").click();
+  await expect(card.getByRole("alert")).toContainText("重发可能会重复");
+  await page.reload();
+  await expect(card.getByRole("alert")).toContainText("发送结果未确认");
+  await card.getByText("已在群里看到").click();
+  await expect(card).toContainText("已自行确认版本信息");
+  await expect(card.getByText("补发脱敏日志")).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("actions"))).toBe("bothconfirm");
+});

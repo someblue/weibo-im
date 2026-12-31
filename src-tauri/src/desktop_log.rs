@@ -185,6 +185,39 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid diagnostic file")
 }
 
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid());
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+#[cfg(windows)]
+fn path_file_id(path: &Path) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    file_id(&file)
+}
+
 fn checked(path: &Path, directory: bool) -> io::Result<fs::Metadata> {
     let meta = path.symlink_metadata()?;
     if !(if directory {
@@ -207,6 +240,9 @@ fn checked(path: &Path, directory: bool) -> io::Result<fs::Metadata> {
         if meta.file_attributes() & 0x400 != 0 {
             return Err(invalid());
         }
+        if !directory {
+            path_file_id(path)?;
+        }
     }
     Ok(meta)
 }
@@ -222,6 +258,11 @@ fn private(path: &Path, directory: bool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn private(path: &Path, _directory: bool) -> io::Result<()> {
+    windows_acl(path, "D:P(A;;FA;;;OW)")
+}
+
+#[cfg(windows)]
+fn windows_acl(path: &Path, sddl: &str) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -234,7 +275,7 @@ fn private(path: &Path, _directory: bool) -> io::Result<()> {
     };
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // Protected DACL, full control only for the owner. Apply before the first byte.
-    let acl: Vec<_> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    let acl: Vec<_> = sddl.encode_utf16().chain([0]).collect();
     let mut descriptor = std::ptr::null_mut();
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -274,7 +315,11 @@ fn quarantine(dir: &Path, path: &Path) -> io::Result<()> {
 
 pub fn prepare_directory(dir: &Path) -> io::Result<()> {
     checked(dir, true)?;
-    private(dir, true)
+    // Preserve the host's existing Windows profile DACL. A writable profile
+    // need not grant WRITE_DAC. Only the log files and legacy directory get a DACL.
+    #[cfg(unix)]
+    private(dir, true)?;
+    Ok(())
 }
 
 fn rotate(dir: &Path) -> io::Result<File> {
@@ -321,8 +366,17 @@ impl Writer {
     }
 
     fn verify(&self) -> io::Result<()> {
-        let meta = checked(&self.dir.join(CURRENT), false)?;
-        let opened = self.file.as_ref().ok_or_else(invalid)?.metadata()?;
+        let path = self.dir.join(CURRENT);
+        let file = self.file.as_ref().ok_or_else(invalid)?;
+        #[cfg(windows)]
+        if path_file_id(&path)? != file_id(file)? {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        let meta = path.symlink_metadata()?;
+        #[cfg(unix)]
+        let meta = checked(&path, false)?;
+        let opened = file.metadata()?;
         if meta.len() != self.size || opened.len() != self.size {
             return Err(invalid());
         }
@@ -598,6 +652,33 @@ mod tests {
         assert!(text.ends_with(&tail) && assert_shareable(&tail));
         assert!(tail.len() > MAX_TAIL - MAX_LINE && tail.lines().count() < MAX_LINES);
         assert!(!assert_shareable(&(tail + "Cookie: SUB=value\n")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parent_without_write_dac_still_allows_startup_and_logging() {
+        let dir = tempfile::tempdir().unwrap();
+        windows_acl(dir.path(), "D:P(D;;WD;;;OW)(A;;FA;;;OW)").unwrap();
+        assert!(private(dir.path(), true).is_err());
+        prepare_directory(dir.path()).unwrap();
+        let log = Log::open(dir.path(), "").unwrap();
+        assert!(log.tail().unwrap().contains("startup"));
+    }
+
+    #[test]
+    fn rejects_hard_links_and_same_length_file_substitution() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("unrelated");
+        let current = dir.path().join(CURRENT);
+        fs::write(&source, "data").unwrap();
+        fs::hard_link(&source, &current).unwrap();
+        assert!(Log::open(dir.path(), "").is_err());
+        assert_eq!(fs::read_to_string(source).unwrap(), "data");
+        fs::remove_file(&current).unwrap();
+        let log = Log::open(dir.path(), "").unwrap();
+        fs::rename(&current, dir.path().join("moved")).unwrap();
+        fs::copy(dir.path().join("moved"), &current).unwrap();
+        assert!(log.tail().is_err());
     }
 
     #[test]

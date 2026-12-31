@@ -23,6 +23,7 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
   const [supplement, setSupplement] = useState(false);
   const [pending, setPending] = useState<Action | null>(null);
   const [error, setError] = useState("");
+  const [needsCheck, setNeedsCheck] = useState(false);
   const [retry, setRetry] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const locked = useRef(false);
@@ -32,13 +33,18 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const target = { accountId, conversationKey, askMid, session: "" };
+    const unavailable = () => {
+      if (cancelled) return;
+      setNeedsCheck(true);
+    };
     async function load() {
       const state = await request(target, "inspect", 0);
       if (cancelled) return;
       setCard(state);
+      setNeedsCheck(false);
       if (!state) return;
       if (state.busy) {
-        timer = setTimeout(() => void load().catch(() => {}), 1500);
+        timer = setTimeout(() => void load().catch(unavailable), 1500);
         return;
       }
       if (delivered(state.log) || (delivered(state.version) && !supplement)) return;
@@ -46,11 +52,24 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
       const snapshot = await invoke<Preview>("read_desktop_log", { target: { ...target, session: state.session } }).catch(() => null);
       if (!cancelled && sequence === reading.current) setPreview(snapshot);
     }
-    void load().catch(() => {
-      if (!cancelled) setError("暂时无法核对发送结果，请先查看群消息。");
-    });
+    void load().catch(unavailable);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [accountId, conversationKey, askMid, refresh, supplement]);
+
+  // A long upload should show the confirmed text receipt while the file is pending.
+  useEffect(() => {
+    if (pending !== "both") return;
+    let timer: ReturnType<typeof setTimeout>;
+    let cancelled = false;
+    const check = async () => {
+      const current = await request({ accountId, conversationKey, askMid, session: "" }, "inspect", 0).catch(() => null);
+      if (cancelled || !locked.current || !current) return;
+      if (delivered(current.version)) setCard(current);
+      else if (current.busy) timer = setTimeout(check, 1500);
+    };
+    timer = setTimeout(check, 1000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [pending, accountId, conversationKey, askMid]);
 
   if (!card) return null;
   const sent = delivered(card.version);
@@ -84,8 +103,9 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
     } catch (cause) {
       setPreview(null);
       setExpanded(false);
+      setNeedsCheck(cause !== "unsafe" && cause !== "expired");
       setError(cause === "unsafe" ? "日志检查未通过，未发送日志。" + (sent ? "" : "可单独发送版本信息。")
-        : cause === "expired" ? "预览已过期，请重新查看后再发送。" : "发送结果未确认，请先查看群消息。");
+        : cause === "expired" ? "预览已过期，请重新查看后再发送。" : "");
       setRefresh(n => n + 1);
     } finally {
       locked.current = false;
@@ -104,11 +124,12 @@ export function SupportVersionCard({ accountId, conversationKey, askMid }: Targe
         <div className="whitespace-pre-wrap leading-relaxed">{card.versionText}</div>
       </>}
       <div role="status" className="text-xs text-muted-foreground">
-        {busy && (pending === "log" ? "正在发送日志…" : pending === "both" ? "正在依次发送版本和日志…" : "正在核对发送结果…")}
+        {busy && (pending === "confirm" ? "正在核对发送结果…" : sent ? "正在发送日志…" : "正在发送版本…")}
         {failed && (sent ? "日志未发送。" : "版本信息未发送，请重试。")}
-        {error}
+        {needsCheck ? "暂时无法核对发送结果，请先查看群消息。" : error}
       </div>
-      {unknown && !retry ? <div className="mt-2 flex flex-wrap gap-2 text-xs" role="alert">
+      {needsCheck ? <button type="button" className={link} onClick={() => setRefresh(n => n + 1)}>重新核对发送结果</button>
+        : unknown && !retry && !busy ? <div className="mt-2 flex flex-wrap gap-2 text-xs" role="alert">
         <p className="w-full">{sent ? "日志" : "版本信息"}发送结果未确认。请先查看群消息，重发可能会重复。</p>
         <button type="button" disabled={busy} className={link} onClick={() => void send("confirm")}>已在群里看到</button>
         <button type="button" disabled={busy} className={link} onClick={() => {setRetry(true); setSupplement(sent);}}>仍要重试</button>

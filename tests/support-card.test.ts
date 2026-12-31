@@ -9,6 +9,7 @@ import { toUpsert } from "@/server/im/history";
 import { pairDigest, supportQuestion } from "@/server/im/support-question";
 import { supportReply, type SupportRequest } from "@/server/im/support-reply";
 import { currentSchemaVersion, getDatabase, resetStoreForTests, upsertMessages } from "@/server/store";
+import { storeGlobals } from "@/server/store/globals";
 import { claim, status } from "@/server/store/support-replies";
 import { uploadAttachment } from "@/server/weibo/upload";
 import type { RawWeiboMsg } from "@/server/weibo/normalize";
@@ -161,4 +162,28 @@ it.each(["ok", "withdrawn", "switched"])("checks the actual upload boundary afte
   expect(file.name).toBe(LOG_NAME);
   expect(new Uint8Array(await file.arrayBuffer())).toEqual(new TextEncoder().encode("one\ntwo\n"));
   expect((upstream.mock.calls[3][1]!.body as URLSearchParams).get("fids")).toBe("fid");
+});
+
+it("saves a confirmed receipt before a stale poll is allowed to finish", async () => {
+  let resume!: () => void;
+  const poll = new Promise<void>(resolve => { resume = resolve; });
+  storeGlobals().inflight.set("contacts:" + target.accountId, poll);
+  const sending = submit("version");
+  try {
+    await vi.waitFor(() => expect(status(target)).toMatchObject({ version: "sent", busy: true }));
+  } finally {
+    resume();
+    await sending;
+  }
+  expect(status(target)).toMatchObject({ version: "sent", busy: false });
+});
+
+it("does not promote a backup, stale session or summary into an authorized inquiry", async () => {
+  request.target = { ...request.target, session: "stale" };
+  expect(await submit("both")).toBeNull();
+  for (const field of ["from_history=0", "from_history=1, summary_only=1", "summary_only=0, is_recalled=1"]) {
+    getDatabase().exec("update messages set " + field);
+    expect(await submit("inspect")).toBeNull();
+  }
+  expect(upstream).not.toHaveBeenCalled();
 });

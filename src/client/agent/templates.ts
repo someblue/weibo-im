@@ -17,7 +17,7 @@ const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
 function field(raw: string, label: string, limit: number) {
   const value = raw.trim().replace(/\r\n?/g, "\n").normalize("NFC");
   const count = Array.from(graphemes.segment(value), () => 1).length;
-  const error = !/[^\s\p{C}\p{M}]/u.test(value) ? "请填写" + label
+  const error = !/[^\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u.test(value) ? "请填写" + label
     : count > limit ? `超出 ${count - limit} 字` : "";
   return { value, count, error };
 }
@@ -83,7 +83,7 @@ export function readTemplates(accountId: string): TemplateState {
 export function writeTemplates(accountId: string, previous: TemplateState, items: AgentTemplate[]): TemplateState | string {
   try {
     if (previous.status === "unavailable" || localStorage.getItem(key(accountId)) !== previous.raw) {
-      return "模板已变化，请取消并重新进入新对话后再试。";
+      return "模板已变化，请取消后收起再展开「问 Agent」重试。";
     }
     const raw = JSON.stringify(items);
     localStorage.setItem(key(accountId), raw);

@@ -10,7 +10,7 @@ it("counts graphemes after trimming, preserves line breaks and rejects invisible
   expect(checkTemplate([], "a", glyph.repeat(2001)).valid).toBe(false);
   expect(checkTemplate([], "a\nb", "x").valid).toBe(false);
   expect(checkTemplate([], "x", "  a\r\nb  ").text.value).toBe("a\nb");
-  for (const blank of ["", " \t\n　", "\u200b\u200d", "\uFE0F"]) {
+  for (const blank of ["", " \t\n　", "\u200b\u200d", "\uFE0F", "\u3164", "\u2800"]) {
     expect(checkTemplate([], blank, "x").valid).toBe(false);
     expect(checkTemplate([], "x", blank).valid).toBe(false);
   }

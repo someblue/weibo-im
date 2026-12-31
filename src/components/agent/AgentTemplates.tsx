@@ -98,7 +98,7 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
       ) : (
         <>
           {full && <p role="status" className="text-xs text-muted-foreground">已满 {templateLimit} 条，请先删除一个模板。</p>}
-          {!items.length && <p className="text-muted-foreground">还没有模板，可以添加自己的常用提问。</p>}
+          {!items.length && <p className="text-muted-foreground">还没有模板，可以添加常用提问。</p>}
           <div className={managing ? "divide-y divide-border rounded-xl border border-border bg-card" : "flex flex-wrap gap-1.5"}>
             {items.map(item => {
               const ref = (node: HTMLButtonElement | null) => {

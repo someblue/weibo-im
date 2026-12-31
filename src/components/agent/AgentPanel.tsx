@@ -232,7 +232,11 @@ export function AgentPanel({ accountId, contacts, open, onToggle, conversationKe
         </>
       ) : (
         <EmptyAgentPanel accountId={accountId} draft={draft} scoped={scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
-          if (draft !== prompt) controller.updateDraft(prompt);
+          if (draft === prompt) {
+            input.current?.focus();
+            return;
+          }
+          controller.updateDraft(prompt);
           const placeholder = prompt.indexOf("「」");
           const caret = placeholder < 0 ? prompt.length : placeholder + 1;
           requestAnimationFrame(() => {

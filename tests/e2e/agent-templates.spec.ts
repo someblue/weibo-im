@@ -52,6 +52,11 @@ test("scoped templates fill only the draft, preserve picker choices and protect 
   await draft(page).fill("");
   await button(page, "我的提问").click();
   await expect(draft(page)).toHaveJSProperty("selectionStart", "从「示例」里找「".length);
+  await draft(page).evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(1, 3));
+  await button(page, "我的提问").click();
+  await expect(draft(page)).toBeFocused();
+  await expect(draft(page)).toHaveJSProperty("selectionStart", 1);
+  await expect(draft(page)).toHaveJSProperty("selectionEnd", 3);
   expect(await trigger.innerText()).toEqual(selection);
   await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
   await page.getByTestId("agent-history-toggle").click();
@@ -210,13 +215,27 @@ test("failed reads, corrupt records and write errors never silently replace a li
   await page.evaluate(() => { sessionStorage.removeItem("failWrite"); });
   await button(page, "保存").click();
   await expect(button(page, "重试样例")).toBeVisible();
+  await fillTemplate(page, "冲突", "不能覆盖新的设置");
+  await page.evaluate(key => localStorage.setItem(key, "[]"), storageKey);
+  await button(page, "保存").click();
+  await expect(page.getByText(/模板已变化/)).toBeVisible();
+  await button(page, "取消").click();
+  await page.getByTestId("agent-panel-toggle").click();
+  await page.getByTestId("agent-panel-toggle").click();
+  await expect(page.getByText(/还没有模板/)).toBeVisible();
 });
 
 for (const scale of [90, 100, 115, 140]) {
   test(`template controls and long titles fit at ${scale}% on 840×560`, async ({ page }) => {
     await page.setViewportSize({ width: 840, height: 560 });
-    await page.addInitScript(value => localStorage.setItem("weibo-im.display-scale", String(value)), scale);
+    await page.addInitScript(value => {
+      localStorage.setItem("weibo-im.display-scale", String(value));
+      localStorage.setItem("weibo-im.agent-panel.width-percent", "20");
+    }, scale);
     await open(page);
+    await expect(page.locator("html")).toHaveCSS("font-size", 16 * scale / 100 + "px");
+    const minimum = Math.round(260 * Math.max(1, scale / 100));
+    await expect.poll(async () => (await page.getByTestId("agent-panel").boundingBox())?.width).toBeCloseTo(minimum, 0);
     const title = "每日工作项目回顾总结报告";
     await fillTemplate(page, title, "很长的提问\n".repeat(100));
     const dialog = page.getByRole("dialog");

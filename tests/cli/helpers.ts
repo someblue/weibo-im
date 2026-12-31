@@ -32,7 +32,8 @@ export interface MockServer {
   close: () => Promise<void>;
 }
 
-const DEFAULT_HEALTH: HealthResponse = {
+const DEFAULT_HEALTH: HealthResponse & {cliProtocol:number;capabilities:string[];instanceId:string} = {
+  cliProtocol:2, capabilities:["explicit-uid","profiles","accounts","pinned-session"], instanceId:"instance",
   version: "1.0.0",
   service: "weibo-im-desktop",
   buildId: "test-build",
@@ -80,7 +81,7 @@ export async function startMockServer(
       }
 
       const status = route.status ?? 200;
-      const headers = { "content-type": "application/json", ...(route.headers ?? {}) };
+      const headers = { "X-IM-UID":"5566","X-IM-Revision":"r1","content-type": "application/json", ...(route.headers ?? {}) };
       response.writeHead(status, headers);
       if (route.body !== undefined) {
         response.end(route.body);
@@ -116,6 +117,9 @@ function resolveRoute(
       return { status: 503, json: { ok: false, error: { code: "DOWN", message: "down" } } };
     }
     return health ?? { json: DEFAULT_HEALTH };
+  }
+  if(request.pathname==="/api/cli/v2/resolve" && !routes[request.pathname]) {
+    return {json:{ok:true,uid:"5566",profile:null,revision:"r1"}};
   }
   const route = routes[request.pathname];
   if (route === undefined) {
@@ -190,10 +194,10 @@ export function makeContact(overrides: Partial<WeiboContact> = {}): WeiboContact
 export function makeContactsResponse(
   contacts: WeiboContact[],
   overrides: Partial<ContactsResponse> = {}
-): ContactsResponse {
+): Omit<ContactsResponse,"accountId"> & {uid:string;profile:null} {
   return {
     ok: true,
-    accountId: "uid:5566",
+    uid:"5566",profile:null,
     contacts,
     upstream: { status: "ok", fetchedAt: 1_757_000_000 },
     ...overrides,
@@ -203,10 +207,10 @@ export function makeContactsResponse(
 export function makeMessagesResponse(
   messages: WeiboMessage[],
   overrides: Partial<MessagesResponse> = {}
-): MessagesResponse {
+): Omit<MessagesResponse,"accountId"> & {uid:string;profile:null} {
   return {
     ok: true,
-    accountId: "uid:5566",
+    uid:"5566",profile:null,
     conversationKey: "group:123",
     messages,
     hasMore: false,
@@ -219,10 +223,10 @@ export function makeMessagesResponse(
 export function makeSearchResponse(
   hits: SearchResponse["hits"],
   overrides: Partial<SearchResponse> = {}
-): SearchResponse {
+): Omit<SearchResponse,"accountId"> & {uid:string;profile:null} {
   return {
     ok: true,
-    accountId: "uid:5566",
+    uid:"5566",profile:null,
     query: "hello",
     hits,
     ...overrides,

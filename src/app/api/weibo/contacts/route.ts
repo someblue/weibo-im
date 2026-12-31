@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { ContactsResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
 import { sessionForAccount } from "@/server/weibo/mutation";
@@ -11,7 +12,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: Request) {
+export const GET = withDesktopView(async function GET(request?: Request) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
@@ -44,4 +45,4 @@ export async function GET(request?: Request) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

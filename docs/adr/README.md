@@ -8,3 +8,4 @@
 - [0004 消息种类与设计令牌](0004-message-kind-and-design-tokens.md)
 - [0005 桌面内嵌登录](0005-desktop-login.md)
 - [0006 历史消息覆盖、升级与按日期回溯](0006-history.md)
+- [0007 多账号与 CLI v2](0007-accounts.md)

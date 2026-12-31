@@ -1,5 +1,7 @@
 # ADR-0002：桌面运行时不能依赖不存在的静态 API
 
+> [ADR-0007](0007-accounts.md) 更新登录、账号身份、CLI 与桌面通道规则。下面相应旧约定仅供历史参考。
+
 - 日期：2026-09-05
 - 状态：修订，采用随包生产 Node 服务；原“未来 Rust command”方案保留为候选，不代表已实现
 - 修订（2026-09-05 由 ADR-0003 决定，2026-09-06 S-38 阶段 1 落地）：启动 token、`/desktop-start` cookie 交换、健康检查 token 头与 `Origin` 校验移除，服务对本机进程与浏览器开放，只保留 Host 允许列表；`env_clear()` 改为捕获登录 shell 环境后透传。loopback 绑定、端口独占、随包 Node 与 build ID 校验不变。

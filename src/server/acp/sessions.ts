@@ -1,4 +1,4 @@
-import { getSessionSelection, saveSessionSelection } from "@/server/store/agent-sessions";
+import { sessionOwner,getSessionSelection, saveSessionSelection } from "@/server/store/agent-sessions";
 import { randomUUID } from "node:crypto";
 import {
   deleteAgentSession,
@@ -236,6 +236,7 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
 }
 
 export async function createSession(input: CreateAgentSessionRequest): Promise<AgentSessionResponse> {
+  const owner=sessionOwner();
   const adapter = requireAdapter(input.agentId);
   const launchId = resolutionFingerprint(adapter);
   if (input.launchId && launchId !== input.launchId) throw changed();
@@ -261,6 +262,7 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   })();
   try {
     await managed.ready;
+    if(owner!==sessionOwner()) throw changed();
     assertSelection(managed, input.agentId);
   } catch (error: unknown) {
     await discardAgentSession(managed);

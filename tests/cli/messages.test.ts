@@ -27,7 +27,7 @@ describe("weibo-im messages", () => {
 
   it("reads the latest page and passes the conversation key through as id and isGroup", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         json: makeMessagesResponse([
           makeMessage({ id: "1", text: "first", time: 1_757_000_001 }),
           makeMessage({ id: "2", text: "second", time: 1_757_000_002 }),
@@ -42,7 +42,7 @@ describe("weibo-im messages", () => {
     );
 
     expect(exitCode).toBe(EXIT_SUCCESS);
-    const request = server.requestsFor("/api/weibo/messages")[0];
+    const request = server.requestsFor("/api/cli/v2/messages")[0];
     expect(request.query).toEqual({ id: "123", isGroup: "true", maxMid: "0", count: "50" });
 
     const payload = JSON.parse(captured.stdout());
@@ -63,13 +63,13 @@ describe("weibo-im messages", () => {
 
   it("sends isGroup=false for a dm key", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": { json: makeMessagesResponse([]) },
+      "/api/cli/v2/messages": { json: makeMessagesResponse([]) },
     });
     const captured = createTestContext();
 
     await runCli(["messages", "dm:456", "--server", server.url], captured.context);
 
-    expect(server.requestsFor("/api/weibo/messages")[0].query).toMatchObject({
+    expect(server.requestsFor("/api/cli/v2/messages")[0].query).toMatchObject({
       id: "456",
       isGroup: "false",
     });
@@ -77,7 +77,7 @@ describe("weibo-im messages", () => {
 
   it("passes --before through as maxMid", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": { json: makeMessagesResponse([]) },
+      "/api/cli/v2/messages": { json: makeMessagesResponse([]) },
     });
     const captured = createTestContext();
 
@@ -86,7 +86,7 @@ describe("weibo-im messages", () => {
       captured.context
     );
 
-    expect(server.requestsFor("/api/weibo/messages")[0].query.maxMid).toBe("9999");
+    expect(server.requestsFor("/api/cli/v2/messages")[0].query.maxMid).toBe("9999");
   });
 
   it("walks nextCursor backwards with --all and prints oldest first", async () => {
@@ -112,7 +112,7 @@ describe("weibo-im messages", () => {
     ];
     const observedCursors: string[] = [];
     server = await startMockServer({
-      "/api/weibo/messages": (request: RecordedRequest, callIndex: number) => {
+      "/api/cli/v2/messages": (request: RecordedRequest, callIndex: number) => {
         observedCursors.push(request.query.maxMid);
         return { json: pages[callIndex] };
       },
@@ -140,7 +140,7 @@ describe("weibo-im messages", () => {
 
   it("stops at --max-pages even when the conversation continues", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (request: RecordedRequest, callIndex: number) => ({
         json: makeMessagesResponse(
           [makeMessage({ id: String(100 - callIndex), time: 1_757_000_000 + callIndex })],
           { hasMore: true, nextCursor: String(100 - callIndex) }
@@ -154,7 +154,7 @@ describe("weibo-im messages", () => {
       captured.context
     );
 
-    expect(server.requestsFor("/api/weibo/messages")).toHaveLength(2);
+    expect(server.requestsFor("/api/cli/v2/messages")).toHaveLength(2);
     const payload = JSON.parse(captured.stdout());
     expect(payload.pages).toBe(2);
     expect(payload.hasMore).toBe(true);
@@ -162,7 +162,7 @@ describe("weibo-im messages", () => {
 
   it("stops when the cursor stops moving", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         json: makeMessagesResponse([makeMessage({ id: "7" })], {
           hasMore: true,
           nextCursor: "7",
@@ -176,7 +176,7 @@ describe("weibo-im messages", () => {
       captured.context
     );
 
-    expect(server.requestsFor("/api/weibo/messages")).toHaveLength(1);
+    expect(server.requestsFor("/api/cli/v2/messages")).toHaveLength(1);
   });
 
   it("deduplicates ids that appear in two pages", async () => {
@@ -191,7 +191,7 @@ describe("weibo-im messages", () => {
       }),
     ];
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: pages[callIndex],
       }),
     });
@@ -223,7 +223,7 @@ describe("weibo-im messages", () => {
       [sessionGone, timedOut],
     ]) {
       const currentServer = await startMockServer({
-        "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+        "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
           json: makeMessagesResponse([makeMessage({ id: String(30 - callIndex * 10) })], {
             hasMore: callIndex === 0,
             nextCursor: callIndex === 0 ? "30" : null,
@@ -240,15 +240,15 @@ describe("weibo-im messages", () => {
 
       // A first page that only timed out must not mask a later page losing the session.
       expect(exitCode).toBe(EXIT_SESSION_EXPIRED);
-      expect(JSON.parse(captured.stdout()).upstream.error.code).toBe("SESSION_EXPIRED");
-      expect(captured.stderr()).toContain("session has expired");
+      expect(captured.stdout()).toBe("");
+      expect(captured.stderr()).toContain("SESSION_EXPIRED");
       await currentServer.close();
     }
   });
 
   it("keeps a non session failure when no page lost the session", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": (_request: RecordedRequest, callIndex: number) => ({
+      "/api/cli/v2/messages": (_request: RecordedRequest, callIndex: number) => ({
         json: makeMessagesResponse([makeMessage({ id: String(30 - callIndex * 10) })], {
           hasMore: callIndex === 0,
           nextCursor: callIndex === 0 ? "30" : null,
@@ -303,7 +303,7 @@ describe("weibo-im messages", () => {
 
   it("maps HTTP 401 to exit code 4", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         status: 401,
         json: { ok: false, error: { code: "SESSION_MISSING", message: "no cookie" } },
       },
@@ -318,7 +318,7 @@ describe("weibo-im messages", () => {
 
   it("maps any other non 2xx to exit code 1", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         status: 502,
         json: { ok: false, error: { code: "UPSTREAM_ERROR", message: "bad gateway" } },
       },
@@ -328,12 +328,12 @@ describe("weibo-im messages", () => {
     const exitCode = await runCli(["messages", "group:123", "--server", server.url], captured.context);
 
     expect(exitCode).toBe(EXIT_REQUEST_FAILED);
-    expect(captured.stderr()).toContain("HTTP 502 (UPSTREAM_ERROR)");
+    expect(captured.stderr()).toContain("UPSTREAM_ERROR");
   });
 
   it("keeps cookies and host paths out of a relayed error message", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         status: 500,
         json: {
           ok: false,
@@ -354,12 +354,12 @@ describe("weibo-im messages", () => {
     expect(stderrText).toContain("[REDACTED]");
   });
 
-  it("tolerates a response without an upstream block", async () => {
+  it("rejects a response without an upstream block", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         json: {
           ok: true,
-          accountId: "uid:1",
+          uid:"5566",profile:null,
           conversationKey: "group:123",
           messages: [makeMessage({ id: "5" })],
           hasMore: false,
@@ -371,13 +371,13 @@ describe("weibo-im messages", () => {
 
     const exitCode = await runCli(["messages", "group:123", "--server", server.url], captured.context);
 
-    expect(exitCode).toBe(EXIT_SUCCESS);
-    expect(JSON.parse(captured.stdout()).upstream).toEqual({ status: "ok", fetchedAt: null });
+    expect(exitCode).toBe(EXIT_REQUEST_FAILED);
+    expect(captured.stderr()).toContain("INVALID_RESPONSE");
   });
 
   it("renders a table on a TTY", async () => {
     server = await startMockServer({
-      "/api/weibo/messages": {
+      "/api/cli/v2/messages": {
         json: makeMessagesResponse([
           makeMessage({ id: "1", text: "hello there", time: 1_757_000_001 }),
         ]),
@@ -387,7 +387,7 @@ describe("weibo-im messages", () => {
 
     await runCli(["messages", "group:123", "--server", server.url], captured.context);
 
-    const lines = captured.stdoutLines();
+    const lines = captured.stdoutLines().slice(1);
     expect(lines[0]).toContain("TIME (UTC)");
     expect(lines[1]).toContain("2025-09-04 15:33");
     expect(lines[1]).toContain("hello there");

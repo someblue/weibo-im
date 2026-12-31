@@ -1,5 +1,7 @@
 # 微博桌面版 · 五项产品选择与两项离线提案
 
+> 多账号现行规则与 CLI v2 详见[账号指南](../accounts.md)。
+
 > #62 的单日筛选和加载交互以 [右侧搜索聊天记录](../message-history.md#右侧搜索聊天记录) 为准，旧多日提案仅供追溯。
 
 2026-12-23 · [固定基线 `e6efce2c`](https://github.com/someblue/weibo-im/commit/e6efce2c6e623c58641535b3ba6cd909c0b27fa0) · [原研究表](../research/README.md)

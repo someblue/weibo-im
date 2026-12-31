@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { lookupQuote } from "@/server/im/quote-lookup";
 import { InvalidParamsError } from "@/server/weibo/errors";
@@ -5,7 +6,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { sessionForAccount } from "@/server/weibo/mutation";
 import { parseBooleanParam, parseConversationKeyParam, parseStringId } from "@/server/weibo/validation";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   try {
     const params = request.nextUrl.searchParams;
     const session = sessionForAccount(params.get("accountId"));
@@ -18,4 +19,4 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

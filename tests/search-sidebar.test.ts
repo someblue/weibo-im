@@ -89,7 +89,7 @@ it("upgrades v21 without a startup scan, rebuilds on demand and checks owner bef
     db.exec("drop trigger " + name);
   db.exec("drop table search_index; update schema_version set version=21");
   resetStoreForTests();
-  expect(currentSchemaVersion()).toBe(22);
+  expect(currentSchemaVersion()).toBe(23);
   expect(getDatabase().prepare("select * from search_index").all()).toHaveLength(0);
   expect(await read({ kind: "file" })).toMatchObject({ matchCount: 2, unknownFiles: 1 });
   expect(await read({ kind: "file" }, ".PDF")).toMatchObject({ matchCount: 1, hits: [{ filename: "海报.pdf" }] });

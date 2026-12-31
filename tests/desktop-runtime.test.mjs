@@ -130,13 +130,13 @@ test("Host allow list admits loopback names and refuses everything else (ADR-000
   assert.equal(await statusWithHost("example.com", "/api/weibo/contacts"), 403);
 });
 
-test("missing Weibo credentials yield a session error, never sample history", async () => {
+test("unverified requests never reach desktop history", async () => {
   for (const endpoint of ["contacts", "messages?id=101&isGroup=true"]) {
     const result = await fetch(`${origin}/api/weibo/${endpoint}`);
-    assert.equal(result.status, 401);
+    assert.equal(result.status, 426);
     const body = await result.json();
     assert.equal(body.ok, false);
-    assert.equal(body.error.code, "SESSION_MISSING");
+    assert.equal(body.error.code, "CLI_INCOMPATIBLE");
   }
 });
 
@@ -152,17 +152,17 @@ test("occupied port fails instead of reusing a different service", async () => {
   } finally { clearTimeout(timeout); }
 });
 
-test("read reaches parameter validation regardless of Origin: no CSRF origin check remains", async () => {
+test("Origin alone cannot grant desktop write access", async () => {
   const session = path.join(directory, "missing-session.json");
   writeFileSync(session, JSON.stringify({ cookie: "synthetic-not-a-real-weibo-session", uid: "9001" }), { mode: 0o600 });
   try {
     for (const requestOrigin of [origin, "https://example.com"]) {
       const response = await fetch(`${origin}/api/weibo/read`, { method: "POST",
         headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: "{}" });
-      assert.equal(response.status, 400, `Origin ${requestOrigin}`);
+      assert.equal(response.status, 426, `Origin ${requestOrigin}`);
       const body = await response.json();
       assert.equal(body.ok, false);
-      assert.equal(body.error.code, "INVALID_PARAMS");
+      assert.equal(body.error.code, "CLI_INCOMPATIBLE");
     }
   } finally { rmSync(session); }
 });

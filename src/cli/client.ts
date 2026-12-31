@@ -1,177 +1,173 @@
 import type { HealthResponse } from "@/types/api";
+import { capabilities, issues, validUid, validProfile, type Target, type Issue } from "@/domain/accounts";
 import type { CliContext } from "./context";
 import { resolveServer } from "./discovery";
-import {
-  RequestFailedError,
-  ServiceUnavailableError,
-  SessionExpiredError,
-  sanitizeServerMessage,
-} from "./errors";
-import { NetworkError, requestHttp, requestUrl, type HttpResponse } from "./http";
+import { CliError, UsageError, sanitizeServerMessage } from "./errors";
+import { requestHttp, type HttpResponse } from "./http";
 
 export const HEALTH_PATH = "/api/desktop/health";
 export const DESKTOP_SERVICE_NAME = "weibo-im-desktop";
-
-const DEFAULT_TIMEOUT_MILLISECONDS = 30_000;
-const HEALTH_TIMEOUT_MILLISECONDS = 5_000;
-
-export type QueryParameters = Record<string, string | number | boolean | undefined>;
-
-export async function connectToDesktop(context: CliContext, serverFlag?: string) {
-  const { baseUrl } = resolveServer(context, serverFlag);
-  const client = new ApiClient(baseUrl);
-  const health = await client.probeHealth();
-  return { client, health };
+const prefix = "/api/cli/v2/";
+type QueryParameters = Record<string, string | number | boolean | undefined>;
+export function issue(code: Issue): never {
+  const [, exit, message] = issues[code];
+  throw new CliError(message, exit, null, code);
 }
-
-export class ApiClient {
-  readonly baseUrl: string;
-  private readonly timeoutMilliseconds: number;
-
-  constructor(baseUrl: string, timeoutMilliseconds: number = DEFAULT_TIMEOUT_MILLISECONDS) {
-    this.baseUrl = baseUrl;
-    this.timeoutMilliseconds = timeoutMilliseconds;
-  }
-
-  /**
-   * Confirms the loopback port really belongs to the desktop app. A refused connection, a
-   * non-200 answer, or a foreign `service` field all mean "app not running" (exit code 3).
-   */
-  async probeHealth(): Promise<HealthResponse> {
-    let response: HttpResponse;
-    try {
-      response = await requestUrl(this.buildUrl(HEALTH_PATH, {}), HEALTH_TIMEOUT_MILLISECONDS);
-    } catch (error: unknown) {
-      throw new ServiceUnavailableError(
-        "Weibo IM is not reachable at " + this.baseUrl + " (" + describeNetworkError(error) + ")"
-      );
-    }
-    if (response.status !== 200) {
-      throw new ServiceUnavailableError(
-        "Weibo IM is not reachable at " +
-          this.baseUrl +
-          " (health check returned HTTP " +
-          String(response.status) +
-          ")"
-      );
-    }
-    const payload = decodeJson(response.body);
-    const service =
-      typeof payload === "object" && payload !== null
-        ? (payload as { service?: unknown }).service
-        : undefined;
-    if (service !== DESKTOP_SERVICE_NAME) {
-      throw new ServiceUnavailableError(
-        "Something else is listening on " + this.baseUrl + "; it is not the Weibo IM app"
-      );
-    }
-    return payload as HealthResponse;
-  }
-
-  async getJson<TResponse>(pathname: string, query: QueryParameters): Promise<TResponse> {
-    const response = await this.send(pathname, query);
-    const payload = decodeJson(response.body);
-    if (response.status < 200 || response.status >= 300) {
-      throw toApiError(response.status, payload);
-    }
-    if (typeof payload !== "object" || payload === null) {
-      throw new RequestFailedError("The service returned a malformed response body");
-    }
-    return payload as TResponse;
-  }
-
-  /** Used by `image`; the proxy answers with image bytes on success and JSON on failure. */
-  async getBinary(pathname: string, query: QueryParameters): Promise<HttpResponse> {
-    const response = await this.send(pathname, query);
-    if (response.status < 200 || response.status >= 300) {
-      throw toApiError(response.status, decodeJson(response.body));
-    }
-    if (response.contentType.includes("application/json")) {
-      throw toApiError(response.status, decodeJson(response.body));
-    }
-    return response;
-  }
-
-  async post(pathname: string, body: Buffer, headers: Record<string, string>): Promise<HttpResponse> {
-    let response: HttpResponse;
-    try {
-      response = await requestHttp(this.buildUrl(pathname, {}), this.timeoutMilliseconds, {
-        method: "POST",
-        headers: { origin: this.baseUrl, ...headers },
-        body,
-      });
-    } catch (error: unknown) {
-      throw new ServiceUnavailableError(
-        "Lost the connection to Weibo IM at " + this.baseUrl + " (" + describeNetworkError(error) + ")"
-      );
-    }
-    return response;
-  }
-
-  private async send(pathname: string, query: QueryParameters): Promise<HttpResponse> {
-    try {
-      return await requestUrl(this.buildUrl(pathname, query), this.timeoutMilliseconds);
-    } catch (error: unknown) {
-      // Health already succeeded, so losing the connection now means the app went away.
-      throw new ServiceUnavailableError(
-        "Lost the connection to Weibo IM at " +
-          this.baseUrl +
-          " (" +
-          describeNetworkError(error) +
-          ")"
-      );
-    }
-  }
-
-  private buildUrl(pathname: string, query: QueryParameters): URL {
-    const targetUrl = new URL(this.baseUrl + pathname);
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined) {
-        targetUrl.searchParams.set(key, String(value));
-      }
-    }
-    return targetUrl;
-  }
-}
-
-function decodeJson(body: Buffer): unknown {
+function decode(response: HttpResponse, sending = false) {
+  let payload;
   try {
-    return JSON.parse(body.toString("utf8"));
+    payload = JSON.parse(response.body.toString("utf8"));
   } catch {
-    return null;
+    issue(sending ? "SEND_UNKNOWN" : "INVALID_RESPONSE");
   }
-}
-
-/**
- * HTTP 401 is always a session problem (ADR-0003: `SESSION_MISSING` and `SESSION_EXPIRED`
- * are the only 401s the service emits), everything else is a plain request failure.
- */
-function toApiError(status: number, payload: unknown): RequestFailedError | SessionExpiredError {
-  const errorBody =
-    typeof payload === "object" && payload !== null
-      ? (payload as { error?: { code?: unknown; message?: unknown } }).error
-      : undefined;
-  const code = typeof errorBody?.code === "string" ? errorBody.code : "UNKNOWN";
-  const message =
-    typeof errorBody?.message === "string"
-      ? sanitizeServerMessage(errorBody.message)
-      : "no details provided";
-
-  if (status === 401) {
-    return new SessionExpiredError(
-      "The Weibo session is not usable (" + code + "): " + message + ". Ask the user to refresh it.",
-      code
+  if (response.status < 200 || response.status >= 300) {
+    const { code, message } = payload?.error ?? {};
+    if (Object.hasOwn(issues, code)) issue(code);
+    if (sending && response.status >= 500) issue("SEND_UNKNOWN");
+    throw new CliError(
+      sanitizeServerMessage(message || "Request failed"),
+      response.status === 401 ? 4 : response.status === 400 ? 2 : 1,
+      null,
+      code,
     );
   }
-  return new RequestFailedError(
-    "Request failed with HTTP " + String(status) + " (" + code + "): " + message,
-    code
-  );
+  if (!payload || typeof payload !== "object") issue(sending ? "SEND_UNKNOWN" : "INVALID_RESPONSE");
+  return payload;
 }
-
-function describeNetworkError(error: unknown): string {
-  if (error instanceof NetworkError) {
-    return error.code;
+export async function connectToDesktop(context: CliContext, server?: string, scoped = true) {
+  const { baseUrl } = resolveServer(context, server);
+  const url = new URL(baseUrl);
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.pathname !== "/")
+    throw new UsageError("Expected a local desktop origin");
+  const client = new ApiClient(baseUrl);
+  const health = await client.probeHealth();
+  if (scoped) client.target = await client.resolve(context.selector ?? {});
+  return { client, health };
+}
+export class ApiClient {
+  private instance = "";
+  target?: Target;
+  constructor(readonly baseUrl: string) {}
+  get identity() {
+    if (!this.target) issue("ACCOUNT_REQUIRED");
+    return { uid: this.target.uid, profile: this.target.profile };
   }
-  return "E_NETWORK";
+  get heading() {
+    return "UID " + this.identity.uid + "  PROFILE " + (this.identity.profile ?? "-") + "\n";
+  }
+  async probeHealth(): Promise<HealthResponse> {
+    const response = await requestHttp(new URL(this.baseUrl + HEALTH_PATH), 5000, { method: "GET" }).catch(
+      () => issue("SERVICE_UNAVAILABLE"),
+    );
+    if (response.status !== 200) issue("SERVICE_UNAVAILABLE");
+    let health;
+    try {
+      health = JSON.parse(response.body.toString());
+    } catch {
+      issue("SERVICE_UNAVAILABLE");
+    }
+    if (health?.service !== DESKTOP_SERVICE_NAME) issue("SERVICE_UNAVAILABLE");
+    if (
+      health.cliProtocol !== 2 ||
+      typeof health.instanceId !== "string" ||
+      !health.instanceId ||
+      !Array.isArray(health.capabilities) ||
+      !capabilities.every((c) => health.capabilities.includes(c))
+    )
+      issue("CLI_INCOMPATIBLE");
+    this.instance = health.instanceId;
+    return health;
+  }
+  private async call(
+    path: string,
+    query: QueryParameters = {},
+    body?: Buffer,
+    contentType = "application/json",
+    target?: Target,
+  ) {
+    const url = new URL(this.baseUrl + prefix + path);
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    const headers: Record<string, string> = { "X-CLI-Protocol": "2", "X-IM-Instance": this.instance };
+    if (target) Object.assign(headers, { "X-IM-UID": target.uid, "X-IM-Revision": target.revision });
+    if (body) Object.assign(headers, { origin: this.baseUrl, "content-type": contentType });
+    return requestHttp(url, 30000, { method: body ? "POST" : "GET", body, headers }).catch(() =>
+      issue(path === "send-batch" ? "SEND_UNKNOWN" : "SERVICE_UNAVAILABLE"),
+    );
+  }
+  async management(path: string, body?: object, target?: Target) {
+    const response = await this.call(
+      path,
+      {},
+      body ? Buffer.from(JSON.stringify(body)) : undefined,
+      undefined,
+      target,
+    );
+    const value = decode(response);
+    if (value.ok !== true) issue("INVALID_RESPONSE");
+    return { value, status: response.status };
+  }
+  async resolve(selector: { uid?: string; profile?: string }): Promise<Target> {
+    const { value } = await this.management("resolve", selector);
+    if (
+      !validUid(value.uid) ||
+      (value.profile !== null && !validProfile(value.profile)) ||
+      typeof value.revision !== "string" ||
+      !value.revision
+    )
+      issue("INVALID_RESPONSE");
+    if (
+      (selector.uid && selector.uid !== value.uid) ||
+      (selector.profile && selector.profile !== value.profile)
+    )
+      issue("ACCOUNT_MISMATCH");
+    return value;
+  }
+  private verify(response: HttpResponse, payload?: Target, sending = false) {
+    const target = this.target;
+    if (
+      !target ||
+      response.uid !== target.uid ||
+      response.revision !== target.revision ||
+      (payload &&
+        (payload.uid !== target.uid || payload.profile !== target.profile || "accountId" in payload))
+    )
+      issue(sending ? "SEND_UNKNOWN" : "ACCOUNT_MISMATCH");
+  }
+  async getJson<T>(path: string, query: QueryParameters): Promise<T> {
+    const response = await this.call(path, query, undefined, undefined, this.target);
+    const payload = decode(response);
+    this.verify(response, payload);
+    if (
+      payload.ok !== true ||
+      (path !== "search" && !["ok", "unreachable"].includes(payload.upstream?.status))
+    )
+      issue("INVALID_RESPONSE");
+    if (payload.upstream?.error?.code === "SESSION_EXPIRED") issue("SESSION_EXPIRED");
+    if (path === "messages" && payload.conversationKey !== (query.isGroup ? "group:" : "dm:") + query.id)
+      issue("ACCOUNT_MISMATCH");
+    return payload;
+  }
+  async getBinary(path: string, query: QueryParameters) {
+    const response = await this.call(path, query, undefined, undefined, this.target);
+    if (response.status !== 200 || response.contentType.includes("application/json")) {
+      decode(response);
+      issue("INVALID_RESPONSE");
+    }
+    this.verify(response);
+    return response;
+  }
+  async send(body: Buffer, contentType: string, key: string) {
+    const response = await this.call("send-batch", {}, body, contentType, this.target);
+    const report = decode(response, true);
+    this.verify(response, report, true);
+    if (
+      typeof report.ok !== "boolean" ||
+      !Array.isArray(report.items) ||
+      !report.items.length ||
+      report.conversationKey !== key
+    )
+      issue("SEND_UNKNOWN");
+    return report;
+  }
 }

@@ -1,7 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 import { prepareFakeAgentRuntime } from "./tests/e2e/helpers/fake-adapters";
 
-const agentRuntime = prepareFakeAgentRuntime();
+const agentRuntime = prepareFakeAgentRuntime("weibo-im-e2e-agent-"+(process.env.WEIBO_IM_TEST_SLOT??"default"));
+const desktopKey = process.env.WEIBO_IM_TEST_KEY ??= crypto.randomUUID();
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -19,6 +20,7 @@ export default defineConfig({
   outputDir: "test-results/artifacts",
   use: {
     baseURL: "http://127.0.0.1:3107",
+    storageState:{origins:[],cookies:[{name:"im_desktop_3107",value:desktopKey,domain:"127.0.0.1",path:"/api",secure:false,httpOnly:true,sameSite:"Strict",expires:-1}]},
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "retain-on-failure",
@@ -34,6 +36,7 @@ export default defineConfig({
     // Browser-level mocks cover every IM route, but a missed one must never create a database
     // inside the repository: keep the dev server on a throwaway store.
     env: {
+      WEIBO_DESKTOP_KEY:desktopKey,
       WEIBO_COOKIE: "",
       WEIBO_SESSION_FILE: "nonexistent-session-file-for-tests.json",
       WEIBO_IM_DB: ":memory:",

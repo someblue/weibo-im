@@ -66,7 +66,7 @@ export async function runMessages(context: CliContext, argv: string[]): Promise<
   let worstUpstream: UpstreamStatus = { status: "ok", fetchedAt: null };
 
   while (pagesRead < pageBudget) {
-    const response = await client.getJson<MessagesResponse>("/api/weibo/messages", {
+    const response = await client.getJson<MessagesResponse>("messages", {
       id: conversation.id,
       isGroup: conversation.isGroup,
       maxMid: cursor ?? "0",
@@ -99,7 +99,7 @@ export async function runMessages(context: CliContext, argv: string[]): Promise<
   if (shouldRenderJson(context, parsed.global)) {
     writeJson(context, {
       ok: true,
-      accountId: lastResponse?.accountId ?? null,
+      ...client.identity,
       conversationKey: conversation.key,
       count: messages.length,
       pages: pagesRead,
@@ -109,7 +109,7 @@ export async function runMessages(context: CliContext, argv: string[]): Promise<
       messages,
     });
   } else {
-    context.stdout(renderMessagesTable(messages));
+    context.stdout(client.heading+renderMessagesTable(messages));
   }
   return exitCode;
 }

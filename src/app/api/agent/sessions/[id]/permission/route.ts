@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import {
   answerSessionPermission,
   parsePermissionBody,
@@ -14,7 +15,7 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function POST(request: Request, context: RouteContext) {
+export const POST = withDesktopView(async function POST(request: Request, context: RouteContext) {
   try {
     requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
@@ -25,4 +26,4 @@ export async function POST(request: Request, context: RouteContext) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

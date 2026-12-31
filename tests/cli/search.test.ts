@@ -31,18 +31,18 @@ describe("weibo-im search", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "cli-search-"));
     vi.stubEnv("WEIBO_IM_DB", path.join(dir, "history.sqlite"));
     vi.stubEnv("WEIBO_COOKIE", "synthetic");
-    vi.stubEnv("WEIBO_ACCOUNT_ID", "9001");
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "5566");
     try {
       resetStoreForTests();
       server = await startMockServer({
-        "/api/weibo/search": async ({ query }) => {
-          const response = await GET(new NextRequest("http://localhost/api/weibo/search?" + new URLSearchParams(query)));
-          return { status: response.status, json: await response.json() };
+        "/api/cli/v2/search": async ({ query }) => {
+          const response = await GET(new NextRequest("http://localhost/api/cli/v2/search?" + new URLSearchParams(query)));
+          const json=await response.json(); delete json.accountId; return {status:response.status,json:{...json,uid:"5566",profile:null}};
         },
       });
       const url = server.url;
       const save = (id: string, content: string, recalled = false) =>
-        upsertMessages("uid:9001", "group:123", [toUpsert({
+        upsertMessages("uid:5566", "group:123", [toUpsert({
           id, content, time: 1700000000, ...(recalled && { type: 344, recall_status: 1 }),
         })], 1700000000);
       async function check(query: string, id?: string, recalled = false) {
@@ -53,7 +53,7 @@ describe("weibo-im search", () => {
         expect(await runCli([...args, "--json"], json.context)).toBe(EXIT_SUCCESS);
         const result = JSON.parse(json.stdout());
         if (id) {
-          expect.soft(table.stdoutLines()).toEqual([expect.stringContaining("KEY"), expect.stringContaining(query)]);
+          expect.soft(table.stdoutLines().slice(1)).toEqual([expect.stringContaining("KEY"), expect.stringContaining(query)]);
           expect.soft(result).toMatchObject({ count: 1, hits: [{ message: { id, text: query, recalled } }] });
         } else {
           expect.soft(table.stdout()).toContain("No matches");
@@ -100,7 +100,7 @@ describe("weibo-im search", () => {
 
   it("forwards q, key and count and projects the hits", async () => {
     server = await startMockServer({
-      "/api/weibo/search": {
+      "/api/cli/v2/search": {
         json: makeSearchResponse([
           { conversationKey: "group:123", message: makeMessage({ id: "77", text: "budget draft" }) },
         ]),
@@ -114,7 +114,7 @@ describe("weibo-im search", () => {
     );
 
     expect(exitCode).toBe(EXIT_SUCCESS);
-    expect(server.requestsFor("/api/weibo/search")[0].query).toEqual({
+    expect(server.requestsFor("/api/cli/v2/search")[0].query).toEqual({
       q: "budget",
       key: "group:123",
       count: "5",
@@ -128,12 +128,12 @@ describe("weibo-im search", () => {
   });
 
   it("omits key when no conversation is given", async () => {
-    server = await startMockServer({ "/api/weibo/search": { json: makeSearchResponse([]) } });
+    server = await startMockServer({ "/api/cli/v2/search": { json: makeSearchResponse([]) } });
     const captured = createTestContext();
 
     await runCli(["search", "hello", "--server", server.url], captured.context);
 
-    expect(server.requestsFor("/api/weibo/search")[0].query).toEqual({ q: "hello", count: "20" });
+    expect(server.requestsFor("/api/cli/v2/search")[0].query).toEqual({ q: "hello", count: "20" });
     expect(JSON.parse(captured.stdout()).key).toBeNull();
   });
 
@@ -158,7 +158,7 @@ describe("weibo-im search", () => {
 
   it("maps HTTP 401 to exit code 4", async () => {
     server = await startMockServer({
-      "/api/weibo/search": {
+      "/api/cli/v2/search": {
         status: 401,
         json: { ok: false, error: { code: "SESSION_EXPIRED", message: "expired" } },
       },
@@ -172,7 +172,7 @@ describe("weibo-im search", () => {
 
   it("renders a table on a TTY", async () => {
     server = await startMockServer({
-      "/api/weibo/search": {
+      "/api/cli/v2/search": {
         json: makeSearchResponse([
           { conversationKey: "dm:9", message: makeMessage({ id: "77", text: "budget draft" }) },
         ]),
@@ -182,14 +182,14 @@ describe("weibo-im search", () => {
 
     await runCli(["search", "budget", "--server", server.url], captured.context);
 
-    const lines = captured.stdoutLines();
+    const lines = captured.stdoutLines().slice(1);
     expect(lines[0]).toContain("KEY");
     expect(lines[1]).toContain("dm:9");
     expect(lines[1]).toContain("budget draft");
   });
 
   it("says so when nothing matched", async () => {
-    server = await startMockServer({ "/api/weibo/search": { json: makeSearchResponse([]) } });
+    server = await startMockServer({ "/api/cli/v2/search": { json: makeSearchResponse([]) } });
     const captured = createTestContext({ isTty: true });
 
     await runCli(["search", "nothing", "--server", server.url], captured.context);

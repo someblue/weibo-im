@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { parsePromptBody, parseSessionId, promptSession, readJsonBody, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -9,7 +10,7 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export const POST = withDesktopView(async function POST(request: NextRequest, context: RouteContext) {
   try {
     requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
@@ -20,4 +21,4 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

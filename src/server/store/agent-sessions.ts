@@ -1,3 +1,5 @@
+import { assertView, registry } from "@/server/accounts/registry";
+
 import type { AgentId, AgentSessionRecord } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
 import { getDatabase } from "./db";
@@ -55,17 +57,22 @@ const COLUMN_BY_FIELD: Record<keyof AgentSessionPatch, string> = {
   updatedAt: "updated_at",
 };
 
+export function sessionOwner() {
+  assertView();
+  return process.env.WEIBO_DESKTOP_KEY ? (registry().current()?.uid ?? "guest") : "";
+}
+
 export function listAgentSessions(): AgentSessionRecord[] {
   const records = getDatabase()
-    .prepare(`select ${SELECT_COLUMNS} from agent_sessions order by updated_at desc, id asc`)
-    .all() as unknown as RawAgentSessionRecord[];
+    .prepare(`select ${SELECT_COLUMNS} from agent_sessions where owner=? order by updated_at desc, id asc`)
+    .all(sessionOwner()) as unknown as RawAgentSessionRecord[];
   return records.map(toRecord);
 }
 
 export function getAgentSession(id: string): AgentSessionRecord | null {
   const record = getDatabase()
-    .prepare(`select ${SELECT_COLUMNS} from agent_sessions where id = ?`)
-    .get(id) as unknown as RawAgentSessionRecord | undefined;
+    .prepare(`select ${SELECT_COLUMNS} from agent_sessions where id = ? and owner=?`)
+    .get(id, sessionOwner()) as unknown as RawAgentSessionRecord | undefined;
   return record ? toRecord(record) : null;
 }
 
@@ -77,16 +84,26 @@ export interface SessionSelection {
 
 /** Kept off the public history wire shape. Legacy sessions are bound on first load. */
 export function getSessionSelection(id: string): SessionSelection | null {
-  const row = getDatabase().prepare("select launch_id, selected_model, selected_effort from agent_sessions where id = ?")
-    .get(id) as { launch_id: string | null; selected_model: string | null; selected_effort: string | null } | undefined;
-  return row?.launch_id ? {
-    launchId: row.launch_id, model: row.selected_model ?? undefined, effort: row.selected_effort ?? undefined,
-  } : null;
+  const row = getDatabase()
+    .prepare("select launch_id, selected_model, selected_effort from agent_sessions where id = ? and owner=?")
+    .get(id, sessionOwner()) as
+    | { launch_id: string | null; selected_model: string | null; selected_effort: string | null }
+    | undefined;
+  return row?.launch_id
+    ? {
+        launchId: row.launch_id,
+        model: row.selected_model ?? undefined,
+        effort: row.selected_effort ?? undefined,
+      }
+    : null;
 }
 
 export function saveSessionSelection(id: string, selection: SessionSelection) {
-  getDatabase().prepare("update agent_sessions set launch_id=?, selected_model=?, selected_effort=? where id=?")
-    .run(selection.launchId, selection.model ?? null, selection.effort ?? null, id);
+  getDatabase()
+    .prepare(
+      "update agent_sessions set launch_id=?, selected_model=?, selected_effort=? where id=? and owner=?",
+    )
+    .run(selection.launchId, selection.model ?? null, selection.effort ?? null, id, sessionOwner());
 }
 
 export function insertAgentSession(record: AgentSessionRecord, selection?: SessionSelection): void {
@@ -94,8 +111,8 @@ export function insertAgentSession(record: AgentSessionRecord, selection?: Sessi
     .prepare(
       `insert into agent_sessions (
          id, agent_id, acp_session_id, title, cwd, model, effort,
-         conversation_key, prompt_count, created_at, updated_at, launch_id, selected_model, selected_effort
-       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         conversation_key, prompt_count, created_at, updated_at, launch_id, selected_model, selected_effort,owner
+       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       record.id,
@@ -111,14 +128,12 @@ export function insertAgentSession(record: AgentSessionRecord, selection?: Sessi
       record.updatedAt,
       selection?.launchId ?? null,
       selection?.model ?? null,
-      selection?.effort ?? null
+      selection?.effort ?? null,
+      sessionOwner(),
     );
 }
 
-export function updateAgentSession(
-  id: string,
-  patch: AgentSessionPatch
-): AgentSessionRecord | null {
+export function updateAgentSession(id: string, patch: AgentSessionPatch): AgentSessionRecord | null {
   const assignments: string[] = [];
   const values: (string | number | null)[] = [];
   for (const field of Object.keys(patch) as (keyof AgentSessionPatch)[]) {
@@ -133,12 +148,14 @@ export function updateAgentSession(
     return getAgentSession(id);
   }
   getDatabase()
-    .prepare(`update agent_sessions set ${assignments.join(", ")} where id = ?`)
-    .run(...values, id);
+    .prepare(`update agent_sessions set ${assignments.join(", ")} where id = ? and owner=?`)
+    .run(...values, id, sessionOwner());
   return getAgentSession(id);
 }
 
 export function deleteAgentSession(id: string): boolean {
-  const result = getDatabase().prepare("delete from agent_sessions where id = ?").run(id);
+  const result = getDatabase()
+    .prepare("delete from agent_sessions where id = ? and owner=?")
+    .run(id, sessionOwner());
   return asNumber(result.changes) > 0;
 }

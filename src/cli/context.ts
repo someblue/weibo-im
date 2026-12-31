@@ -3,6 +3,7 @@
  * captured streams and an instant `sleep`, so no command needs a process to run.
  */
 export interface CliContext {
+  selector?:{uid?:string;profile?:string};
   /** Only `WEIBO_IM_SERVER` and `WEIBO_IM_DATA_DIR` are read; a plain dictionary keeps
    *  tests free of the framework augmentations attached to `NodeJS.ProcessEnv`. */
   env: Record<string, string | undefined>;

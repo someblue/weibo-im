@@ -1,3 +1,4 @@
+import { binding, registry } from "@/server/accounts/registry";
 import { getMessageId } from "@/domain/im/message";
 import { getServerSession, type ServerSession } from "@/server/weibo/session";
 import { readContacts } from "./read-through";
@@ -17,7 +18,7 @@ export class GroupArchive {
       if (!/^[1-9]\d*$/.test(mid)) continue;
       if (!current()) return true;
       try {
-        if (!await archiveGroupPage(session, id, BigInt(mid), contact.unread_count > 0)) healthy = false;
+        if (!(await archiveGroupPage(session, id, BigInt(mid), contact.unread_count > 0))) healthy = false;
       } catch {
         healthy = false; // Keep this cursor and still give other groups a turn.
       }
@@ -31,9 +32,32 @@ export function startGroupArchive(): void {
   const tick = async () => {
     let healthy = false;
     try {
-      const session = getServerSession();
-      healthy = await archive.refresh(session, () => getServerSession()?.accountId === session?.accountId);
-    } catch { /* A failed contact refresh leaves the last successful baseline intact. */ }
+      if (process.env.WEIBO_DESKTOP_KEY) {
+        const rows = registry()
+          .rows()
+          .filter((row) => row.login === "signed_in");
+        const results = await Promise.allSettled(
+          rows.map((row) =>
+            binding.run(
+              { uid: row.uid, revision: row.revision, credentialGeneration: row.generation },
+              async () => {
+                const session = getServerSession();
+                return archive.refresh(session, () => {
+                  const active = registry().get(row.uid);
+                  return active?.revision === row.revision && active.generation === row.generation;
+                });
+              },
+            ),
+          ),
+        );
+        healthy = results.every((r) => r.status === "fulfilled" && r.value);
+      } else {
+        const session = getServerSession();
+        healthy = await archive.refresh(session, () => getServerSession()?.accountId === session?.accountId);
+      }
+    } catch {
+      /* A failed contact refresh leaves the last successful baseline intact. */
+    }
     setTimeout(tick, healthy ? 4000 : 30_000).unref();
   };
   setTimeout(tick, 1000).unref();

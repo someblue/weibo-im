@@ -1,3 +1,4 @@
+import { assertView, binding, registry } from "@/server/accounts/registry";
 import fs from "node:fs";
 import path from "node:path";
 import { accountIdForUid } from "@/server/im/account";
@@ -36,15 +37,15 @@ function resolveSessionFilePath(): string {
     : path.join(process.cwd(), ".local", "weibo-session.json");
 }
 
-/**
- * The desktop host writes `{ cookie, uid, store }` after Weibo has verified both (ADR-0005), and
- * rewrites it whenever it renews the session; it is re-read per request, so a renewal needs no
- * restart. A credential without its account is not a session: a file from before UIDs were
- * recorded asks the user to sign in once more instead of guessing whose history this is.
- *
- * `WEIBO_COOKIE` with `WEIBO_ACCOUNT_ID` is the development and test seam for the same pair.
- */
+/** The desktop and v2 CLI read the registry. Only standalone test harnesses
+ * can fall back to an injected pair or legacy fixture. */
 function loadCredential(): Credential | null {
+  assertView();
+  const target=binding.getStore();
+  if (target || process.env.WEIBO_SHELL_KEY || process.env.WEIBO_DESKTOP_KEY) {
+    const row=target ? registry().check(target,true) : registry().current();
+    return row && row.login === "signed_in" ? credentialFrom(row.cookie,row.uid) : null;
+  }
   if (process.env.WEIBO_COOKIE?.trim()) {
     return credentialFrom(process.env.WEIBO_COOKIE, process.env.WEIBO_ACCOUNT_ID);
   }

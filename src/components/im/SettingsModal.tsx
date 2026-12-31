@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { AccountList } from "./Accounts";
 import { DesktopUpdateControl } from "./DesktopUpdateControl";
 import { BackupControl } from "@/components/backup/BackupControl";
 import { BuildStamp } from "./BuildStamp";
@@ -320,7 +321,7 @@ export function SettingsModal({
         </div>
       </div>
     ),
-    account: (
+    account: <AccountList fallback={(
       <div className="rounded-xl border bg-card p-3.5" data-testid="settings-account">
         <p className="font-semibold">{currentBackupAccount ? "已登录微博账号" : "尚未登录微博账号"}</p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -342,7 +343,7 @@ export function SettingsModal({
         </div>
         {accountNotice && <p role="status" className="mt-2 text-xs">{accountNotice}</p>}
       </div>
-    ),
+    )}/>,
     history: currentBackupAccount && (
       <BackupControl key={currentBackupAccount} account={currentBackupAccount} onMerging={onMerging} />
     ),

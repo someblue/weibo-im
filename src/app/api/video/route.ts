@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { serveVideo } from "@/server/video/service";
 import { toErrorResponse } from "@/server/weibo/http";
 import { getServerSession } from "@/server/weibo/session";
@@ -12,4 +13,5 @@ async function serve(request: Request) {
   }
 }
 
-export { serve as GET, serve as HEAD };
+export const GET = withDesktopView(serve);
+export const HEAD = GET;

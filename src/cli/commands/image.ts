@@ -30,7 +30,7 @@ export async function runImage(context: CliContext, argv: string[]): Promise<num
 
   const { client } = await connectToDesktop(context, parsed.global.server);
 
-  const response = await client.getBinary("/api/avatar", { url: imageUrl });
+  const response = await client.getBinary("image", { url: imageUrl });
 
   try {
     fs.writeFileSync(outputPath, response.body);
@@ -43,6 +43,7 @@ export async function runImage(context: CliContext, argv: string[]): Promise<num
 
   const report = {
     ok: true as const,
+    ...client.identity,
     url: imageUrl,
     out: outputPath,
     bytes: response.body.length,
@@ -52,7 +53,7 @@ export async function runImage(context: CliContext, argv: string[]): Promise<num
     writeJson(context, report);
   } else {
     context.stdout(
-      "Saved " + String(report.bytes) + " bytes to " + outputPath + "\n"
+      client.heading+"Saved " + String(report.bytes) + " bytes to " + outputPath + "\n"
     );
   }
   return EXIT_SUCCESS;

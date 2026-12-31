@@ -1,5 +1,7 @@
 # 桌面回归旅程
 
+多账号专项见[账号指南](../product/accounts.md)。在隔离端验证旧会话迁移、单号免选、双号漏选、扫码错号、撤销与续期竞态、跨号分页及附件、桌面切换时 CLI 持续监听、别名改绑终止旧任务、私有入口与日志、备份边界。分别回归表情、模型偏好、模板、客服卡片、右侧搜索、收藏和下载。
+
 [运行与取证](README.md) · 产品基线 v0.4.2。每行是一个可判定的功能检查点，按旅程从上到下做。入口列也是机器核对的唯一归属，关联旅程双向选取。每个检查点都要保留本行证据及恢复结果。平台前缀仅限该系统，全矩阵按各旅程的「共用」「分端」清单合并重复架构，其余项逐架构列卡。仅 0.4.4 的实机范围见[受限回执](README.md#044-受限回执)，仍冻结全部平台卡。预期按全角分号逐条取证。「对照」只验受控输入，不能抵消实测。下文 A、B 是角色，不是账号名。A 为本机标准客户端，B 为同机已登录另一测试身份的官方网页，G 为授权测试群，D 为两人私聊，T 为本轮唯一无敏感信息的短标记。
 
 ### 七段核心流程
@@ -177,13 +179,14 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
+| cli.accounts | ab | cli:accounts cli:profile --uid --profile --from-uid ui:Accounts api:desktop/accounts api:desktop/credentials api:cli/v2/[...path] test:accounts-v2 test:e2e/accounts | 隔离端迁移单号后新增第二号，切号时持续监听，改绑后退出并重登 | 单号自动解析；双号漏选退出 2；旧接口拒绝；改绑后旧监听停止；日志和备份无身份凭据 | 身份校验、退出码和脱敏检查 |
 | cli.connect | ab | cli:whoami --help --server --json test:cli/bundle test:cli/discovery test:cli/dispatch test:cli/whoami | 随包命令 --help、help、各子命令 -h，C whoami --json。用本机关闭端口作低优先级对照，逐层撤去 flag、WEIBO_IM_SERVER、隔离 runtime.json，另试错误参数及退出应用 | 顺序为 flag、环境、运行文件、默认；健康与身份吻合；表格和 JSON 清晰；误参退出 2、停服 3、失效 4；B 无新增 | 各层命中、退出码与身份核对结果 |
 | cli.list | ab | cli:contacts --filter --search test:cli/contacts test:cli/upstream | B 发 T，C contacts --filter unread --search T，再换 all、group、dm，隔离输入另查离线缓存 | 与 A 列表顺序和筛选一致；对照 离线有 upstream 和 stderr 提醒；对照 缓存可用退出 0；不代读 | 行数、顺序、状态和未读 |
 | cli.read | ab | cli:messages --count --before --all --max-pages test:cli/messages | C messages K --count 5，再用 --before 上页 nextCursor 和 --all --max-pages 2，D/G 各比 B 历史 | 从旧到新；排除锚点；页数受限；无重复；正文引用附件正确 | 边界序号及页数 |
 | cli.search | ab | cli:search --key api:weibo/search test:cli/search | C search T --count 5，再加 --key K，隔离输入复查离线缓存 | 对照 离线仅命中已保存历史；范围缩小不越会话；不产生新消息 | 命中及范围对照 |
 | cli.watch | ab | cli:watch --interval --max-polls test:cli/watch | C watch K --interval 2 --count 20 --max-polls 6，基线后 B 发 T，再开一次手动中止 | 首轮静默；新增逐行 NDJSON 仅一次；达到轮数退出；中止无残留 | 行数和退出状态 |
 | cli.image | ab | cli:image --out test:cli/image | 对上步已授权图片分别用 C image 原始fid 和消息里的 imageUrl，加 --out 空目标 | 可读图片与 B 原件相符；失败无假成功 | 大小及摘要 |
-| cli.write | ab | cli:send --text --image --file --reply-to --account --verbatim api:weibo/send-batch test:cli/send | 本机核 C send --help，不提交。用 cli/send 和 send-equivalence 在隔离输入中核 D/G、--account、--key、--text、--reply-to、--image、--file 与 --verbatim | 随包帮助与参数一致；对照 全部受理才退出 0，单一 JSON 逐项 accepted；对照 正文引用再图和文件；对照 默认仅群他人补一次 @；对照 原样模式不补 | 随包帮助、隔离请求顺序和返回，不记真实投递 |
+| cli.write | ab | cli:send --text --image --file --reply-to --verbatim api:weibo/send-batch test:cli/send | 本机核 C send --help，不提交。用 cli/send 和 send-equivalence 在隔离输入中核 D/G、--uid、--key、--text、--reply-to、--image、--file 与 --verbatim | 随包帮助与参数一致；对照 全部受理才退出 0，单一 JSON 逐项 accepted；对照 正文引用再图和文件；对照 默认仅群他人补一次 @；对照 原样模式不补 | 随包帮助、隔离请求顺序和返回，不记真实投递 |
 | cli.stop | ab | test:send-batch +test:send-equivalence | 在隔离输入中用不匹配合成账号，用 send-equivalence 和 cli/send 给出多项明确拒绝与提交后断流 | 对照 错账号拒绝且零提交；对照 明确拒绝为 failed；对照 断流为 unknown；对照 余项 not_attempted，退出 1 且诊断走 stderr；对照 受理保留，不重复 | 隔离请求、停发位置和状态数组 |
 
 ## agent 连接、提问和引用

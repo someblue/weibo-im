@@ -63,7 +63,7 @@ function hasCookieNamespaces(): boolean {
 
 /** Idempotent; after adoption only indexed namespace probes remain. */
 export function adoptCookieNamespaces(accountId: string): void {
-  if (!hasCookieNamespaces()) {
+  if (process.env.WEIBO_SHELL_KEY || process.env.WEIBO_DESKTOP_KEY || !hasCookieNamespaces()) {
     return;
   }
   runInTransaction(() => {

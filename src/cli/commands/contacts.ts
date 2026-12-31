@@ -29,7 +29,7 @@ export async function runContacts(context: CliContext, argv: string[]): Promise<
 
   const { client } = await connectToDesktop(context, parsed.global.server);
 
-  const response = await client.getJson<ContactsResponse>("/api/weibo/contacts", {});
+  const response = await client.getJson<ContactsResponse>("contacts", {});
   const upstream = normalizeUpstream(response.upstream);
   const exitCode = reportUpstream(context, upstream);
 
@@ -40,7 +40,7 @@ export async function runContacts(context: CliContext, argv: string[]): Promise<
   if (shouldRenderJson(context, parsed.global)) {
     writeJson(context, {
       ok: true,
-      accountId: response.accountId ?? null,
+      ...client.identity,
       filter,
       search: searchQuery.length > 0 ? searchQuery : null,
       count: contacts.length,
@@ -48,7 +48,7 @@ export async function runContacts(context: CliContext, argv: string[]): Promise<
       contacts,
     });
   } else {
-    context.stdout(renderContactsTable(contacts));
+    context.stdout(client.heading+renderContactsTable(contacts));
   }
   return exitCode;
 }

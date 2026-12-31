@@ -12,7 +12,7 @@ import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS, watchNotificationClicks, type NotificationTarget } from "@/client/im/notifications";
 import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
-import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
+import { isDesktopApp, renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
 import { ReactionChoices } from "@/components/im/ReactionChoices";
 import { MessagePane } from "@/components/im/MessagePane";
@@ -22,6 +22,7 @@ import { RestoreOriginal } from "@/components/im/RecallFeedback";
 import { MessageComposer, type ComposerActions } from "@/components/im/MessageComposer";
 import { HistoryDialog } from "@/components/backup/HistoryDialog";
 import { backupRequest } from "@/components/backup/api";
+import { AccountConfirmation } from "@/components/im/Accounts";
 import { SettingsModal } from "@/components/im/SettingsModal";
 import { NotificationToastContainer, ToastItem } from "@/components/im/NotificationToast";
 import type { ConversationKey } from "@/types/api";
@@ -125,7 +126,20 @@ export default function Home() {
 
   const handleLogin = useCallback(() => {
     setLoginPending(true);
-    void startWeiboLogin()
+    async function login() {
+      if (!isDesktopApp()) return startWeiboLogin();
+      const response = await fetch("/api/desktop/accounts", {cache:"no-store"});
+      if (!response.ok) throw new Error();
+      const { accounts } = await response.json();
+      const current = accounts.find((row: {desktopCurrent:boolean}) => row.desktopCurrent);
+      const target = current ?? (accounts.length === 1 ? accounts[0] : null);
+      if (target?.login === "blocked" || (!target && accounts.length)) {
+        setSettingsOpen(true);
+        return {status:"cancelled"} as const;
+      }
+      return startWeiboLogin(target ? {uid:target.uid,revision:target.revision} : undefined);
+    }
+    void login()
       .then((outcome) => {
         if (outcome.status === "ok") {
           // Discard old account requests before loading the newly verified session.
@@ -133,7 +147,7 @@ export default function Home() {
           setNotification(null);
           setSearchQuery("");
           setFilter("all");
-          sessionChanged();
+          window.location.reload();
           return;
         }
         if (outcome.status === "unsupported") {
@@ -144,10 +158,11 @@ export default function Home() {
           addToast({ accountAction: true, title: "登录未完成", body: outcome.message });
         }
       })
+      .catch(() => addToast({ accountAction: true, title: "登录未完成", body: "请刷新账号列表后重试。" }))
       .finally(() => {
         setLoginPending(false);
       });
-  }, [addToast, sessionChanged]);
+  }, [addToast]);
 
   const handleLogout = useCallback(() => {
     void weiboLogout().then((outcome) => {
@@ -165,6 +180,7 @@ export default function Home() {
       setSearchQuery("");
       setFilter("all");
       sessionChanged(true);
+      window.location.reload();
     });
   }, [addToast, sessionChanged]);
 
@@ -324,6 +340,7 @@ export default function Home() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
+      <AccountConfirmation paused={merging}/>
       <WorkspacePanels
         onSelectKey={selectFromList}
         pauseSearch={!!favorites.list || !!favorites.visit?.archived}

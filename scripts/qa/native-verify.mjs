@@ -55,12 +55,9 @@ function check(s) {
   const whoami = spawnSync(join(s.payload, "cli/weibo-im"), ["whoami", "--json"], {
     cwd: s.home, env: s.env, encoding: "utf8", timeout: 10000,
   });
-  assert.equal(whoami.status, 4);
-  const report = JSON.parse(whoami.stdout);
-  assert.equal(report.server, "http://127.0.0.1:" + s.port);
-  assert.equal(report.buildId, s.manifest.buildId);
-  assert.equal(report.accountId, null);
-  assert.equal(report.upstream.error.code, "SESSION_MISSING");
+  assert.equal(whoami.status, 2);
+  assert.equal(whoami.stdout, "");
+  assert.equal(JSON.parse(whoami.stderr.trim().split("\n").at(-1)).error.code, "NO_ACCOUNTS");
   assert.equal(fs.existsSync(join(s.data, "weibo-session.json")), false);
   assert.ok(fs.existsSync(join(s.data, "startup.lock")));
   assert.ok(fs.existsSync(join(s.data, "downloads")));

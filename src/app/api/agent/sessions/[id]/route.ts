@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { closeSession, getSessionDetail, parseSessionId, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -9,16 +10,16 @@ interface RouteContext {
   params: Promise<{ id: string }>;
 }
 
-export async function GET(_request: NextRequest, context: RouteContext) {
+export const GET = withDesktopView(async function GET(_request: NextRequest, context: RouteContext) {
   try {
     const id = parseSessionId((await context.params).id);
     return jsonResponse(getSessionDetail(id));
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});
 
-export async function DELETE(request: NextRequest, context: RouteContext) {
+export const DELETE = withDesktopView(async function DELETE(request: NextRequest, context: RouteContext) {
   try {
     requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
@@ -28,4 +29,4 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

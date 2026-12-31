@@ -49,7 +49,7 @@ export async function runSearch(context: CliContext, argv: string[]): Promise<nu
   const { client } = await connectToDesktop(context, parsed.global.server);
 
   // Search never touches Weibo, so there is no upstream block to report here.
-  const response = await client.getJson<SearchResponse>("/api/weibo/search", {
+  const response = await client.getJson<SearchResponse>("search", {
     q: query,
     key: conversation?.key,
     count,
@@ -63,14 +63,14 @@ export async function runSearch(context: CliContext, argv: string[]): Promise<nu
   if (shouldRenderJson(context, parsed.global)) {
     writeJson(context, {
       ok: true,
-      accountId: response.accountId ?? null,
+      ...client.identity,
       query,
       key: conversation?.key ?? null,
       count: hits.length,
       hits,
     });
   } else {
-    context.stdout(renderSearchTable(hits));
+    context.stdout(client.heading+renderSearchTable(hits));
   }
   return EXIT_SUCCESS;
 }

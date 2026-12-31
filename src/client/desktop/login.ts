@@ -35,6 +35,8 @@ let activeLogin: Promise<LoginOutcome> | null = null;
 let sessionRevision = 0;
 
 const LOGIN_ERRORS: Record<string, string> = {
+  account_exists:"该账号已添加，请在账号列表中重新登录。",
+  account_mismatch:"扫码账号不符，请用指定账号扫码。",
   timeout: "登录超时，请重新打开登录窗口重试。",
   already_running: "登录正在进行，请稍候重试。",
   window_failed: "无法打开登录窗口，请重试。",
@@ -45,20 +47,20 @@ const LOGIN_ERRORS: Record<string, string> = {
 };
 
 /** Coalesce double clicks; logout makes any late login response obsolete. */
-export function startWeiboLogin(): Promise<LoginOutcome> {
+export function startWeiboLogin(target?:object,operation?:string): Promise<LoginOutcome> {
   if (activeLogin) return activeLogin;
   const revision = sessionRevision;
-  activeLogin = performLogin(revision).finally(() => { activeLogin = null; });
+  activeLogin = performLogin(revision,target,operation).finally(() => { activeLogin = null; });
   return activeLogin;
 }
 
-async function performLogin(revision: number): Promise<LoginOutcome> {
+async function performLogin(revision: number,target?:object,operation?:string): Promise<LoginOutcome> {
   if (!isDesktopApp()) {
     return { status: "unsupported" };
   }
   try {
     const summary = await invokeCommand<{ cookie_count: number; has_session: boolean }>(
-      "start_weibo_login"
+      "start_weibo_login",target || operation ? {target,operation} : undefined
     );
     if (revision !== sessionRevision) return { status: "cancelled" };
     if (!summary?.has_session || !Number.isInteger(summary.cookie_count) || summary.cookie_count < 1) {
@@ -93,13 +95,13 @@ export async function renewWeiboSession(): Promise<boolean> {
 }
 
 /** Cancels pending login and drops the credential. Local history remains on disk. */
-export async function weiboLogout(): Promise<LoginOutcome> {
+export async function weiboLogout(target?:object,operation?:string): Promise<LoginOutcome> {
   if (!isDesktopApp()) {
     return { status: "unsupported" };
   }
   sessionRevision += 1;
   try {
-    await invokeCommand<null>("weibo_logout");
+    await invokeCommand<null>("weibo_logout",{target,operation});
     return { status: "ok", cookieCount: 0 };
   } catch {
     return { status: "failed", message: "退出登录失败，登录状态可能仍被保留，请重试。" };

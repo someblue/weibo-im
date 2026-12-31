@@ -27,7 +27,7 @@ describe("weibo-im image", () => {
 
   it("expands a bare fid into a URL the image proxy validator accepts", async () => {
     server = await startMockServer({
-      "/api/avatar": { headers: { "content-type": "image/png" }, body: PNG_BYTES },
+      "/api/cli/v2/image": { headers: { "content-type": "image/png" }, body: PNG_BYTES },
     });
     const captured = createTestContext();
     const outputPath = path.join(workDirectory, "picture.png");
@@ -38,7 +38,7 @@ describe("weibo-im image", () => {
     );
 
     expect(exitCode).toBe(EXIT_SUCCESS);
-    const requestedUrl = server.requestsFor("/api/avatar")[0].query.url;
+    const requestedUrl = server.requestsFor("/api/cli/v2/image")[0].query.url;
     expect(requestedUrl).toBe(
       "https://upload.api.weibo.com/2/mss/msget?fid=4Abc_123&source=209678993"
     );
@@ -56,7 +56,7 @@ describe("weibo-im image", () => {
 
   it("passes a full https URL straight through", async () => {
     server = await startMockServer({
-      "/api/avatar": { headers: { "content-type": "image/jpeg" }, body: PNG_BYTES },
+      "/api/cli/v2/image": { headers: { "content-type": "image/jpeg" }, body: PNG_BYTES },
     });
     const captured = createTestContext();
     const target = "https://wx1.sinaimg.cn/large/abc.jpg";
@@ -67,7 +67,7 @@ describe("weibo-im image", () => {
     );
 
     expect(exitCode).toBe(EXIT_SUCCESS);
-    expect(server.requestsFor("/api/avatar")[0].query.url).toBe(target);
+    expect(server.requestsFor("/api/cli/v2/image")[0].query.url).toBe(target);
     expect(validateImageUrl(target).category).toBe("public-avatar");
   });
 
@@ -102,9 +102,9 @@ describe("weibo-im image", () => {
     expect(captured.stderr()).toContain("neither an https URL nor a valid attachment fid");
   });
 
-  it("maps a proxy rejection to exit code 1 and writes no file", async () => {
+  it("maps a proxy rejection to exit code 2 and writes no file", async () => {
     server = await startMockServer({
-      "/api/avatar": {
+      "/api/cli/v2/image": {
         status: 400,
         json: { ok: false, error: { code: "INVALID_PARAMS", message: "Host is not permitted" } },
       },
@@ -117,14 +117,14 @@ describe("weibo-im image", () => {
       captured.context
     );
 
-    expect(exitCode).toBe(EXIT_REQUEST_FAILED);
+    expect(exitCode).toBe(EXIT_USAGE);
     expect(captured.stderr()).toContain("INVALID_PARAMS");
     expect(fs.existsSync(outputPath)).toBe(false);
   });
 
   it("maps HTTP 401 to exit code 4", async () => {
     server = await startMockServer({
-      "/api/avatar": {
+      "/api/cli/v2/image": {
         status: 401,
         json: { ok: false, error: { code: "SESSION_EXPIRED", message: "expired" } },
       },
@@ -141,7 +141,7 @@ describe("weibo-im image", () => {
 
   it("reports an unwritable destination as exit code 1", async () => {
     server = await startMockServer({
-      "/api/avatar": { headers: { "content-type": "image/png" }, body: PNG_BYTES },
+      "/api/cli/v2/image": { headers: { "content-type": "image/png" }, body: PNG_BYTES },
     });
     const captured = createTestContext();
 

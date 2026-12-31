@@ -38,6 +38,7 @@ fn lock_startup(data: &Path) -> std::io::Result<File> {
 pub struct DesktopRuntime {
     child: Mutex<Child>,
     drained: Mutex<std::sync::mpsc::Receiver<()>>,
+    pub desktop_key: String,
     pub support_key: String,
     pub url: tauri::Url,
 }
@@ -123,6 +124,8 @@ impl DesktopRuntime {
         if let Ok(downloads) = app.path().download_dir() {
             command.env("WEIBO_DESKTOP_DOWNLOAD_DIR", downloads);
         }
+        let desktop_key = uuid::Uuid::new_v4().to_string();
+        command.env("WEIBO_DESKTOP_KEY", &desktop_key);
         let support_key = uuid::Uuid::new_v4().to_string();
         command.env("WEIBO_SHELL_KEY", &support_key);
         let mut child = command
@@ -145,6 +148,7 @@ impl DesktopRuntime {
         }
         drop(tx);
         let service = Self {
+            desktop_key,
             support_key,
             child: Mutex::new(child),
             drained: Mutex::new(rx),

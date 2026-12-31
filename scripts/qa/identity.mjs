@@ -20,6 +20,7 @@ export function identity(base, revision, slot) {
   const profile = slot ? `join(homedir(), "Library/Application Support", ${expected})` : "join(__dirname, '../data')";
   const target = slot ? `"http://127.0.0.1:${slot.port}"` : '"http://127.0.0.1:" + manifest.qaPort';
   const guard = `
+import { ServiceUnavailableError } from "./errors";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 ${slot ? 'import { homedir } from "node:os";' : ""}
@@ -54,6 +55,12 @@ function qaOwner(baseUrl: string) {
 `;
   const guarded = once(base[client], "const client = new ApiClient(baseUrl);",
     "const owner = qaOwner(baseUrl);\n  const client = new ApiClient(baseUrl);");
+  // Verify ownership before /resolve, even when the replacement listener
+  // advertises an older protocol or the real registry has no accounts.
+  const check = once(
+    once(guarded, "await client.probeHealth()", "await client.probeHealth(owner)"),
+    "async probeHealth()", "async probeHealth(owner: ReturnType<typeof qaOwner>)"
+  );
   let transport = once(base[http], /const agent = isSecure[\s\S]*?new http.Agent\(\{ keepAlive: false \}\);/,
     "const agent = qaConnection;");
   // Business requests may only reuse the socket which actually answered health.
@@ -63,11 +70,10 @@ function qaOwner(baseUrl: string) {
   return {
     [health]: once(base[health], 'service: "weibo-im-desktop",',
       'service: "weibo-im-desktop", instance: process.env.WEIBO_QA_INSTANCE, serverPid: process.pid,'),
-    [client]: guard + once(guarded, "return { client, health };", `const live = health as HealthResponse & { instance?: string; serverPid?: number };
-  if (live.instance !== owner.instance || live.serverPid !== owner.serverPid ||
-      live.revision !== owner.revision || live.buildId !== owner.buildId ||
-      qaOwner(baseUrl).instance !== owner.instance) throw new ServiceUnavailableError("QA wrong candidate");
-  return { client, health };`),
+    [client]: guard + once(check, 'if (health?.service !== DESKTOP_SERVICE_NAME)', `if (health?.instance !== owner.instance || health.serverPid !== owner.serverPid ||
+        health.revision !== owner.revision || health.buildId !== owner.buildId ||
+        qaOwner(this.baseUrl).instance !== owner.instance) throw new ServiceUnavailableError("QA wrong candidate");
+    if (health?.service !== DESKTOP_SERVICE_NAME)`),
     [http]: transport + "\nconst qaConnection = new http.Agent({ keepAlive: true, maxSockets: 1 });\n",
   };
 }

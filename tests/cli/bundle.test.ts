@@ -133,12 +133,12 @@ describe("packaged CLI bundle", () => {
   it("exits 3 when the app is not running", async () => {
     const result = await runBundle(["whoami", "--server", "http://127.0.0.1:1"]);
     expect(result.code).toBe(3);
-    expect(result.stderr).toContain("not reachable");
+    expect(result.stderr).toContain("SERVICE_UNAVAILABLE");
   });
 
   it("exits 4 when the service reports an expired session", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": {
+      "/api/cli/v2/contacts": {
         status: 401,
         json: { ok: false, error: { code: "SESSION_EXPIRED", message: "expired" } },
       },
@@ -151,15 +151,15 @@ describe("packaged CLI bundle", () => {
 
   it("reads data over loopback and exits 0", async () => {
     server = await startMockServer({
-      "/api/weibo/contacts": { json: makeContactsResponse([]) },
-      "/api/weibo/messages": {
+      "/api/cli/v2/contacts": { json: makeContactsResponse([]) },
+      "/api/cli/v2/messages": {
         json: makeMessagesResponse([makeMessage({ id: "1", text: "from the bundle" })]),
       },
     });
 
     const whoami = await runBundle(["whoami", "--server", server.url]);
     expect(whoami.code).toBe(0);
-    expect(JSON.parse(whoami.stdout)).toMatchObject({ accountId: "uid:5566" });
+    expect(JSON.parse(whoami.stdout)).toMatchObject({ uid:"5566",profile:null });
 
     const messages = await runBundle(["messages", "group:123", "--server", server.url]);
     expect(messages.code).toBe(0);
@@ -170,7 +170,7 @@ describe("packaged CLI bundle", () => {
   });
 
   it("discovers the server through WEIBO_IM_SERVER", async () => {
-    server = await startMockServer({ "/api/weibo/contacts": { json: makeContactsResponse([]) } });
+    server = await startMockServer({ "/api/cli/v2/contacts": { json: makeContactsResponse([]) } });
 
     const result = await runBundle(["contacts"], { WEIBO_IM_SERVER: server.url });
     expect(result.code).toBe(0);

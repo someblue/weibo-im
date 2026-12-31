@@ -1,3 +1,5 @@
+import { capabilities } from "@/domain/accounts";
+import { instanceId } from "@/server/accounts/registry";
 import { appVersion, system } from "@/server/desktop-version";
 import { NextResponse } from "next/server";
 import { execFileSync } from "node:child_process";
@@ -26,6 +28,7 @@ const architecture = hostArchitecture();
 
 export function GET() {
   return NextResponse.json({
+    cliProtocol: 2, capabilities, instanceId,
     service: "weibo-im-desktop",
     version: appVersion(),
     buildId: process.env.WEIBO_BUILD_ID ?? "development",

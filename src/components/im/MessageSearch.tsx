@@ -117,7 +117,7 @@ export function MessageSearch({
     if (event.key !== "Escape" || event.defaultPrevented || event.repeat || isComposing(composing.current, event))
       return;
     // Let a foreground dialog or another editor own its own keyboard events.
-    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+    if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
     const target = event.target;
     if (
       target instanceof HTMLElement &&

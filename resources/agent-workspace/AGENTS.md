@@ -4,6 +4,10 @@ This directory is the working directory for agent sessions started from the Weib
 sidebar. It contains no source code. Your job is to answer questions about the user's
 Weibo direct messages and group chats.
 
+## Account selection
+
+Use `weibo-im accounts list --json` to check registered accounts. With multiple accounts, pass exactly one of `--uid 101` or `--profile a` on every business command. Only a sole registered account can be selected implicitly. Prefer the UID supplied in the conversation context. Never guess a UID from list order. Check the output uid and conversation before using a result. The old --account and --as options are invalid. Use stderr error.code and the process exit status. Watch emits uid and profile on every NDJSON line.
+
 ## How to read messages
 
 The `weibo-im` CLI is on `PATH` and talks to the local Weibo IM app over loopback. The

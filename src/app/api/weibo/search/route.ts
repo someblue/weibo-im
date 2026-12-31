@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { z } from "zod";
 import { NextRequest } from "next/server";
 import type { SearchResponse } from "@/types/api";
@@ -21,7 +22,7 @@ const selection = z.object({
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
@@ -44,11 +45,11 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});
 
 // Keep desktop queries out of request URLs and access logs. The CLI GET
 // contract (including cross-conversation searches) stays separate.
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const input = await request.json().catch(() => null);
@@ -72,4 +73,4 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

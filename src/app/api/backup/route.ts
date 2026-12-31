@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { getServerSession } from "@/server/weibo/session";
 import { z } from "zod";
 import {
@@ -63,7 +64,7 @@ async function body(request: Request, max: number) {
   }
   return Buffer.concat(chunks, length);
 }
-export async function POST(request: Request) {
+export const POST = withDesktopView(async function POST(request: Request) {
   const headers = { "Cache-Control": "private, no-store" };
   const account = request.headers.get("x-backup-account") ?? "";
   if (request.headers.get("origin") !== "http://" + request.headers.get("host"))
@@ -134,9 +135,9 @@ export async function POST(request: Request) {
       { status: 400, headers },
     );
   }
-}
+});
 
-export function GET(request: Request) {
+export const GET = withDesktopView(function GET(request: Request) {
   const url = new URL(request.url);
   try {
     if (request.headers.get("sec-fetch-site") === "cross-site") return new Response(null, { status: 403 });
@@ -156,4 +157,4 @@ export function GET(request: Request) {
   } catch {
     return new Response(null, { status: 404 });
   }
-}
+});

@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { SSE_HEADERS, SessionNotFoundError, createEventStream, parseSessionId, requireAgentRequestOrigin, runSubscription } from "@/server/acp";
 import { getAgentSession } from "@/server/store";
@@ -10,7 +11,7 @@ interface RouteContext {
 }
 
 /** SSE subscription (ADR-0003 D9); unknown sessions fail as JSON before any stream opens. */
-export async function GET(request: NextRequest, context: RouteContext) {
+export const GET = withDesktopView(async function GET(request: NextRequest, context: RouteContext) {
   let id: string;
   try {
     requireAgentRequestOrigin(request);
@@ -23,4 +24,4 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
   const stream = createEventStream(id, request.signal, (sink) => runSubscription(id, sink));
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
-}
+});

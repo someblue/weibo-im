@@ -1,16 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import type { ContactsResponse } from "@/types/api";
+import { issues, type Issue } from "@/domain/accounts";
 import { parseConversationKeyArgument } from "../args";
-import { connectToDesktop } from "../client";
+import { connectToDesktop, issue } from "../client";
 import { writeJson, type CliContext } from "../context";
-import {
-  EXIT_REQUEST_FAILED,
-  EXIT_SUCCESS,
-  RequestFailedError,
-  SessionExpiredError,
-  UsageError,
-} from "../errors";
+import { EXIT_SUCCESS, UsageError } from "../errors";
 import { SEND_HELP, SEND_USAGE } from "../help";
 
 interface SendPart {
@@ -19,21 +13,7 @@ interface SendPart {
   body: Buffer;
 }
 
-interface SendReport {
-  ok?: unknown;
-  items?: { status?: unknown; error?: unknown }[];
-  error?: { code?: unknown; message?: unknown };
-}
-
-const FLAGS_WITH_VALUE = new Set([
-  "--server",
-  "--key",
-  "--text",
-  "--reply-to",
-  "--account",
-  "--image",
-  "--file",
-]);
+const FLAGS_WITH_VALUE = new Set(["--server", "--key", "--text", "--reply-to", "--image", "--file"]);
 
 export async function runSend(context: CliContext, argv: string[]): Promise<number> {
   const parsed = parseSendArgs(argv);
@@ -53,52 +33,26 @@ export async function runSend(context: CliContext, argv: string[]): Promise<numb
   }
 
   const { client } = await connectToDesktop(context, parsed.server);
-  let accountId = parsed.account;
-  if (!accountId) {
-    const contacts = await client.getJson<ContactsResponse>("/api/weibo/contacts", {});
-    if (typeof contacts.accountId !== "string" || !contacts.accountId) {
-      throw new RequestFailedError("The desktop app did not report an account");
-    }
-    accountId = contacts.accountId;
-  }
-
   const payload = encodeSend({
-    accountId,
     conversationKey: key.key,
     text: parsed.text,
     replyTo: parsed.replyTo,
     verbatim: parsed.verbatim,
     parts: parsed.parts,
   });
-  const response = await client.post("/api/weibo/send-batch", payload.body, {
-    "content-type": payload.contentType,
-  });
-  const report = decodeReport(response.body);
-  if (response.status === 401) {
-    throw new SessionExpiredError(errorText(report), errorCode(report));
-  }
-  if (response.status === 400) {
-    throw new UsageError(errorText(report), SEND_USAGE);
-  }
-  if (report && typeof report.ok === "boolean" && Array.isArray(report.items)) {
-    writeJson(context, report);
-    if (report.ok !== true) {
-      const problem = report.items.find((item) => item.status === "failed" || item.status === "unknown");
-      const detail = typeof problem?.error === "string" ? problem.error : "the send stopped";
-      context.stderr("weibo-im: " + detail + "\n");
-      return EXIT_REQUEST_FAILED;
-    }
-    return EXIT_SUCCESS;
-  }
-  if (response.status < 200 || response.status >= 300) {
-    throw new RequestFailedError(
-      "Request failed with HTTP " + String(response.status) + " (" + errorCode(report) + "): " + errorText(report),
-      errorCode(report)
+  const report = await client.send(payload.body, payload.contentType, key.key);
+  writeJson(context, report);
+  if (!report.ok) {
+    const code = report.error?.code;
+    if (Object.hasOwn(issues, code)) issue(code as Issue);
+    issue(
+      report.items.some((item: { status: string }) => item.status === "unknown")
+        ? "SEND_UNKNOWN"
+        : "SEND_FAILED",
     );
   }
-  throw new RequestFailedError("The service returned a malformed send report");
+  return EXIT_SUCCESS;
 }
-
 
 function parseSendArgs(argv: string[]): {
   help: boolean;
@@ -106,7 +60,6 @@ function parseSendArgs(argv: string[]): {
   key?: string;
   text: string;
   replyTo?: string;
-  account?: string;
   verbatim: boolean;
   parts: SendPart[];
 } {
@@ -116,12 +69,14 @@ function parseSendArgs(argv: string[]): {
   let key: string | undefined;
   let text = "";
   let replyTo: string | undefined;
-  let account: string | undefined;
   let verbatim = false;
   const parts: SendPart[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index]!;
+    const raw = argv[index]!;
+    const equal = raw.indexOf("=");
+    const token = equal > 0 ? raw.slice(0, equal) : raw;
+    if (equal > 0 && !FLAGS_WITH_VALUE.has(token)) throw new UsageError("invalid flag " + token, SEND_USAGE);
     if (token === "--help" || token === "-h") {
       help = true;
       continue;
@@ -137,20 +92,19 @@ function parseSendArgs(argv: string[]): {
     if (!FLAGS_WITH_VALUE.has(token)) {
       throw new UsageError("unknown option '" + token + "'", SEND_USAGE);
     }
-    const value = argv[index + 1];
-    if (value === undefined || value.startsWith("-")) {
+    const value = equal > 0 ? raw.slice(equal + 1) : argv[index + 1];
+    if (value === undefined || (equal < 0 && value.startsWith("-"))) {
       throw new UsageError(token + " needs a value", SEND_USAGE);
     }
-    index += 1;
+    if (equal < 0) index += 1;
     if (token === "--server") server = value;
     else if (token === "--key") key = value;
     else if (token === "--text") text = value;
     else if (token === "--reply-to") replyTo = value;
-    else if (token === "--account") account = value;
     else parts.push(readPart(token === "--image" ? "image" : "file", value));
   }
   void json;
-  return { help, server, key, text, replyTo, account, verbatim, parts };
+  return { help, server, key, text, replyTo, verbatim, parts };
 }
 
 function readPart(kind: "image" | "file", filePath: string): SendPart {
@@ -166,12 +120,12 @@ function readPart(kind: "image" | "file", filePath: string): SendPart {
   }
   if (body.length === 0) throw new UsageError(filename + " is empty", SEND_USAGE);
   const limit = kind === "image" ? 25 * 1024 * 1024 : 100 * 1024 * 1024;
-  if (body.length > limit) throw new UsageError(filename + " exceeds " + String(limit / 1024 / 1024) + " MB", SEND_USAGE);
+  if (body.length > limit)
+    throw new UsageError(filename + " exceeds " + String(limit / 1024 / 1024) + " MB", SEND_USAGE);
   return { kind, filename, body };
 }
 
 function encodeSend(input: {
-  accountId: string;
   conversationKey: string;
   text: string;
   replyTo?: string;
@@ -181,41 +135,27 @@ function encodeSend(input: {
   const boundary = "weiboim" + Math.random().toString(16).slice(2);
   const chunks: Buffer[] = [];
   const push = (name: string, value: string) => {
-    chunks.push(Buffer.from(
-      `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
-      "utf8"
-    ));
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        "utf8",
+      ),
+    );
   };
-  push("accountId", input.accountId);
   push("conversationKey", input.conversationKey);
   push("text", input.text);
   if (input.replyTo) push("replyTo", input.replyTo);
   if (input.verbatim) push("verbatim", "1");
   for (const part of input.parts) {
-    chunks.push(Buffer.from(
-      `--${boundary}\r\ncontent-disposition: form-data; name="${part.kind}"; filename="${part.filename}"\r\ncontent-type: application/octet-stream\r\n\r\n`,
-      "utf8"
-    ));
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\ncontent-disposition: form-data; name="${part.kind}"; filename="${part.filename}"\r\ncontent-type: application/octet-stream\r\n\r\n`,
+        "utf8",
+      ),
+    );
     chunks.push(part.body);
     chunks.push(Buffer.from("\r\n"));
   }
   chunks.push(Buffer.from(`--${boundary}--\r\n`));
   return { body: Buffer.concat(chunks), contentType: `multipart/form-data; boundary=${boundary}` };
-}
-
-function decodeReport(body: Buffer): SendReport | null {
-  try {
-    const parsed: unknown = JSON.parse(body.toString("utf8"));
-    return parsed && typeof parsed === "object" ? parsed as SendReport : null;
-  } catch {
-    return null;
-  }
-}
-
-function errorCode(report: SendReport | null): string {
-  return typeof report?.error?.code === "string" ? report.error.code : "UNKNOWN";
-}
-
-function errorText(report: SendReport | null): string {
-  return typeof report?.error?.message === "string" ? report.error.message : "no details provided";
 }

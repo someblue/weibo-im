@@ -186,6 +186,8 @@ function bubbleOrRow(row: HTMLElement) {
 }
 
 interface MessagePaneProps {
+  searchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
   recalls?: Record<string, RecallStatus>;
   onRecall: RecallAction;
   onReply: (message: WeiboMessage) => void;
@@ -233,7 +235,7 @@ interface MessagePaneProps {
 }
 
 export const MessagePane = React.memo(function MessagePane({
-  recalls, onRecall, onReply, onLike, locateQuote, reconcileSearchWindow,
+  searchOpen, setSearchOpen, recalls, onRecall, onReply, onLike, locateQuote, reconcileSearchWindow,
   accountId,
   contact,
   conversationKey,
@@ -295,13 +297,13 @@ export const MessagePane = React.memo(function MessagePane({
   const messages = useMemo(() => timelineMessages(history, filter, revealId), [filter, history, revealId]);
   const viewer = useConversationImages(accountId, conversationKey, messages,
     hasMoreHistory ? nextCursor : null, loading || loadingHistory || searchExtending);
-  const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selection,setSelection] = useState<SearchFilter>();
   const term = selection?.kind === "media" ? "" : searchQuery;
   const filterKey = JSON.stringify([filter,selection]);
   const search = useConversationSearch(accountId, conversationKey, searchOpen, term, filterKey, selection);
-  const { setCursor, refresh: refreshSearch } = search;
+  const { refresh: refreshSearch } = search;
+  const searchScroll = useRef<{ id: string; offset: number } | null>(null);
   const searchJump = useRef<AbortController | null>(null);
   // A background revision can change a neighbour while a jump is in flight.
   // visit rechecks the window and the selected text before it commits.
@@ -1020,7 +1022,7 @@ export const MessagePane = React.memo(function MessagePane({
     return () => {
       window.removeEventListener("keydown", handleFindShortcut);
     };
-  }, []);
+  }, [setSearchOpen]);
 
   const shiftWindow = useCallback((move: WindowMove) => {
     const { start, end } = renderedWindow;
@@ -1244,21 +1246,20 @@ export const MessagePane = React.memo(function MessagePane({
 
   const handleCloseSearch = useCallback(() => {
     setReveal(current => current?.reason === "search-result" ? null : current);
+    searchScroll.current = null;
     setSearchOpen(false);
     setSelection(undefined);
     setSearchQuery("");
     searchJump.current?.abort();
-    setCursor(null);
     setActiveMatchId(undefined);
     searchToggleRef.current?.focus({ preventScroll: true });
-  }, [setCursor]);
+  }, [setSearchOpen]);
 
   const handleQueryChange = useCallback((value: string) => {
     setSearchQuery(value);
     searchJump.current?.abort();
-    setCursor(null);
     setActiveMatchId(undefined);
-  }, [setCursor]);
+  }, []);
 
   const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
@@ -1626,14 +1627,11 @@ export const MessagePane = React.memo(function MessagePane({
             onFilter={value => {
               setSelection(value);
               searchJump.current?.abort();
-              setCursor(null);
               setActiveMatchId(undefined);
             }}
-            onPageChange={cursor => {
-              searchJump.current?.abort();
-              setActiveMatchId(undefined);
-              setCursor(cursor);
-            }}
+            scrollPositionRef={searchScroll}
+            loadMore={search.loadMore}
+            tail={search.tail}
             onRetry={refreshSearch}
             query={searchQuery}
             activeIndex={Math.max(0, search.page?.hits.findIndex(hit => hit.messageId === activeMatchId) ?? 0)}

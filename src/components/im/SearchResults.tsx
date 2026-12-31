@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo, useLayoutEffect, useRef, useContext } from "react";
 import { FileText, ImageIcon, Play } from "lucide-react";
-import { favoritePreview } from "@/client/im/favorite-preview";
+import { GalleryPreviews } from "@/client/im/gallery-previews";
+import { SearchSlot } from "./SearchSlot";
+import { favoritePreview, rememberThumbnail } from "@/client/im/favorite-preview";
 import { galleryGroup } from "@/domain/im/search-calendar";
 import { highlightRanges } from "@/domain/im/search";
 import type { ConversationSearchPage } from "@/types/api";
@@ -18,6 +20,49 @@ function duration(seconds: number) {
     pad(seconds % 60)
   );
 }
+function Thumbnail({
+  queue,
+  hit,
+  order,
+  cacheKey,
+}: {
+  queue: GalleryPreviews | null;
+  hit: Hit;
+  order: number;
+  cacheKey: string;
+}) {
+  const node = useRef<HTMLSpanElement>(null);
+  const [source, show] = useState<string | undefined | null>();
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    if (!node.current || hit.preview || !queue) return;
+    return queue.watch(node.current, { id: hit.messageId, order, show });
+  }, [hit.preview, hit.messageId, order, queue]);
+  const src = hit.preview ?? source;
+  const unavailable = failed || src === null;
+  return (
+    <span ref={node} className="absolute inset-0 grid place-items-center text-3xs text-muted-foreground">
+      {unavailable ? (
+        <span className="grid justify-items-center gap-1">
+          <ImageIcon className="size-4" />
+          暂无预览
+        </span>
+      ) : !src ? (
+        <span aria-label="正在加载预览" className="size-full animate-pulse bg-secondary" />
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element -- session-scoped local preview or decoded backup
+        <img
+          loading="lazy"
+          alt=""
+          className="size-full object-cover"
+          src={src}
+          onLoad={(e) => rememberThumbnail(cacheKey, e.currentTarget)}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </span>
+  );
+}
 export function Gallery({
   account,
   conversation,
@@ -31,6 +76,11 @@ export function Gallery({
   jump: (i: number) => void;
   active: number;
 }) {
+  const paused = useContext(SearchSlot)?.paused;
+  const queue = useMemo(
+    () => (paused ? null : new GalleryPreviews(account, conversation)),
+    [account, conversation, paused],
+  );
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
@@ -50,12 +100,13 @@ export function Gallery({
         {indices.map((i) => {
           const hit = hits[i];
           const cached = favoritePreview(account, conversation, hit.messageId);
-          const src = hit.preview ?? cached?.image;
+
           const video = hit.media === "video";
           return (
             <button
               key={hit.messageId}
               data-testid="message-search-result"
+              data-message-id={hit.messageId}
               data-active={i === active}
               aria-label={(video ? "视频" : "图片") + " " + formatSmartTime(hit.time)}
               onClick={() => jump(i)}
@@ -64,23 +115,12 @@ export function Gallery({
                 i === active && "ring-2 ring-primary",
               )}
             >
-              <span className="grid justify-items-center gap-1 text-3xs text-muted-foreground">
-                <ImageIcon className="size-4" />
-                {src ? "预览不可用" : "未缓存"}
-              </span>
-              {src && (
-                // eslint-disable-next-line @next/next/no-img-element -- decoded local preview or account-scoped backup
-                <img
-                  loading="lazy"
-                  alt=""
-                  key={src}
-                  className="absolute inset-0 size-full bg-muted object-cover"
-                  src={src}
-                  onError={(e) => {
-                    e.currentTarget.hidden = true;
-                  }}
-                />
-              )}
+              <Thumbnail
+                queue={queue}
+                hit={hit}
+                order={i}
+                cacheKey={JSON.stringify([account, conversation]) + "/" + hit.messageId}
+              />
               {video && (
                 <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-black/70 px-1 text-2xs text-white">
                   <Play className="size-3" />
@@ -120,7 +160,7 @@ export function ResultRow({
       onClick={onClick}
       title={file ? text : undefined}
       className={cn(
-        "flex w-full items-center gap-2 border-b p-2 text-left hover:bg-muted",
+        "flex w-full items-center gap-2 border-b p-2 text-left hover:bg-muted [content-visibility:auto] [contain-intrinsic-size:auto_4rem]",
         active && "rounded-lg border border-bubble-self-border bg-bubble-self",
       )}
     >

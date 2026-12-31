@@ -115,10 +115,11 @@ test("the first search covers 115 saved messages with only 20 in the timeline", 
   await input.fill("sample");
   const hits = page.getByTestId("message-search-result");
   await expect(hits).toHaveCount(100);
-  await page.getByRole("button", { name: "下一页", exact: true }).click();
-  await expect(hits).toHaveCount(15);
+  await expect(page.getByRole("button", { name: /上一页|下一页/ })).toHaveCount(0);
+  await hits.last().scrollIntoViewIfNeeded();
+  await expect(hits).toHaveCount(115);
   await expect(hits.last()).toHaveAttribute("data-message-id", "1");
-  await page.getByRole("button", { name: "上一页", exact: true }).click();
+  await hits.first().scrollIntoViewIfNeeded();
   await expect(hits.first()).toHaveAttribute("data-message-id", "115");
 });
 

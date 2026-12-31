@@ -80,9 +80,13 @@ test("Escape unwinds the date load menu, calendar and search in order", async ({
   await date.click();
   const load = panel.getByText("加载到指定日期", { exact: true });
   await load.click();
-  await panel.locator('input[type="date"]').focus();
+  const trigger = panel.getByTestId("load-date");
+  await trigger.click();
+  await expect(panel.getByTestId("calendar-popover").filter({ visible: true })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(panel.locator('input[type="date"]')).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toHaveCount(0);
   await expect(load).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(load).toHaveCount(0);
@@ -169,7 +173,7 @@ test("single-line split controls and four exclusive filters retain the term", as
   await expect(panel.getByText("详情")).toHaveCount(0);
   await expect(button("往前加载 500 条")).toBeVisible();
   await button("更多加载方式").click();
-  await expect(panel.locator("input[type=date]")).toHaveValue("2026-10-18");
+  await expect(panel.getByTestId("load-date")).toHaveText("2026年10月18日");
   await expect(button("加载完整历史消息")).toBeVisible();
   await page.keyboard.press("Escape");
   await input.fill("海报");
@@ -255,25 +259,35 @@ test("cancel settles committed progress and full history permits rechecking", as
 });
 
 for (const scale of [90, 100, 115, 140])
-  test("narrow window preserves agent and controls at " + scale, async ({ page }) => {
+  test("narrow search closes without restoring Agent at " + scale, async ({ page }) => {
     await page.setViewportSize({ width: 840, height: 560 });
     await page.addInitScript((value) => {
       localStorage.setItem("weibo-im.display-scale", String(value));
       localStorage.setItem("weibo-im.agent-panel.open", "true");
     }, scale);
     const panel = await open(page);
-    await expect(page.getByTestId("agent-panel")).not.toBeInViewport();
+    await expect(page.getByTestId("agent-panel")).toHaveCount(0);
     await expect(panel.getByLabel("更多加载方式")).toBeInViewport({ ratio: 1 });
     await expect(panel.getByText("群成员", { exact: true })).toBeInViewport({ ratio: 1 });
     await expect.poll(() => panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
     await panel.getByText("日期", { exact: true }).click();
+    const calendar = panel.getByTestId("calendar-popover").filter({ visible: true });
+    await expect(calendar).toBeInViewport({ ratio: 1 });
     await panel.getByText("加载到指定日期", { exact: true }).click();
+    await panel.getByTestId("load-date").click();
+    await expect(calendar).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Shift+PageUp");
+    await expect(calendar.locator("strong")).toHaveText("2025年10月");
+    await page.keyboard.press("Escape");
+    await expect(panel.getByTestId("load-date")).toBeFocused();
     await expect(panel.getByRole("button", { name: "确认" })).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Escape");
     await expect(panel.getByLabel("切换会话")).toBeInViewport({ ratio: 1 });
-    await panel.getByLabel("切换会话").selectOption("dm:303");
+    await panel.getByLabel("切换会话").click();
+    await page.getByRole("option", { name: "用户小明" }).click();
     await expect(page.getByTestId("message-search")).toHaveCount(0);
-    await expect(page.getByTestId("agent-panel")).toBeInViewport();
+    await expect(page.getByTestId("agent-panel")).toHaveCount(0);
+    await expect(page.getByTestId("agent-panel-toggle")).toBeVisible();
   });
 
 test("late calendar completion preserves a newer filter and keyword", async ({ page }) => {
@@ -295,7 +309,8 @@ test("late calendar completion preserves a newer filter and keyword", async ({ p
   });
   await panel.getByText("日期", { exact: true }).click();
   await panel.getByText("加载到指定日期", { exact: true }).click();
-  await panel.locator('input[type="date"]').fill("2026-10-11");
+  await panel.getByTestId("load-date").click();
+  await panel.getByRole("button", { name: "2026年10月11日" }).click();
   await panel.getByRole("button", { name: "确认" }).click();
   await expect(panel.getByRole("progressbar")).toBeVisible();
   await panel.getByText("文件", { exact: true }).click();

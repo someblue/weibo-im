@@ -191,6 +191,20 @@ export default function Home() {
     if (accountId) setRowSettings({ account: accountId, id, button });
   }, [accountId]);
   const paneKey = (accountId || "init") + ":" + (selectedKey || "none");
+  // Only the active tool owns the right pane. Search belongs to this conversation.
+  const [activeRightPanel, setActiveRightPanel] = useState<"agent" | "search" | null>(() => {
+    try {
+      return localStorage.getItem("weibo-im.agent-panel.open") === "true" ? "agent" : null;
+    } catch {
+      return null;
+    }
+  });
+  const [panelOwner, setPanelOwner] = useState(paneKey);
+  if (panelOwner !== paneKey) {
+    setPanelOwner(paneKey);
+    if (activeRightPanel === "search") setActiveRightPanel(null);
+  }
+  const setSearchOpen = useCallback((open: boolean) => setActiveRightPanel(open ? "search" : null), []);
   const agentConversationKey = toConversationKey(selectedKey);
   const handleOpenMessage = useCallback((key: ConversationKey, messageId: string) => {
     endFavorites();
@@ -250,6 +264,9 @@ export default function Home() {
     favorites.setList(visit.browse);
     favorites.setVisit(undefined);
     if (visit.parked) {
+      setPanelOwner((accountId || "init") + ":" + (visit.origin || "none"));
+      if (visit.parked.searchOpen) setActiveRightPanel("search");
+      else if (activeRightPanel === "search") setActiveRightPanel(null);
       favorites.setGeneration(visit.parked.generation);
       favorites.setDestination(undefined);
       const restored =
@@ -282,6 +299,8 @@ export default function Home() {
   );
   const pane = (
     <MessagePane
+      searchOpen={activeRightPanel === "search"}
+      setSearchOpen={setSearchOpen}
       onRecall={recallMessage}
       recalls={activeState.recalls}
       key={paneKey}
@@ -342,6 +361,8 @@ export default function Home() {
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <AccountConfirmation paused={merging}/>
       <WorkspacePanels
+        activeRightPanel={activeRightPanel}
+        onToggleAgent={() => setActiveRightPanel(activeRightPanel === "agent" ? null : "agent")}
         onSelectKey={selectFromList}
         pauseSearch={!!favorites.list || !!favorites.visit?.archived}
         accountId={accountId}
@@ -445,8 +466,9 @@ export default function Home() {
               favorites.setVisit({
                 browse,
                 origin: selectedKey,
-                parked: { pane, generation: favorites.generation, top },
+                parked: { pane, searchOpen: activeRightPanel === "search", generation: favorites.generation, top },
               });
+              if (activeRightPanel === "search") setActiveRightPanel(null);
               favorites.setGeneration((n) => n + 1);
               favorites.setDestination({ key, id, page });
               if (key !== selectedKey) selectConversation(key);

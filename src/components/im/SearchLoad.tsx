@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ConversationSearchPage, SearchProgress } from "@/types/api";
+import { CalendarPopover, chineseDate } from "@/components/ui/calendar-popover";
 import { localDate, priorMonth } from "@/domain/im/search-calendar";
 import { startSearchLoad, type Goal } from "@/client/im/load-search";
 import { SearchSlot } from "./SearchSlot";
@@ -64,6 +65,7 @@ export function SearchLoad({
   useEffect(() => {
     if (!menu) return;
     const outside = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest('[data-slot="resizable-handle"]')) return;
       if (!base.current?.contains(e.target as Node)) setMenu();
     };
     document.addEventListener("pointerdown", outside);
@@ -118,8 +120,6 @@ export function SearchLoad({
         job.current = null;
       });
   }
-  const today = localDate(new Date());
-  const date = localDate(priorMonth(day ?? new Date()));
   return (
     <div ref={base} className="relative">
       <div className="flex h-12 items-center justify-between gap-1 whitespace-nowrap text-xs">
@@ -161,29 +161,11 @@ export function SearchLoad({
         )}
       </div>
       {menu && (
-        <div className="absolute right-0 top-11 z-20 max-w-full rounded-lg border bg-card p-2 text-xs shadow-md">
-          <form
-            className="flex flex-wrap items-center gap-1 pb-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const day = String(new FormData(e.currentTarget).get("date"));
-              start(new Date(day + "T00:00:00").getTime() / 1000);
-            }}
-          >
-            <label htmlFor="load-target">加载到指定日期：</label>
-            <input
-              id="load-target"
-              className="min-w-0 rounded-md border p-1"
-              type="date"
-              max={today}
-              defaultValue={date}
-              name="date"
-              required
-            />
-            <button className="rounded-md bg-primary px-2 py-1 text-primary-foreground" type="submit">
-              确认
-            </button>
-          </form>
+        <div
+          data-load-menu=""
+          className="absolute right-0 top-11 z-50 max-w-full rounded-lg border bg-card p-2 text-xs shadow-md"
+        >
+          <LoadDate initial={priorMonth(day ?? new Date())} confirm={(date) => start(date.getTime() / 1000)} />
           <button className="w-full border-t px-1 pt-2 text-left hover:text-primary" onClick={() => start("all")}>
             加载完整历史消息
           </button>
@@ -217,6 +199,47 @@ export function SearchLoad({
           {notice}
         </div>
       )}
+    </div>
+  );
+}
+
+function LoadDate({ initial, confirm }: { initial: Date; confirm: (date: Date) => void }) {
+  const [date, setDate] = useState(() => new Date(initial.getFullYear(), initial.getMonth(), initial.getDate()));
+  const [month, setMonth] = useState<Date>();
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  function dismiss(restore: boolean) {
+    setMonth(undefined);
+    if (restore) trigger?.focus({ preventScroll: true });
+  }
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-1">
+      <span>加载到指定日期：</span>
+      <button
+        ref={setTrigger}
+        type="button"
+        data-testid="load-date"
+        className={smallButton}
+        aria-expanded={!!month}
+        onClick={() => setMonth(month ? undefined : date)}
+      >
+        {chineseDate(date)}
+      </button>
+      {month && (
+        <CalendarPopover
+          anchor={trigger}
+          month={month}
+          selected={date}
+          onMonth={setMonth}
+          onDismiss={dismiss}
+          onPick={(value) => {
+            setDate(value);
+            dismiss(true);
+          }}
+        />
+      )}
+      <button className="rounded-md bg-primary px-2 py-1 text-primary-foreground" onClick={() => confirm(date)}>
+        确认
+      </button>
     </div>
   );
 }

@@ -5,10 +5,12 @@ import { X } from "lucide-react";
 import { fetchConversationSearch } from "@/client/im/transport";
 import { isComposing } from "@/domain/im/group-mention";
 import { monthDays, dayFilter, localDate } from "@/domain/im/search-calendar";
-import type { ConversationSearchCursor, ConversationSearchPage, SearchFilter } from "@/types/api";
+import type { TailState } from "@/client/im/useConversationSearch";
+import type { ConversationSearchPage, SearchFilter } from "@/types/api";
 import { SearchSlot } from "./SearchSlot";
 import { SearchLoad, smallButton } from "./SearchLoad";
-import { Calendar, SenderChoice } from "./SearchChoices";
+import { CalendarPopover } from "@/components/ui/calendar-popover";
+import { SenderChoice } from "./SearchChoices";
 import { Gallery, ResultRow } from "./SearchResults";
 
 interface MessageSearchProps {
@@ -19,7 +21,9 @@ interface MessageSearchProps {
   onFilter: (filter?: SearchFilter) => void;
   page: ConversationSearchPage | null | undefined;
   previous?: ConversationSearchPage | null;
-  onPageChange: (cursor: ConversationSearchCursor | null) => void;
+  scrollPositionRef: React.RefObject<{ id: string; offset: number } | null>;
+  loadMore: () => void;
+  tail: TailState;
   onRetry: () => void;
   query: string;
   activeIndex: number;
@@ -38,7 +42,9 @@ export function MessageSearch({
   onFilter,
   page,
   previous,
-  onPageChange,
+  scrollPositionRef,
+  loadMore,
+  tail,
   onRetry,
   query,
   activeIndex,
@@ -61,10 +67,12 @@ export function MessageSearch({
     };
   }, [filter]);
   const [picker, setPicker] = useState<"invalid-day" | { trigger: HTMLButtonElement; restore?: SearchFilter }>();
-  const dateTrigger = useRef<HTMLButtonElement>(null);
+  const [dateTrigger, setDateTrigger] = useState<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
 
   const list = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const labels = {
     file: "文件",
@@ -87,6 +95,52 @@ export function MessageSearch({
   const restore = invalidDay ? undefined : picker?.restore;
   const browsing =
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
+  const paused = slot?.paused;
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node || paused) return;
+    const saved = scrollPositionRef.current;
+    if (saved) {
+      const row = node.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.id)}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "start" });
+        node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - saved.offset;
+      }
+    }
+    return () => {
+      // The portal may be recreated during a favorites visit. Anchor to a visible
+      // message because offscreen rows can still have estimated heights.
+      const box = node.getBoundingClientRect();
+      if (!box.height) return;
+      const rows = node.querySelectorAll<HTMLElement>("[data-message-id]");
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (rows[mid].getBoundingClientRect().bottom <= box.top) low = mid + 1;
+        else high = mid;
+      }
+      const row = rows[low];
+      scrollPositionRef.current = node.scrollTop && row
+        ? { id: row.dataset.messageId!, offset: row.getBoundingClientRect().top - box.top }
+        : null;
+    };
+  }, [scrollPositionRef, paused]);
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || !page?.next || tail !== "idle" || paused) return;
+    let active = true;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (active && entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { root: scroller.current, rootMargin: "0px 0px 240px" },
+    );
+    observer.observe(node);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [page?.next, tail, loadMore, paused]);
   const keyboard = useRef(false);
   useEffect(() => {
     if (!keyboard.current) return;
@@ -99,12 +153,12 @@ export function MessageSearch({
     onFilter(value);
     if (value?.kind !== "media") inputRef.current?.focus();
   }
-  function dismissPicker() {
+  function dismissPicker(restoreFocus = true) {
     // A day removed from local history has no usable selection to restore.
-    const trigger = invalidDay ? dateTrigger.current : picker?.trigger;
+    const trigger = invalidDay ? dateTrigger : picker?.trigger;
     setPicker(undefined);
     onFilter(restore);
-    trigger?.focus({ preventScroll: true });
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
   }
   function choose(next: SearchFilter["kind"], trigger: HTMLButtonElement) {
     if (next === "file" || next === "media") return apply({ kind: next });
@@ -117,7 +171,12 @@ export function MessageSearch({
     if (event.key !== "Escape" || event.defaultPrevented || event.repeat || isComposing(composing.current, event))
       return;
     // Let a foreground dialog or another editor own its own keyboard events.
-    if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+    if (
+      document.querySelector(
+        'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      )
+    )
+      return;
     const target = event.target;
     if (
       target instanceof HTMLElement &&
@@ -129,7 +188,8 @@ export function MessageSearch({
     event.preventDefault();
     if (menu) {
       setMenu(undefined);
-      menu.trigger.focus({ preventScroll: true });
+      if (menu.linked) requestAnimationFrame(() => menu.trigger.focus({ preventScroll: true }));
+      else menu.trigger.focus({ preventScroll: true });
     } else if (picker) dismissPicker();
     else onClose();
   });
@@ -194,8 +254,9 @@ export function MessageSearch({
             const generation = epoch.current;
             const linked = menu?.linked;
             return (date?: Date) => {
+              if (generation !== epoch.current) return;
               onRetry();
-              if (!date || generation !== epoch.current) return;
+              if (!date) return;
               const requested = dayFilter(date);
               const task = new AbortController();
               check.current?.abort();
@@ -256,7 +317,7 @@ export function MessageSearch({
               key={k}
               aria-pressed={k === kind}
               className="hover:text-primary aria-pressed:font-semibold aria-pressed:text-primary"
-              ref={k === "date" ? dateTrigger : undefined}
+              ref={k === "date" ? setDateTrigger : undefined}
               onClick={(e) => choose(k, e.currentTarget)}
             >
               {labels[k]}
@@ -264,7 +325,11 @@ export function MessageSearch({
           ))}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs">
+      <div
+        ref={scroller}
+        data-testid="search-scroll"
+        className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs"
+      >
         {dayNotice && (
           <button
             className={smallButton}
@@ -282,17 +347,33 @@ export function MessageSearch({
               </button>
             )}
             {picker && (
-              <Calendar
-                filter={filter}
-                available={page?.days}
-                incomplete={!!page?.edge && !page.edge.connected}
-                change={(next) => {
-                  if (invalidDay && dateTrigger.current) setPicker({ trigger: dateTrigger.current });
-                  onFilter(invalidDay ? { kind: "date", days: next.days } : next);
+              <CalendarPopover
+                anchor={invalidDay ? dateTrigger : picker.trigger}
+                autoFocus={!invalidDay}
+                month={new Date(filter.days![0] * 1000)}
+                selected={filter.start && !invalidDay ? new Date(filter.start * 1000) : undefined}
+                suspended={!!menu}
+                disabled={(date) => !page?.days?.includes(date.getDate())}
+                onDismiss={dismissPicker}
+                onMonth={(date) => {
+                  if (invalidDay && dateTrigger) setPicker({ trigger: dateTrigger });
+                  onFilter({ ...(invalidDay ? { kind: "date" as const } : filter), days: monthDays(date) });
                 }}
-                pick={apply}
-                load={(trigger) => setMenu({ trigger, linked: true })}
-              />
+                onPick={(date) => apply(dayFilter(date))}
+              >
+                <p className="text-2xs text-muted-foreground">
+                  灰色日期在本机没有消息或尚未到来{page?.edge && !page.edge.connected && "，部分记录还没加载"}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-between border-t pt-2">
+                  想查更早的日期？
+                  <button
+                    className={smallButton}
+                    onClick={(event) => setMenu({ trigger: event.currentTarget, linked: true })}
+                  >
+                    加载到指定日期
+                  </button>
+                </div>
+              </CalendarPopover>
             )}
           </>
         )}
@@ -343,23 +424,25 @@ export function MessageSearch({
             )}
           </div>
         )}
+        {page?.next && (
+          <div
+            ref={sentinel}
+            data-testid="message-search-results-limited"
+            className="py-3 text-center text-2xs text-muted-foreground"
+            role="status"
+          >
+            {tail === "failed" ? (
+              <button className={smallButton} onClick={loadMore}>
+                加载失败，重试
+              </button>
+            ) : tail === "loading" ? (
+              "正在加载更多…"
+            ) : (
+              `已显示 ${hits.length} / ${page.matchCount} 条`
+            )}
+          </div>
+        )}
       </div>
-      {page && (page.previous || page.next) && (
-        <div
-          data-testid="message-search-results-limited"
-          className="flex items-center justify-center gap-2 border-t py-2 text-2xs"
-        >
-          <button className={smallButton} disabled={!page.previous} onClick={() => onPageChange(page.previous)}>
-            上一页
-          </button>
-          <span>
-            {page.offset + 1}–{page.offset + hits.length} / {page.matchCount}
-          </span>
-          <button className={smallButton} disabled={!page.next} onClick={() => onPageChange(page.next)}>
-            下一页
-          </button>
-        </div>
-      )}
     </div>
   );
 }

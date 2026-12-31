@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { X } from "lucide-react";
 import { fetchConversationSearch } from "@/client/im/transport";
-import { monthDays, dayFilter } from "@/domain/im/search-calendar";
+import { monthDays, dayFilter, localDate } from "@/domain/im/search-calendar";
 import type { ConversationSearchCursor, ConversationSearchPage, SearchFilter } from "@/types/api";
 import { SearchSlot } from "./SearchSlot";
 import { SearchLoad, smallButton } from "./SearchLoad";
@@ -72,6 +72,12 @@ export function MessageSearch({
   };
   const kind = filter?.kind;
   const hits = page?.hits ?? [];
+  const invalidDay =
+    kind === "date" &&
+    !!filter?.start &&
+    filter.days?.slice(0, -1).includes(filter.start) &&
+    !!page?.days &&
+    !page.days.includes(new Date(filter.start * 1000).getDate());
   const browsing =
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
   const keyboard = useRef(false);
@@ -230,26 +236,23 @@ export function MessageSearch({
             {dayNotice.message}
           </button>
         )}
-        {kind === "date" &&
-          filter?.start &&
-          filter.days?.includes(filter.start) &&
-          page?.days &&
-          !page.days.includes(new Date(filter.start * 1000).getDate()) && (
-            <p role="status">所选日期已无本地消息，请重新选择日期</p>
-          )}
+        {invalidDay && <p role="status">所选日期已无本地消息，请重新选择日期</p>}
         {kind === "date" && filter && (
           <>
-            {filter.start && (
+            {filter.start && !invalidDay && (
               <button className={smallButton + " mb-2"} onClick={() => choose("date")}>
                 {new Date(filter.start * 1000).toLocaleDateString("zh-CN", { dateStyle: "long" })} ▾
               </button>
             )}
-            {picker && (
+            {(picker || invalidDay) && (
               <Calendar
                 filter={filter}
                 available={page?.days}
                 incomplete={!!page?.edge && !page.edge.connected}
-                change={onFilter}
+                change={(next) => {
+                  setPicker(true);
+                  onFilter(invalidDay ? { kind: "date", days: next.days } : next);
+                }}
                 pick={apply}
                 load={() => {
                   setMenu("calendar");
@@ -275,11 +278,14 @@ export function MessageSearch({
             {browsing && (
               <span data-testid="message-search-count">{page ? page.matchCount + " 条匹配" : "搜索中..."}</span>
             )}
+            {!browsing && !kind && !!page?.earliest && page.edge?.head && page.earliest < page.edge.time && (
+              <span>本机最早 {localDate(new Date(page.earliest * 1000))}</span>
+            )}
             {page && <span>本地共 {page.total} 条</span>}
           </div>
         )}
         {kind === "file" && !!page?.unknownFiles && <p>{page.unknownFiles} 个文件暂无文件名</p>}
-        {page && browsing && (
+        {page && browsing && !invalidDay && (
           <div ref={list} data-testid="message-search-results">
             {!hits.length && (
               <p className="py-3 text-center text-muted-foreground">

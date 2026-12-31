@@ -14,6 +14,7 @@ async function drain(lane: HistoryLane) {
   while (lane.jobs.length) {
     const wait = lane.next - Date.now();
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    if (!lane.jobs.length) break; // all waiters cancelled during the interval
     const interactive = lane.jobs.findIndex(job => !job.background);
     const [job] = lane.jobs.splice(Math.max(0, interactive), 1);
     await job.run();
@@ -21,12 +22,20 @@ async function drain(lane: HistoryLane) {
   lane.running = false;
 }
 
-export function historyRequest<T>(account: string, work: () => Promise<T>, background = false): Promise<T> {
+export function historyRequest<T>(account: string, work: () => Promise<T>, background = false, signal?: AbortSignal): Promise<T> {
   const lanes = storeGlobals().historyLanes ??= new Map<string, HistoryLane>();
   const lane: HistoryLane = lanes.get(account) ?? { next: 0, blocked: 0, strikes: 0, running: false, jobs: [] };
   lanes.set(account, lane);
   return new Promise((resolve, reject) => {
-    lane.jobs.push({ background, async run() {
+    signal?.throwIfAborted();
+    function cancel() {
+      const index = lane.jobs.indexOf(job);
+      if (index === -1) return;
+      lane.jobs.splice(index, 1);
+      reject(signal?.reason);
+    }
+    const job = { background, async run() {
+      signal?.removeEventListener("abort", cancel);
       if (Date.now() < lane.blocked) {
         reject(new WeiboApiError("历史请求暂缓", 429, "RATE_LIMITED"));
         return;
@@ -43,7 +52,9 @@ export function historyRequest<T>(account: string, work: () => Promise<T>, backg
         }
         reject(error);
       }
-    } });
+    } };
+    lane.jobs.push(job);
+    signal?.addEventListener("abort", cancel, { once: true });
     if (!lane.running) void drain(lane);
   });
 }

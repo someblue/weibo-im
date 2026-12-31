@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { FileText, ImageIcon, Play } from "lucide-react";
 import { favoritePreview } from "@/client/im/favorite-preview";
 import { galleryGroup } from "@/domain/im/search-calendar";
@@ -30,7 +31,12 @@ export function Gallery({
   jump: (i: number) => void;
   active: number;
 }) {
-  const now = new Date();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const timer = window.setTimeout(() => setNow(new Date()), Math.max(1, next.getTime() - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [now]);
   const groups = new Map<string, number[]>();
   hits.forEach((hit, i) => {
     const group = galleryGroup(hit.time, now);

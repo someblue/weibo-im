@@ -1,3 +1,4 @@
+import { historyRequest } from "@/server/im/history-queue";
 import { bindSearchDownload } from "@/server/store/downloads";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/weibo/search/load/route";
@@ -416,3 +417,24 @@ for (const evidence of ["archive", "summary", "timestamp"])
     expect((await run("all")).stopped).toBe("stalled");
     expect(upstream).toHaveBeenCalledTimes(2);
   });
+
+it("settles a queued cancellation before a slow foreground page returns", async () => {
+  let release!: () => void;
+  const blocker = historyRequest(
+    account,
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  try {
+    const controller = new AbortController();
+    const waiting = run("all", key, controller.signal);
+    controller.abort();
+    expect(await waiting).toMatchObject({ stopped: "cancelled", added: 0 });
+    expect(upstream).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await blocker;
+  }
+});

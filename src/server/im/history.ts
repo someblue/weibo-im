@@ -127,7 +127,7 @@ function requestHistoryPage(session: ServerSession, params: Parameters<typeof fe
   const request = () => historyRequest(session.accountId, () => {
     params.signal?.throwIfAborted();
     return fetchRawMessagePage(session.cookie, params, timeout);
-  }, background);
+  }, background, params.signal);
   if (params.signal) return request();
   return singleFlight(JSON.stringify(["page", session.accountId, params.isGroup, params.id,
     params.maxMid, params.count, timeout]), request);

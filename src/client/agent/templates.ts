@@ -80,15 +80,15 @@ export function readTemplates(accountId: string): TemplateState {
   return { status: "damaged", raw };
 }
 
-export function writeTemplates(accountId: string, previous: TemplateState, items: AgentTemplate[]): TemplateState | string {
+export function writeTemplates(accountId: string, previous: TemplateState, items: AgentTemplate[]) {
   try {
     if (previous.status === "unavailable" || localStorage.getItem(key(accountId)) !== previous.raw) {
-      return "模板已变化，请取消后收起再展开「问 Agent」重试。";
+      return { status: "changed" } as const;
     }
     const raw = JSON.stringify(items);
     localStorage.setItem(key(accountId), raw);
-    return { status: "ready", raw, items };
+    return { status: "ready", raw, items } as const;
   } catch {
-    return "模板未保存，请重试。";
+    return { status: "failed" } as const;
   }
 }

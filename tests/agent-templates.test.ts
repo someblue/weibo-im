@@ -42,7 +42,7 @@ it("keeps account preferences isolated and distinguishes missing from intentiona
   expect(storage.get("weibo-im:agent-templates:v1:a")).toBe("[]");
   expect(readTemplates("a")).toMatchObject({ items: [] });
   expect(readTemplates("b")).toMatchObject({ items: defaultTemplates });
-  expect(writeTemplates("a", before, defaultTemplates)).toContain("变化");
+  expect(writeTemplates("a", before, defaultTemplates).status).toBe("changed");
   expect(readTemplates("a")).toMatchObject({ items: [] });
 });
 

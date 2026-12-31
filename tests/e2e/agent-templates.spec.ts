@@ -215,14 +215,20 @@ test("failed reads, corrupt records and write errors never silently replace a li
   await page.evaluate(() => { sessionStorage.removeItem("failWrite"); });
   await button(page, "保存").click();
   await expect(button(page, "重试样例")).toBeVisible();
+  await draft(page).fill("保留未发草稿$分享");
+  await page.getByRole("option", { name: "河湾分享群" }).click();
   await fillTemplate(page, "冲突", "不能覆盖新的设置");
   await page.evaluate(key => localStorage.setItem(key, "[]"), storageKey);
   await button(page, "保存").click();
   await expect(page.getByText(/模板已变化/)).toBeVisible();
-  await button(page, "取消").click();
-  await page.getByTestId("agent-panel-toggle").click();
-  await page.getByTestId("agent-panel-toggle").click();
-  await expect(page.getByText(/还没有模板/)).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "提问内容" })).toHaveValue("不能覆盖新的设置");
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe("[]");
+  await button(page, "保存").click();
+  await expect(button(page, "冲突")).toBeVisible();
+  await expect(button(page, "重试样例")).toHaveCount(0);
+  await expect(draft(page)).toHaveValue("保留未发草稿");
+  await expect(page.getByTestId("agent-scope")).toContainText("河湾分享群");
+  await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
 });
 
 for (const scale of [90, 100, 115, 140]) {
@@ -230,10 +236,14 @@ for (const scale of [90, 100, 115, 140]) {
     await page.setViewportSize({ width: 840, height: 560 });
     await page.addInitScript(value => {
       localStorage.setItem("weibo-im.display-scale", String(value));
-      localStorage.setItem("weibo-im.agent-panel.width-percent", "20");
     }, scale);
     await open(page);
     await expect(page.locator("html")).toHaveCSS("font-size", 16 * scale / 100 + "px");
+    const handle = page.getByTestId("agent-panel-resize-handle");
+    await handle.hover();
+    await page.mouse.down();
+    await page.mouse.move(730, 280, { steps: 8 });
+    await page.mouse.up();
     const minimum = Math.round(260 * Math.max(1, scale / 100));
     await expect.poll(async () => (await page.getByTestId("agent-panel").boundingBox())?.width).toBeCloseTo(minimum, 0);
     const title = "每日工作项目回顾总结报告";

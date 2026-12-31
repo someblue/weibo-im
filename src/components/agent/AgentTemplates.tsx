@@ -23,6 +23,7 @@ interface Props {
 
 export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) {
   const [state, setState] = useState(() => readTemplates(accountId));
+  const [notice, setNotice] = useState("");
   const [managing, setManaging] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -34,7 +35,25 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
 
   function save(next: AgentTemplate[], focusId?: string) {
     const result = writeTemplates(accountId, state, next);
-    if (typeof result === "string") return result;
+    if (result.status === "failed") return "模板未保存，请重试。";
+    if (result.status === "changed") {
+      const latest = readTemplates(accountId);
+      if (latest.status === "unavailable") return "模板读取失败，请重试。";
+      if (action?.kind === "add" && latest.status === "damaged") {
+        return "模板记录已损坏，请先保留填写的内容，再取消并处理损坏记录。";
+      }
+      setState(latest);
+      setManaging(false);
+      if (action?.kind === "add") {
+        return latest.status === "ready" && latest.items.length >= templateLimit
+          ? "模板已满，请先保留填写的内容，再取消并删除一个模板。"
+          : "模板已变化，已刷新列表，请核对后重新保存。";
+      }
+      setAction(null);
+      setNotice("模板已变化，本次操作未生效，请重新选择。");
+      return;
+    }
+    setNotice("");
     setState(result);
     setAction(null);
     if (!next.length) setManaging(false);
@@ -89,6 +108,7 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
           </>
         )}
       </div>
+      {notice && <p role="status">{notice}</p>}
       {state.status !== "ready" ? (
         <div className="space-y-2">
           <p role="alert">模板读取失败，仍可直接提问。</p>

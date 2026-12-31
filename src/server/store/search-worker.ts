@@ -5,6 +5,7 @@ import type { RawSearchRecord } from "./messages";
 export interface SearchQuery {
   sql: string;
   bindings: (string | number)[];
+  cancelled?: Int32Array;
 }
 
 interface WorkerReply {
@@ -37,7 +38,13 @@ const WORKER_SOURCE = String.raw`
   const { DatabaseSync } = require("node:sqlite");
   const database = new DatabaseSync(workerData.path, { readOnly: true });
   database.exec("pragma busy_timeout = 5000");
-  parentPort.on("message", ({ id, sql, bindings }) => {
+  parentPort.on("message", ({ id, sql, bindings, cancelled }) => {
+    // Skip stale work behind an in-flight SQLite scan, even if the worker
+    // hasn't had a turn to process another message since cancellation.
+    if (cancelled && Atomics.load(cancelled, 0)) {
+      parentPort.postMessage({ id, rows: [] });
+      return;
+    }
     try {
       const statement = database.prepare(sql);
       statement.setReadBigInts(true);

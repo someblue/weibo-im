@@ -1,7 +1,7 @@
 # 桌面端功能指南
 
 - [收藏消息](favorites.md)
-- [聊天记录和搜索](message-history.md)
+- [聊天记录、右侧搜索与历史加载](message-history.md)
 - [设置与显示大小](settings-and-display.md)
 - [文件下载和保存位置](downloads.md)
 - [回复客服的版本询问](support-version-card.md)

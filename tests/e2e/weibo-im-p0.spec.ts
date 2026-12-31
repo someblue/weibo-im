@@ -1144,22 +1144,22 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const coverage = page.getByTestId("message-search-coverage");
     await expect(coverage).toBeVisible();
-    await expect(coverage).toContainText("本地消息最早至");
+    await expect(coverage).toContainText("已加载到");
     // Unambiguous about the date it reached, not just the time of day.
-    await expect(coverage).toContainText(/\d{4}年\d{1,2}月\d{1,2}日/);
+    await expect(coverage).toContainText(/\d{4}-\d{2}-\d{2}/);
 
     const extend = page.getByTestId("message-search-extend");
     await expect(extend).toBeVisible();
-    await expect(extend).toContainText("继续搜索更早消息");
+    await expect(extend).toContainText("往前加载 500 条");
     await expect(extend).toBeEnabled();
     await expect(page.getByTestId("message-search-exhausted")).toHaveCount(0);
 
-    // A conversation whose history is exhausted swaps the control for the terminal message.
+    // A paused local cursor does not prove that the conversation has ended.
     await getConversationItem(page, true, "202").click();
     await expect(getMessageItem(page, "2001")).toBeVisible();
     await getSearchToggle(page).click();
-    await expect(page.getByTestId("message-search-exhausted")).toContainText("没有更早的消息");
-    await expect(page.getByTestId("message-search-extend")).toHaveCount(0);
+    await expect(page.getByTestId("message-search-extend")).toBeEnabled();
+    await expect(page.getByTestId("message-search-exhausted")).toHaveCount(0);
 
     const screenshotPath = testInfo.outputPath("search-02-coverage-and-extend.png");
     await page.screenshot({ path: screenshotPath, fullPage: true });
@@ -1195,7 +1195,8 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await input.dispatchEvent("compositionend");
 
     await page.keyboard.press("Tab");
-    await expect(page.getByTestId("message-search-close")).toBeFocused();
+    await expect(page.getByRole("button", {name:"清除关键词"})).toBeFocused();
+    await page.getByTestId("message-search-close").focus();
     await page.keyboard.press("Enter");
     await expect(input).toHaveCount(0);
     await expect(getSearchToggle(page)).toBeFocused();
@@ -1236,7 +1237,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
               mid: "7900",
               text: "更早的那三个方案我再想想",
               content: "更早的那三个方案我再想想",
-              time: 1700000300,
+              time: 1699900300,
               sender_id: "9002",
               from_uid: "9002",
               sender_screen_name: "成员B",
@@ -1260,20 +1261,21 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     const coverage = page.getByTestId("message-search-coverage");
     const coverageBeforeExtend = await coverage.textContent();
 
-    await getSearchInput(page).press("Tab");
-    await page.keyboard.press("Tab");
+    await getSearchInput(page).press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(page.getByTestId("message-search-extend")).toBeFocused();
     await page.keyboard.press("Enter");
 
-    // The pages are appended to the loaded window, so the match set grows without a re-search.
+    // The saved results grow independently of the active reading window.
     await expect(page.getByTestId("message-search-count")).toContainText("2 条匹配");
     await expect(page.getByTestId("message-search-result")).toHaveCount(2);
-    await expect(getMessageItem(page, "7900")).toBeAttached();
+    await page.getByTestId("message-search-result").last().click();
+    await expect(getMessageItem(page, "7900")).toBeInViewport();
 
-    // The window now reaches further back, and the control retires once there is nothing left.
+    // The next batch remains available even after a short page.
     await expect(coverage).not.toHaveText(coverageBeforeExtend || "");
-    await expect(page.getByTestId("message-search-exhausted")).toContainText("没有更早的消息");
-    await expect(page.getByTestId("message-search-extend")).toHaveCount(0);
+    await expect(page.getByTestId("message-search-extend")).toBeEnabled();
+    await expect(page.getByTestId("message-search-exhausted")).toHaveCount(0);
     await expect(page.getByTestId("message-search-error")).toHaveCount(0);
 
     const screenshotPath = testInfo.outputPath("search-04-extend-until-exhausted.png");

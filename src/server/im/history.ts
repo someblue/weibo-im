@@ -127,7 +127,7 @@ function requestHistoryPage(session: ServerSession, params: Parameters<typeof fe
   const request = () => historyRequest(session.accountId, () => {
     params.signal?.throwIfAborted();
     return fetchRawMessagePage(session.cookie, params, timeout);
-  }, background);
+  }, background, params.signal);
   if (params.signal) return request();
   return singleFlight(JSON.stringify(["page", session.accountId, params.isGroup, params.id,
     params.maxMid, params.count, timeout]), request);
@@ -240,6 +240,7 @@ function projectMessage(row: StoredMessageRow, raw: RawWeiboMsg, ownUserId?: str
 }
 
 export interface PageOutcome {
+  invalidEcho?: boolean;
   /** Held only for the shared request, never saved as an account-wide read position. */
   readPage?: { mid?: string; rows: MessageUpsert[] };
   /** Short-page hint for interactive pagination, never proof of date coverage. */
@@ -260,6 +261,7 @@ export async function fetchAndStorePage(
     count: number;
     background?: boolean;
     commitPage?: (page: PageOutcome) => void;
+    countNew?: (count: number) => void;
     probe?: boolean;
     signal?: AbortSignal;
   }
@@ -321,6 +323,12 @@ export async function fetchAndStorePage(
   const scope = messagesScope(session.accountId, params.conversationKey);
   const now = Date.now();
   runInTransaction(() => {
+    if (params.countNew) {
+      const seen = getDatabase().prepare(`select 1 from messages where account_id=? and conversation_key=?
+        and message_id=? and summary_only=0`);
+      params.countNew(new Set(upserts.filter(r => !seen.get(session.accountId,params.conversationKey,r.messageId))
+        .map(r => r.messageId)).size);
+    }
     upsertMessages(session.accountId, params.conversationKey, upserts, Math.floor(now / 1000));
     if (incoming) mergeRange(session.accountId, params.conversationKey, incoming);
     if (!params.probe) recordPage(session.accountId, params.conversationKey, params.maxMid,
@@ -334,5 +342,6 @@ export async function fetchAndStorePage(
     (row.gid === undefined || referenceId(row.gid) === params.id) &&
     (row.mid === undefined || referenceId(row.mid) === messageIdOf(row)))
     ? { mid: readMid, rows: upserts } : undefined;
-  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped, readPage };
+  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped, readPage,
+    ...(pageMinOrd === null && rawMessages.length > 1 ? { invalidEcho: true } : {}) };
 }

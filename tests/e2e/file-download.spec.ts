@@ -55,6 +55,7 @@ for (const video of [false, true]) {
       expect(body.accountId).toBe(SYNTHETIC_ACCOUNT_ID);
       actions.push(body.action);
       if (body.action === "reveal") return route.fulfill({ json: saved });
+      expect(body.conversationKey).toBe(FILE_MESSAGES.conversationKey);
       expect(body.suggestedName).toBe(video ? "video.mp4" : "source.txt");
       if (actions.length === 1) return route.fulfill({ json: { download: { status: "cancelled" } } });
       if (actions.length === 2) return route.fulfill({ status: 409, json: { error: { code: "FILE_TARGET_CHANGED" } } });

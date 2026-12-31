@@ -1,3 +1,4 @@
+import type { SearchFilter } from "@/types/api";
 import type { RecallResult } from "@/domain/im/recall";
 import { type QuoteFailureReason, WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
@@ -314,7 +315,7 @@ export async function fetchQuoteRecord(accountId: string, conversationKey: strin
 }
 
 async function requestSearch(accountId: string, conversationKey: string, signal: AbortSignal,
-  input: { revisionOnly: true } | { query: string; cursor: ConversationSearchCursor | null }) {
+  input: { revisionOnly: true } | { query: string; cursor: ConversationSearchCursor | null; filter?: SearchFilter }) {
   const response = await fetch("/api/weibo/search", {
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
     body: JSON.stringify({ accountId, conversationKey, ...input }),
@@ -338,8 +339,8 @@ function validSearchCursor(cursor: ConversationSearchCursor | null, direction: C
 }
 
 export async function fetchConversationSearch(accountId: string, conversationKey: string,
-  query: string, cursor: ConversationSearchCursor | null, signal: AbortSignal): Promise<ConversationSearchPage> {
-  const page = await requestSearch(accountId, conversationKey, signal, { query, cursor });
+  query: string, cursor: ConversationSearchCursor | null, signal: AbortSignal, filter?: SearchFilter): Promise<ConversationSearchPage> {
+  const page = await requestSearch(accountId, conversationKey, signal, { query, cursor, filter });
   if (!Number.isSafeInteger(page.offset) || page.offset < 0 ||
       !validSearchCursor(page.previous, "newer") || !validSearchCursor(page.next, "older") ||
       !Array.isArray(page.hits) || page.hits.length > SEARCH_RESULT_LIMIT ||

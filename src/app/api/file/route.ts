@@ -8,6 +8,7 @@ import {
   toDownloadedAttachment,
   type DownloadIdentity,
 } from "@/server/file-download/download-records";
+import { parseConversationKeyParam } from "@/server/weibo/validation";
 import { inspectFile } from "@/server/file-download/service";
 import { openOriginalImage, saveOriginalImage } from "@/server/file-download/save-image";
 import { getServerSession } from "@/server/weibo/session";
@@ -141,7 +142,9 @@ export async function POST(request: NextRequest) {
     }
     if (action !== "download" && action !== "saveAs" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
     const session = fileSession(accountId);
-    const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
+    const conversationKey = parseConversationKeyParam((body as { conversationKey?: unknown }).conversationKey);
+    const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId,
+      ...(conversationKey && { conversationKey }) };
     if (action === "saveAs" || (action === "download" && process.env.WEIBO_DESKTOP_PARENT_PID)) {
       const { suggestedName } = body as { suggestedName?: unknown };
       const cookie = () => {

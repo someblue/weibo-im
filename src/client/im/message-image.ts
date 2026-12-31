@@ -4,6 +4,7 @@ import { createContext } from "react";
 import type { MessageImageSource } from "@/domain/im/message-image";
 
 export const MessageImageAccount = createContext("");
+export const MessageAttachmentConversation = createContext<string | undefined>(undefined);
 export const MessageImagesVisible = createContext(true);
 
 export function messageImageUrl(source: MessageImageSource, accountId: string): string {

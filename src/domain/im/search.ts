@@ -34,7 +34,7 @@ const searchableTextCache = new WeakMap<WeiboMessage, string>();
  * lowercased, which would shift every offset after them; those are left as-is so the returned
  * ranges always index back into the original text.
  */
-function foldCase(value: string): string {
+export function foldCase(value: string): string {
   let folded = "";
   for (const character of value) {
     const lowered = character.toLowerCase();

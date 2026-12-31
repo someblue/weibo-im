@@ -91,7 +91,7 @@ function seed(dir: string) {
       fileIdentity: fileIdentity(statSync(localPath, { bigint: true }))!,
     };
     stageDownload(download);
-    confirmDownload(download, account);
+    confirmDownload(download, account, thread);
   }
 }
 

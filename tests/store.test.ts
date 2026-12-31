@@ -112,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(21);
+    expect(latestSchemaVersion()).toBe(22);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -443,6 +443,9 @@ describe("recall reclassification migration", () => {
   function replayRepairMigration(): void {
     getDatabase().exec("drop trigger verify_quote_receipt_insert; drop trigger verify_quote_receipt_update");
     getDatabase().exec("drop trigger consume_pending_quote");
+    for (const { name } of getDatabase().prepare("select name from sqlite_master where type='trigger' and name glob 'search_index_*'").all())
+      getDatabase().exec("drop trigger " + name);
+    getDatabase().exec("drop table search_index");
     getDatabase().exec("drop trigger favorite_deleted; drop trigger favorite_recall");
     getDatabase().exec(`drop trigger search_revision_insert; drop trigger search_revision_update;
       drop trigger search_revision_delete; drop table search_revisions`);
@@ -641,7 +644,7 @@ describe("agent session index", () => {
     db.exec("drop trigger support_deleted; drop table support_replies; alter table messages drop column from_history");
     db.exec("alter table agent_sessions drop column launch_id; alter table agent_sessions drop column selected_model; alter table agent_sessions drop column selected_effort; update schema_version set version=19");
     storeGlobals().migrationVersion = 19;
-    expect(currentSchemaVersion()).toBe(21);
+    expect(currentSchemaVersion()).toBe(22);
     expect(db.prepare("select * from support_replies").all()).toEqual([]);
     expect(getAgentSession("session-1")).toEqual({
       id: "session-1",
@@ -686,7 +689,7 @@ describe("local favorites", () => {
       const migrate = () => {
         db.exec("update schema_version set version=" + version);
         storeGlobals().migrationVersion = version;
-        expect(currentSchemaVersion()).toBe(21);
+        expect(currentSchemaVersion()).toBe(22);
       };
       migrate();
       setFavorite(ACCOUNT, KEY, "91", true);

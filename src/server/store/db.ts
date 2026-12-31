@@ -1,3 +1,4 @@
+import { migrateSearchIndex } from "./migrations/search-index";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -268,6 +269,7 @@ const MIGRATIONS: Migration[] = [
         and conversation_key=old.conversation_key and ask_mid=old.message_id;
     end;`);
   },
+  migrateSearchIndex,
 ];
 
 export function resolveDatabasePath(): string {

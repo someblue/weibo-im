@@ -20,6 +20,7 @@ import { isSelectedDownload } from "@/server/store/downloads";
 import { fileIdentity } from "./file-identity";
 
 export interface DownloadIdentity {
+  conversationKey?: string;
   accountId?: string;
   messageId: string;
   attachmentUrl: string;
@@ -139,7 +140,7 @@ function registerDownload(
       fileIdentity: fingerprint,
     };
     stageDownload(record, superseded);
-    confirmDownload(record, identity.accountId);
+    confirmDownload(record, identity.accountId, identity.conversationKey);
     // Check for swaps during the second commit exactly as a fresh process would.
     // If the conditional delete is blocked, readers still reject the mismatch.
     const published = getDownloadedFile(identity.messageId, identity.attachmentUrl);

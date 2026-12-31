@@ -374,7 +374,7 @@
 }
 
 /* Keep a two-line reminder visible even at high zoom. Start below the
-   conversation header, or below search results while search is open. */
+   conversation header. When searching, stay beside the full-height sidebar. */
 .notification-viewport {
   top: clamp(0px, 3.5rem, 100% - 9rem);
 }
@@ -384,9 +384,13 @@
 }
 
 body:has(.message-search) .notification-viewport {
-  /* Older webviews without anchor positioning still clear the search controls. */
-  top: clamp(6rem, 10rem, 100% - 9rem);
-  top: clamp(6rem, anchor(--message-search bottom, 10rem), 100% - 9rem);
+  /* Leave the entire search column interactive. With both insets set,
+     auto width also fits the remaining space at the largest display scale. */
+  left: 0;
+  right: 50vw;
+  right: anchor(--message-search left, 50vw);
+  width: auto;
+  margin-left: auto;
 }
 
 /* Reserve the send row even with a quote, attachments and a long draft. */

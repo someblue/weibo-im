@@ -398,8 +398,6 @@ export function closeStore(): Promise<void> {
   delete globals.historyRefreshFailure;
   globals.inflight.clear();
   globals.backfills.clear();
-  delete globals.reactionTails;
-  delete globals.rejectedDownloadOperations;
   return closeSearchWorker(() => writer?.close());
 }
 

@@ -200,3 +200,132 @@ test("a failed response keeps confirmed reactions, refresh is read-only and the 
   expect(actions).toEqual(["toggle", "refresh"]);
   await expect(editor).toHaveText("保留草稿");
 });
+
+test("an early hover opens in place and a second group reuses the account list", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route("**/api/weibo/like", async route => {
+    requests++;
+    await delayed;
+    await route.fallback();
+  });
+  await page.goto("/");
+  const row = page.getByTestId("message-1003");
+  await row.getByRole("button", { name: "选择表情回应" }).hover();
+  await expect(page.getByText("正在加载表情…")).toBeVisible();
+  release();
+  const panel = page.getByRole("group", { name: "选择表情回应" });
+  await expect(panel.getByRole("button")).toHaveCount(25);
+  await page.getByTestId("conversation-group-202").click();
+  await expect(panel).toHaveCount(0);
+  await page.getByTestId("message-2001").getByRole("button", { name: "点赞" }).hover();
+  await expect(panel.getByRole("button")).toHaveCount(25);
+  expect(requests).toBe(1);
+});
+
+for (const manual of [true, false]) {
+  test(`configuration failure offers recovery by ${manual ? "button" : "automatic retry"}`, async ({ page }) => {
+    await setupDeterministicMocks(page);
+    let requests = 0;
+    await page.route("**/api/weibo/like", route => ++requests === 1
+      ? route.fulfill({ status: 502, json: { ok: false } }) : route.fallback());
+    await page.goto("/");
+    await page.getByTestId("message-1003").getByRole("button", { name: "选择表情回应" }).hover();
+    const panel = page.getByRole("group", { name: "选择表情回应" });
+    await expect(panel).toContainText("表情加载失败");
+    if (manual) await panel.getByRole("button", { name: "重试" }).click();
+    await expect(panel.getByRole("button")).toHaveCount(25);
+    expect(requests).toBe(2);
+  });
+}
+
+test("context menu opens by hover and click on a reminder reply, image, video and file", async ({ page }) => {
+  const base = SYNTHETIC_MESSAGES_GROUP_101;
+  const messages = [
+    { groupNotice: "特别提醒", quote: { sender: "成员", text: "[图片]" } },
+    { media_type: 1, imageUrl: "https://wx1.sinaimg.cn/large/test.png" },
+    { media_type: 10, fids: ["421"] },
+    { media_type: 5, fids: ["422"] },
+  ].map((extra, i) => ({ ...base.messages[0], id: String(1000 + i), mid: String(1000 + i),
+    time: base.messages[0].time + i, ...extra }));
+  await setupDeterministicMocks(page, { messagesMap: { "101": { ...base, messages, hasMore: false } } });
+  const writes: string[] = [];
+  await page.route("**/api/weibo/like", route => {
+    const { accountId, conversationKey, messageId, action, name } = route.request().postDataJSON();
+    if (action === "choices") return route.fallback();
+    writes.push(messageId + "/" + name);
+    return route.fulfill({ json: { ok: true, accountId, conversationKey, messageId, reactions: [{ name, selected: true, count: 1 }] } });
+  });
+  await page.goto("/");
+  for (const [index, message] of messages.entries()) {
+    const row = page.getByTestId("message-" + message.id);
+    await expect(row.getByRole("button", { name: "点赞" })).toHaveCount(1);
+    const bubble = row.locator('[data-slot="message-bubble"]');
+    const target = index === 1 ? bubble.getByRole("button").first() :
+      index === 2 ? bubble.getByRole("button", { name: "播放视频" }) : index === 3 ? bubble.locator('[data-slot="message-file"]') : bubble;
+    await target.click({ button: "right" });
+    const trigger = page.getByRole("menuitem", { name: "表态" });
+    if (index % 2 === 0) await trigger.hover({ timeout: 5000 });
+    else await trigger.click({ timeout: 5000 });
+    const submenu = page.getByRole("menu", { name: "表态", exact: true });
+    await expect(submenu.getByRole("menuitem")).toHaveCount(25);
+    await submenu.getByRole("menuitem", { name: /添加鼓掌/ }).click();
+    await expect(submenu).toHaveCount(0);
+    await expect(row.getByRole("button", { name: /取消我的鼓掌/ })).toBeVisible();
+  }
+  expect(writes).toEqual(messages.map(message => message.id + "/鼓掌"));
+});
+
+test("the shortcut stays within the visible part of a tall bubble", async ({ page }) => {
+  const base = SYNTHETIC_MESSAGES_GROUP_101;
+  const message = { ...base.messages[2], content: "很长的消息\n".repeat(220) };
+  await setupDeterministicMocks(page, { messagesMap: { "101": { ...base, messages: [message], hasMore: false } } });
+  await page.goto("/");
+  const stream = page.getByRole("log");
+  const like = page.getByTestId("message-1003").getByRole("button", { name: "点赞" });
+  await expect(like).toHaveCount(1);
+  await expect.poll(() => stream.evaluate(el => el.scrollHeight / el.clientHeight)).toBeGreaterThan(3);
+  for (const ratio of [0, 0.5, 1]) {
+    await stream.evaluate((el, fraction) => { el.scrollTop = fraction * (el.scrollHeight - el.clientHeight); }, ratio);
+    await expect(like).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("summary and recalled archive have no writable reaction controls", async ({ page }) => {
+  const base = SYNTHETIC_MESSAGES_GROUP_101;
+  const messages = base.messages.map((item, index) => ({ ...item, reactions: [{ name: "good", count: 1 }],
+    ...(index === 0 ? { summaryOnly: true } : index === 1 ? { kind: "recalled", hasRecallArchive: true } : { kind: "system-notice" }) }));
+  await setupDeterministicMocks(page, { messagesMap: { "101": { ...base, messages } } });
+  await page.goto("/");
+  await expect(page.getByTestId("message-1002").getByRole("list", { name: "表情回应" })).toBeVisible();
+  for (const message of messages) {
+    const row = page.getByTestId("message-" + message.id);
+    await expect(row).toBeVisible();
+    await expect(row.getByRole("button", { name: /点赞|选择表情回应/ })).toHaveCount(0);
+  }
+});
+
+test("a late list cannot reopen a dismissed panel or follow the user into a DM", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/weibo/like", async route => {
+    await delayed;
+    await route.fallback();
+  });
+  await page.goto("/");
+  const row = page.getByTestId("message-1003");
+  const loading = row.getByRole("button", { name: "选择表情回应" });
+  await loading.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByText("正在加载表情…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  release();
+  await expect(row.getByRole("button", { name: "点赞" })).toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("conversation-dm-303").click();
+  await page.getByTestId("message-3001").locator('[data-slot="message-bubble"]').click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "消息操作" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "表态" })).toHaveCount(0);
+});

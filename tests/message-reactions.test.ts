@@ -1,4 +1,5 @@
-import { configuredReactions, groupReactions } from "@/domain/im/group-reactions";
+import { reactionCases, excludedCases } from "./fixtures/reaction-matrix";
+import { canReactToMessage, configuredReactions, groupReactions } from "@/domain/im/group-reactions";
 import { describe, expect, it } from "vitest";
 import { mergeMessages } from "@/domain/im/message";
 import { getWeiboEmotionUrl } from "@/domain/im/weibo-emotions";
@@ -41,6 +42,20 @@ it("keeps the official order, all three likes and 25 distinct icons in the proxy
   expect(new Set(icons).size).toBe(25);
   for (const url of icons) expect(validateImageUrl(url).category).toBe("public-avatar");
   expect(configuredReactions(["good", "赞啊", "未知", "点赞", "good"])).toEqual(["点赞", "good", "赞啊"]);
-  expect(configuredReactions(undefined)).toEqual(["good"]);
+  expect(configuredReactions(undefined)).toEqual([]);
   expect(configuredReactions([])).toEqual([]);
+});
+
+it.each(reactionCases)("allows both authors of a group %s but never a DM, archive or summary", (_, raw) => {
+  const message = normalizeMessage({ id: "5", ...raw });
+  for (const isSelf of [true, false]) expect(canReactToMessage("group:101", { ...message, isSelf })).toBe(true);
+  expect(canReactToMessage("dm:101", message)).toBe(false);
+  expect(canReactToMessage("group:101", { ...message, summaryOnly: true })).toBe(false);
+  expect(canReactToMessage("group:101", { ...message, isRecalled: true, hasRecallArchive: true })).toBe(false);
+});
+
+it.each(excludedCases)("rejects %s including when kind must be inferred", (_, raw) => {
+  const message = normalizeMessage({ id: "5", ...raw });
+  expect(canReactToMessage("group:101", message)).toBe(false);
+  expect(canReactToMessage("group:101", { ...message, kind: undefined })).toBe(false);
 });

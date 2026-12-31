@@ -240,6 +240,7 @@ function projectMessage(row: StoredMessageRow, raw: RawWeiboMsg, ownUserId?: str
 }
 
 export interface PageOutcome {
+  invalidEcho?: boolean;
   /** Held only for the shared request, never saved as an account-wide read position. */
   readPage?: { mid?: string; rows: MessageUpsert[] };
   /** Short-page hint for interactive pagination, never proof of date coverage. */
@@ -341,5 +342,6 @@ export async function fetchAndStorePage(
     (row.gid === undefined || referenceId(row.gid) === params.id) &&
     (row.mid === undefined || referenceId(row.mid) === messageIdOf(row)))
     ? { mid: readMid, rows: upserts } : undefined;
-  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped, readPage };
+  return { shortPage, minOrd: pageMinOrd, maxOrd: pageMaxOrd, overlapped, readPage,
+    ...(pageMinOrd === null && rawMessages.length > 1 ? { invalidEcho: true } : {}) };
 }

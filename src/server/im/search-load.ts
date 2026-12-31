@@ -34,7 +34,7 @@ export async function loadSearchHistory(
   signal: AbortSignal,
   publish: (page: SearchProgress) => void,
   checkSession: () => void,
-) {
+): Promise<SearchProgress> {
   const account = session.accountId;
   const isGroup = key.startsWith("group:");
   const limit = isGroup ? 10 : 15;
@@ -43,7 +43,12 @@ export async function loadSearchHistory(
   let added = 0;
   let unknown = 0;
   let probe: string | undefined;
-  const finish = (stopped: SearchProgress["stopped"]) => ({ edge, added, stopped });
+  const finish = (stopped: SearchProgress["stopped"], reason?: SearchProgress["reason"]) => ({
+    edge,
+    added,
+    stopped,
+    reason,
+  });
   try {
     for (let n = 0; goal !== "batch" || n < limit; n++) {
       signal.throwIfAborted();
@@ -69,9 +74,16 @@ export async function loadSearchHistory(
       added += count;
       edge = searchEdge(account, key);
       if (page.minOrd === null) {
-        if (goal === "batch" || !canConfirm(session, key, before) || revision !== searchRevision(account, key))
+        if (before === "0") return finish("stalled", "empty");
+        if (!edge.connected) return finish("stalled", "gap");
+        if (
+          page.invalidEcho ||
+          goal === "batch" ||
+          !canConfirm(session, key, before) ||
+          revision !== searchRevision(account, key)
+        )
           return finish("stalled");
-        if (probe === revision) return finish("earliest");
+        if (probe === revision) return { ...finish("earliest"), revision };
         probe = revision;
         await delay(2000, undefined, { signal });
         if (!canConfirm(session, key, before) || revision !== searchRevision(account, key))
@@ -87,11 +99,16 @@ export async function loadSearchHistory(
       publish({ edge, added });
       if (typeof goal === "number") {
         unknown = edge.time > 0 ? 0 : unknown + 1;
-        if (unknown >= limit) return finish("stalled");
+        if (unknown >= limit) return finish("stalled", "unknown-time");
       }
     }
     return finish("budget");
   } catch (error) {
+    if (!signal.aborted) {
+      if (error instanceof WeiboApiError && error.statusCode === 401) return finish("failed", "login");
+      if (error instanceof Error && "code" in error && String(error.code).startsWith("ERR_SQLITE"))
+        return finish("failed", "storage");
+    }
     return finish(
       signal.aborted
         ? "cancelled"

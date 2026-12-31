@@ -37,7 +37,12 @@ export function startSearchLoad(
   return {
     done,
     cancel(dispose = false) {
-      void post(true).catch(() => abort.abort());
+      void post(true).then(
+        (response) => {
+          if (!response.ok) abort.abort();
+        },
+        () => abort.abort(),
+      );
       if (dispose) abort.abort();
     },
   };

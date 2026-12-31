@@ -124,7 +124,22 @@ test("跨会话定位，保留原搜索和两份草稿，关闭和重新浏览�
   await editor.fill("群聊草稿");
   await page.getByTestId("message-search-toggle").click();
   await page.getByTestId("message-search-input").fill("第二条");
+  let cancelled = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve });
+  await page.route("**/api/weibo/search/load", async route => {
+    if (route.request().postDataJSON().cancel) {
+      cancelled = true;
+      release();
+      return route.fulfill({ json: { ok: true } });
+    }
+    await gate;
+    return route.abort();
+  });
+  await page.getByTestId("message-search-extend").click();
+  await expect(page.getByRole("progressbar")).toBeVisible();
   await star.click();
+  await expect.poll(() => cancelled).toBe(true);
   await page.getByLabel("搜索收藏").fill("小明");
   const dm = page.locator('[data-star="dm:303/3001"]');
   await dm.getByRole("button", { name: /定位/ }).click();

@@ -1,5 +1,6 @@
 "use client";
 
+import { getContactConversationKey, isArchivableContactType } from "@/domain/im/conversation";
 import { SearchSlot } from "./SearchSlot";
 import type { WeiboContact } from "@/types/im";
 
@@ -85,13 +86,14 @@ type WorkspacePanelsProps = {
   contacts: WeiboContact[];
   conversations: ReactNode;
   pauseSearch?: boolean;
+  onSelectKey: (key: ConversationKey) => void;
   children: ReactNode;
   conversationKey: ConversationKey | null;
   conversationName: string | null;
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ pauseSearch=false, accountId, scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ onSelectKey, pauseSearch=false, accountId, scale, contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
   const [searchOpen,setSearchOpen] = useState(false);
   const [target,setTarget] = useState<HTMLElement | null>(null);
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
@@ -185,7 +187,18 @@ export default function WorkspacePanels({ pauseSearch=false, accountId, scale, c
           }}
         >
           <ResizablePanel id="im-main-panel" minSize={messageMin} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
-            <SearchSlot.Provider value={{target,setOpen:setSearchOpen,paused:pauseSearch}}>
+            <SearchSlot.Provider value={{ target, setOpen: setSearchOpen, paused: pauseSearch,
+              switcher: compact && searchOpen && (
+                <select aria-label="切换会话" value="" className="ml-auto mr-2 max-w-24 truncate text-xs font-normal"
+                  onChange={event => onSelectKey(event.target.value as ConversationKey)}>
+                  <option disabled value="">切换会话</option>
+                  {contacts.filter(c => isArchivableContactType(c.user.type)).map(contact => {
+                    const key = getContactConversationKey(contact);
+                    return <option key={key} value={key}>{contact.user.name}</option>;
+                  })}
+                </select>
+              ),
+            }}>
               {children}
             </SearchSlot.Provider>
           </ResizablePanel>

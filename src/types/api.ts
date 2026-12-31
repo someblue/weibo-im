@@ -112,6 +112,8 @@ export interface SearchEdge {
 }
 
 export interface SearchProgress {
+  revision?: string;
+  reason?: "empty" | "gap" | "unknown-time" | "login" | "storage";
   edge: SearchEdge;
   added: number;
   stopped?: "earliest" | "stalled" | "crossed" | "budget" | "cancelled" | "limited" | "failed";
@@ -131,7 +133,7 @@ export interface ConversationSearchPage {
   olderCursor: string | null;
   matchCount: number;
   hits: { messageId: string; time: number; sender: string; text: string;
-    filename?: string; bytes?: number; media?: "image" | "video"; preview?: string }[];
+    filename?: string; alternate?:string; bytes?: number; media?: "image" | "video"; preview?: string }[];
 }
 
 export interface SearchHit {

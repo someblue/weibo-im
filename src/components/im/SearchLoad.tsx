@@ -5,6 +5,13 @@ import { localDate, priorMonth } from "@/domain/im/search-calendar";
 import { startSearchLoad, type Goal } from "@/client/im/load-search";
 import { SearchSlot } from "./SearchSlot";
 
+const reasons = {
+  empty: "暂未取到消息",
+  gap: "记录还有缺口，请稍后重试",
+  "unknown-time": "无法确认日期，稍后重试",
+  login: "登录已过期，请重新登录",
+  storage: "本机保存失败，请检查磁盘空间",
+};
 export const smallButton =
   "inline-flex items-center justify-center rounded-lg border bg-card px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-60";
 export function SearchLoad({
@@ -13,17 +20,17 @@ export function SearchLoad({
   page,
   menu,
   setMenu,
-  onFinish,
+  prepare,
 }: {
   account: string;
   conversation: string;
   page?: ConversationSearchPage | null;
   menu: boolean;
   setMenu: (open: boolean) => void;
-  onFinish: (day?: Date) => void;
+  prepare: () => (day?: Date) => void;
 }) {
   const paused = useContext(SearchSlot)?.paused;
-  const [target, setTarget] = useState<string>();
+
   const [progress, setProgress] = useState<SearchProgress>();
   const [notice, setNotice] = useState("");
   const [retry, setRetry] = useState<Goal>();
@@ -31,12 +38,13 @@ export function SearchLoad({
   const job = useRef<ReturnType<typeof startSearchLoad> | null>(null);
   const running = !!progress && !progress.stopped;
   const edge = running ? progress.edge : page?.edge;
-  const time = edge?.time ?? page?.earliest ?? 0;
+  const time = (!running && edge && !edge.head ? page?.earliest : edge?.time) ?? page?.earliest ?? 0;
   const day = time ? new Date(time * 1000) : null;
   const terminal =
     progress?.stopped === "earliest" &&
     day &&
     edge?.connected &&
+    progress.revision === page?.revision &&
     progress.edge.cursor === edge.cursor &&
     progress.edge.head === edge.head &&
     progress.edge.time === time;
@@ -63,6 +71,7 @@ export function SearchLoad({
   }, [menu, setMenu]);
   function start(goal: Goal) {
     if (job.current || paused) return;
+    const onFinish = prepare();
     setMenu(false);
     setRetry(undefined);
     setStopping(false);
@@ -76,13 +85,14 @@ export function SearchLoad({
         if (job.current !== task) return;
         if (p.stopped === "limited" || p.stopped === "failed" || p.stopped === "stalled") {
           setRetry(goal);
-          setNotice(
-            p.stopped === "limited"
+          const reason = p.reason
+            ? reasons[p.reason]
+            : p.stopped === "limited"
               ? "请求太频繁，请稍后继续"
               : p.stopped === "stalled"
                 ? "暂未取到更早消息"
-                : "加载中断，已保存 " + p.added + " 条",
-          );
+                : "加载中断";
+          setNotice(reason + "，已保存 " + p.added + " 条");
         } else if (p.stopped !== "earliest") {
           setNotice(
             p.stopped === "cancelled" ? "已取消，已保存 " + p.added + " 条" : "本次新增 " + p.added + " 条",
@@ -105,7 +115,7 @@ export function SearchLoad({
       });
   }
   const today = localDate(new Date());
-  const date = target ?? localDate(priorMonth(day ?? new Date()));
+  const date = localDate(priorMonth(day ?? new Date()));
   return (
     <div ref={base} className="relative">
       <div className="flex h-12 items-center justify-between gap-1 whitespace-nowrap text-xs">
@@ -140,7 +150,6 @@ export function SearchLoad({
               aria-label="更多加载方式"
               aria-expanded={menu}
               onClick={() => {
-                setTarget(undefined);
                 setMenu(!menu);
               }}
             >
@@ -151,24 +160,28 @@ export function SearchLoad({
       </div>
       {menu && (
         <div className="absolute right-0 top-11 z-20 max-w-full rounded-lg border bg-card p-2 text-xs shadow-md">
-          <div className="flex flex-wrap items-center gap-1 pb-2">
+          <form
+            className="flex flex-wrap items-center gap-1 pb-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const day = String(new FormData(e.currentTarget).get("date"));
+              start(new Date(day + "T00:00:00").getTime() / 1000);
+            }}
+          >
             <label htmlFor="load-target">加载到指定日期：</label>
             <input
               id="load-target"
               className="min-w-0 rounded-md border p-1"
               type="date"
               max={today}
-              value={date}
-              onChange={(e) => setTarget(e.target.value)}
+              defaultValue={date}
+              name="date"
+              required
             />
-            <button
-              className="rounded-md bg-primary px-2 py-1 text-primary-foreground"
-              disabled={!date || date > today}
-              onClick={() => start(new Date(date + "T00:00:00").getTime() / 1000)}
-            >
+            <button className="rounded-md bg-primary px-2 py-1 text-primary-foreground" type="submit">
               确认
             </button>
-          </div>
+          </form>
           <button className="w-full border-t px-1 pt-2 text-left hover:text-primary" onClick={() => start("all")}>
             加载完整历史消息
           </button>

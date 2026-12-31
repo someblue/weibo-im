@@ -6,6 +6,7 @@ export const SearchSlot = createContext<{
   target: HTMLElement | null;
   setOpen: (open: boolean) => void;
   paused: boolean;
+  switcher: ReactNode;
 } | null>(null);
 
 export function SearchPortal({ children }: { children: ReactNode }) {

@@ -40,7 +40,7 @@ export function Gallery({
   return Array.from(groups, ([name, indices]) => (
     <div key={name}>
       <h3 className="my-2 text-sm font-semibold">{name}</h3>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(4.5rem,24%),1fr))] gap-1">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(4.5rem,24%),1fr))] gap-1">
         {indices.map((i) => {
           const hit = hits[i];
           const cached = favoritePreview(account, conversation, hit.messageId);
@@ -58,22 +58,22 @@ export function Gallery({
                 i === active && "ring-2 ring-primary",
               )}
             >
-              {src ? (
+              <span className="grid justify-items-center gap-1 text-3xs text-muted-foreground">
+                <ImageIcon className="size-4" />
+                {src ? "预览不可用" : "未缓存"}
+              </span>
+              {src && (
                 // eslint-disable-next-line @next/next/no-img-element -- decoded local preview or account-scoped backup
                 <img
                   loading="lazy"
                   alt=""
-                  className="size-full object-cover"
+                  key={src}
+                  className="absolute inset-0 size-full bg-muted object-cover"
                   src={src}
                   onError={(e) => {
                     e.currentTarget.hidden = true;
                   }}
                 />
-              ) : (
-                <span className="grid justify-items-center gap-1 text-3xs text-muted-foreground">
-                  <ImageIcon className="size-4" />
-                  未缓存
-                </span>
               )}
               {video && (
                 <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-black/70 px-1 text-2xs text-white">
@@ -123,6 +123,7 @@ export function ResultRow({
         <div className="line-clamp-2 break-all text-sm">
           <MessagePreviewText text={snippet.text} ranges={snippet.ranges} />
         </div>
+        {file && hit.alternate && <p className="truncate text-2xs text-muted-foreground">{hit.alternate}</p>}
         <div className="mt-1 flex items-center gap-2 text-2xs text-muted-foreground">
           <span className="truncate">{hit.sender}</span>
           {file && (

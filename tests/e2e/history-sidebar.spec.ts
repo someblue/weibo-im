@@ -114,7 +114,9 @@ test("cancel settles committed progress and full history permits rechecking", as
     requests++;
     if (goal === "batch") await gate;
     return route.fulfill({
-      body: JSON.stringify({ edge, added: 12, stopped: goal === "batch" ? "cancelled" : "earliest" }) + "\n",
+      body:
+        JSON.stringify({ edge, revision: "v1", added: 12, stopped: goal === "batch" ? "cancelled" : "earliest" }) +
+        "\n",
     });
   });
   await panel.getByTestId("message-search-extend").click();
@@ -144,6 +146,40 @@ for (const scale of [90, 100, 115, 140])
     await panel.getByText("日期", { exact: true }).click();
     await panel.getByText("加载到指定日期", { exact: true }).click();
     await expect(panel.getByRole("button", { name: "确认" })).toBeInViewport({ ratio: 1 });
-    await panel.getByLabel("关闭搜索").click();
+    await page.keyboard.press("Escape");
+    await expect(panel.getByLabel("切换会话")).toBeInViewport({ ratio: 1 });
+    await panel.getByLabel("切换会话").selectOption("dm:303");
+    await expect(page.getByTestId("message-search")).toHaveCount(0);
     await expect(page.getByTestId("agent-panel")).toBeInViewport();
   });
+
+test("late calendar completion preserves a newer filter and keyword", async ({ page }) => {
+  const panel = await open(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/weibo/search/load", async (route) => {
+    await gate;
+    await route.fulfill({
+      body:
+        JSON.stringify({
+          edge: { cursor: "10", head: "1003", time: 1, connected: true },
+          added: 22,
+          stopped: "crossed",
+        }) + "\n",
+    });
+  });
+  await panel.getByText("日期", { exact: true }).click();
+  await panel.getByText("加载到指定日期", { exact: true }).click();
+  await panel.locator('input[type="date"]').fill("2026-10-11");
+  await panel.getByRole("button", { name: "确认" }).click();
+  await expect(panel.getByRole("progressbar")).toBeVisible();
+  await panel.getByText("文件", { exact: true }).click();
+  await panel.getByTestId("message-search-input").fill("海报");
+  release();
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  await expect(panel.locator("mark")).toHaveText("海报");
+  await expect(panel.getByLabel("取消文件筛选")).toBeVisible();
+  await expect(panel.getByTestId("message-search-input")).toHaveValue("海报");
+});

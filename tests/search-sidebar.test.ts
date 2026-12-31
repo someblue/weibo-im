@@ -1,3 +1,10 @@
+import { NextRequest } from "next/server";
+import { POST } from "@/app/api/weibo/search/load/route";
+import { startSearchLoad } from "@/client/im/load-search";
+import { conversationSearchRows } from "@/server/store/messages";
+import { visibleMessage } from "@/server/im/history";
+import { messageMatches } from "@/domain/im/search";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -179,15 +186,101 @@ for (const failure of ["cancelled", "failed", "limited"] as const)
     expect((await read()).total).toBe(1);
   });
 
+it("settles a cancellation received before the start POST without dispatch", async () => {
+  vi.stubEnv("WEIBO_COOKIE", "mock");
+  vi.stubEnv("WEIBO_ACCOUNT_ID", "901");
+  const submit = (cancel: boolean) =>
+    POST(
+      new NextRequest("http://localhost/api/weibo/search/load", {
+        method: "POST",
+        headers: { origin: "http://localhost", host: "localhost" },
+        body: JSON.stringify({ cancel, accountId: account, conversationKey: key, job: "reverse", goal: "all" }),
+      }),
+    );
+  expect((await submit(true)).ok).toBe(true);
+  const lines = (await (await submit(false)).text()).trim().split("\n");
+  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ added: 0, stopped: "cancelled" });
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it("aborts the stream if a cancel POST fails", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url, options) =>
+      JSON.parse(options.body).cancel
+        ? Promise.resolve(new Response(null, { status: 409 }))
+        : new Promise((_, reject) =>
+            options.signal.addEventListener("abort", () => reject(options.signal.reason)),
+          ),
+    ),
+  );
+  const task = startSearchLoad(account, key, "all", () => {});
+  task.cancel();
+  await expect(task.done).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("a downloaded name cannot migrate to another conversation with an identical attachment", async () => {
+  const file = toUpsert({ ...row(1, "原名.pdf"), media_type: 5, fids: ["501"] });
+  upsertMessages(account, key, [file], 1);
+  const db = getDatabase();
+  const url = weiboFileUrl("501");
+  db.prepare(
+    "insert into downloaded_files(message_id,attachment_url,local_path,filename,byte_length,content_type,saved_at) values('1',?,'hidden','另存.pdf',129,'text/plain',1)",
+  ).run(url);
+  db.prepare("insert into backup_download_owners values('1',?,?)").run(url, account);
+  expect((await read({ kind: "file" }, "原名")).hits[0]).toMatchObject({
+    filename: "原名.pdf",
+    alternate: "另存为 另存.pdf",
+  });
+  expect((await read({ kind: "file" }, "另存")).matchCount).toBe(1);
+  upsertMessages(account, "dm:101", [file], 1);
+  expect((await read({ kind: "file" }, "另存")).matchCount).toBe(1);
+  db.prepare("delete from messages where conversation_key=?").run(key);
+  expect(
+    (await searchConversation(session, "dm:101", "另存", null, new AbortController().signal, { kind: "file" }))
+      .matchCount,
+  ).toBe(0);
+});
+
+it("recomputes terminal evidence after an intervening change", async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json({ messages: [row(6), row(5), row(4)] }))
+    .mockResolvedValueOnce(Response.json({ messages: [] }))
+    .mockResolvedValueOnce(Response.json({ messages: [] }));
+  const p = await run("all");
+  expect(p.stopped).toBe("earliest");
+  expect((await read()).revision).toBe(p.revision);
+  upsertMessages(account, key, [toUpsert({ ...row(5), time: 1 })], 1);
+  const changed = await read();
+  expect(changed.revision).not.toBe(p.revision);
+  getDatabase().prepare("delete from history_progress").run();
+  expect((await read()).revision).not.toBe(changed.revision);
+});
+
 it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
   "measures a mixed local history with no network",
   async () => {
-    const n = 12000;
+    const n = process.env.IM_BENCH_ROWS === "100000" ? 100000 : 12000;
     const mixed = Array.from({ length: n }, (_, i) => {
       const m = row(i + 1, i % 10 === 0 ? "海报.pdf" : "书单 " + i);
       return toUpsert(i % 10 < 3 ? { ...m, fids: [String(100000 + i)], media_type: [5, 1, 10][i % 10] } : m);
     });
     upsertMessages(account, key, mixed, 1);
+    const db = getDatabase();
+    const pages = () => Number(db.prepare("pragma page_count").get()?.page_count);
+    const before = pages();
+    const baseline = performance.now();
+    const match = messageMatches("书单");
+    let found = 0;
+    for await (const rows of conversationSearchRows(account, key, new AbortController().signal)) {
+      for (const source of rows) {
+        const m = visibleMessage(source, session.ownUserId);
+        if (m && match(m)) found++;
+      }
+    }
+    const rawMs = performance.now() - baseline;
+    const lag = monitorEventLoopDelay({ resolution: 1 });
+    lag.enable();
     const started = performance.now();
     await read();
     const cold = performance.now();
@@ -196,6 +289,9 @@ it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
     const next = await searchConversation(session, key, "书单", hot.next, new AbortController().signal);
     const paged = performance.now();
     expect(next.offset).toBe(100);
+    expect(hot.matchCount).toBe(found);
+    lag.disable();
+    const storage = (pages() - before) * Number(db.prepare("pragma page_size").get()?.page_size);
     getDatabase().exec("delete from search_index");
     const controller = new AbortController();
     const cancelStart = performance.now();
@@ -204,11 +300,14 @@ it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
     await expect(task).rejects.toMatchObject({ name: "AbortError" });
     const cancelled = performance.now();
     const resumed = await read({ kind: "media" });
-    expect(resumed.matchCount).toBe(2400);
+    expect(resumed.matchCount).toBe(n / 5);
     expect(upstream).not.toHaveBeenCalled();
     process.stdout.write(
       JSON.stringify({
         n,
+        rawMs,
+        storage,
+        maxLoopMs: lag.max / 1e6,
         coldMs: cold - started,
         hotMs: filtered - cold,
         pageMs: paged - filtered,
@@ -216,5 +315,24 @@ it.runIf(process.env.IM_BENCH_SIDEBAR === "1")(
       }) + "\n",
     );
   },
-  30000,
+  120000,
 );
+
+it("continues if the second probe makes progress", async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json({ messages: [row(5)] }))
+    .mockResolvedValueOnce(Response.json({ messages: [] }))
+    .mockResolvedValueOnce(Response.json({ messages: [row(3)] }));
+  expect(await run(1700000004)).toMatchObject({ added: 2, stopped: "crossed" });
+  expect(upstream).toHaveBeenCalledTimes(3);
+}, 10000);
+
+it("cancels between probes without a third dispatch", async () => {
+  const controller = new AbortController();
+  upstream.mockResolvedValueOnce(Response.json({ messages: [row(5)] })).mockImplementationOnce(async () => {
+    setTimeout(() => controller.abort(), 100);
+    return Response.json({ messages: [] });
+  });
+  expect(await run("all", key, controller.signal)).toMatchObject({ stopped: "cancelled", added: 1 });
+  expect(upstream).toHaveBeenCalledTimes(2);
+});

@@ -1,7 +1,12 @@
 import { searchEdge } from "./search-edge";
 import { fillSearchIndex, readIndex } from "./search-index";
 import { createHash } from "node:crypto";
-import { adoptCookieNamespaces, countMessagesBelow, findRangeContaining, selectMessageWindow } from "@/server/store";
+import {
+  adoptCookieNamespaces,
+  countMessagesBelow,
+  findRangeContaining,
+  selectMessageWindow,
+} from "@/server/store";
 import { historyProgress } from "@/server/store/history-state";
 import { messageRevision } from "@/server/store/messages";
 import { WeiboApiError } from "@/server/weibo/errors";
@@ -30,29 +35,55 @@ function searchFilter(account: string, key: ConversationKey) {
 /** Indexed lookups only. Do not resend a query or scan messages on idle polls. */
 export function searchRevision(account: string, key: ConversationKey, filter = searchFilter(account, key)) {
   const version = messageRevision(account, key);
-  return createHash("sha256").update(JSON.stringify([version, filter])).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify([version, filter, searchEdge(account, key)]))
+    .digest("hex");
 }
 
 /** The CLI's preserved_text is neither the current display text nor a safe
  * prefilter (e.g. a recall notice may have no preserved body). */
-export async function searchConversation(session: ServerSession, key: ConversationKey,
-  query: string, cursor: ConversationSearchCursor | null, signal: AbortSignal, selection?: SearchFilter): Promise<ConversationSearchPage> {
+export async function searchConversation(
+  session: ServerSession,
+  key: ConversationKey,
+  query: string,
+  cursor: ConversationSearchCursor | null,
+  signal: AbortSignal,
+  selection?: SearchFilter,
+): Promise<ConversationSearchPage> {
   const { accountId } = session;
   adoptCookieNamespaces(accountId);
   for (let attempt = 0; attempt < 2; attempt++) {
     const filter = searchFilter(accountId, key);
     const revision = searchRevision(accountId, key, filter);
-    await fillSearchIndex(session,key,signal);
+    await fillSearchIndex(session, key, signal);
     signal.throwIfAborted();
-    const result = await readIndex(accountId,key,query,cursor,Boolean(filter?.enabled && filter.keys.length),selection);
+    const result = await readIndex(
+      accountId,
+      key,
+      query,
+      cursor,
+      Boolean(filter?.enabled && filter.keys.length),
+      revision,
+      signal,
+      selection,
+    );
     signal.throwIfAborted();
     if (revision === searchRevision(accountId, key)) {
       const { hits, offset, matchCount } = result;
-      const first = hits[0], last = hits.at(-1);
-      return { ...result, revision, edge:searchEdge(accountId,key), olderCursor:olderSearchCursor(accountId,key),
-        previous: first && offset > 0 ? { direction: "newer", time: first.time, messageId: first.messageId } : null,
-        next: last && offset + hits.length < matchCount
-          ? { direction: "older", time: last.time, messageId: last.messageId } : null };
+      const first = hits[0],
+        last = hits.at(-1);
+      return {
+        ...result,
+        revision,
+        edge: searchEdge(accountId, key),
+        olderCursor: olderSearchCursor(accountId, key),
+        previous:
+          first && offset > 0 ? { direction: "newer", time: first.time, messageId: first.messageId } : null,
+        next:
+          last && offset + hits.length < matchCount
+            ? { direction: "older", time: last.time, messageId: last.messageId }
+            : null,
+      };
     }
   }
   throw new WeiboApiError("本地消息已更新，请重试", 409, "HISTORY_CHANGED");

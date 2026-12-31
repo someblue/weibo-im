@@ -8,12 +8,14 @@ import { smallButton } from "./SearchLoad";
 export function Calendar({
   filter,
   available,
+  incomplete,
   change,
   pick,
   load,
 }: {
   filter: SearchFilter;
   available?: number[];
+  incomplete: boolean;
   change: (value: SearchFilter) => void;
   pick: (value: SearchFilter) => void;
   load: () => void;
@@ -64,7 +66,9 @@ export function Calendar({
           </button>
         ))}
       </div>
-      <p className="text-2xs text-muted-foreground">灰色日期在本机没有消息或尚未到来</p>
+      <p className="text-2xs text-muted-foreground">
+        灰色日期在本机没有消息或尚未到来{incomplete && "，部分记录还没加载"}
+      </p>
       <div className="mt-2 flex flex-wrap items-center justify-between border-t pt-2">
         想查更早的日期？
         <button className={smallButton} onClick={load}>

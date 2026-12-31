@@ -18,7 +18,8 @@ function attachmentReader(account: string, key: string) {
   const where = "where account_id=? and conversation_key=? and message_id=?";
   const backup = db.prepare("select 1 from backup_attachments " + where);
   const download = db.prepare(`select filename,byte_length from downloaded_files join backup_download_owners
-    using(message_id,attachment_url) where account_id=? and message_id=? and attachment_url=?`);
+    using(message_id,attachment_url) join search_download_scope using(account_id,message_id,attachment_url)
+    where account_id=? and conversation_key=? and message_id=? and attachment_url=?`);
   return (id: string, message: NonNullable<ReturnType<typeof visibleMessage>>) => {
     if (message.summaryOnly || (message.isRecalled && !message.hasRecallArchive)) return;
     const segment = parseMessageContent(message).find(
@@ -47,9 +48,10 @@ function attachmentReader(account: string, key: string) {
             : undefined,
       };
     // Only the registered name and size are needed. Do not open paths or probe the network.
-    const local = download.get(account, id, segment.url);
+    const local = download.get(account, key, id, segment.url);
     const label = segment.label.trim();
-    const name = local?.filename || file?.name || (/^[^/\\\r\n]+\.[a-z0-9]{1,12}$/i.test(label) ? label : null);
+    const original = file?.name || (/^[^/\\\r\n]+\.[a-z0-9]{1,12}$/i.test(label) ? label : null);
+    const name = local?.filename || original;
     const bytes =
       local?.byte_length ??
       (file?.digest
@@ -59,6 +61,7 @@ function attachmentReader(account: string, key: string) {
         : null);
     return {
       kind: segment.kind,
+      original: original && original !== name ? String(original) : undefined,
       filename: name ? String(name) : undefined,
       bytes: bytes == null ? undefined : Number(bytes),
     };
@@ -70,22 +73,42 @@ function attachmentReader(account: string, key: string) {
 export async function fillSearchIndex(session: ServerSession, key: string, signal: AbortSignal) {
   const db = getDatabase();
   const { accountId: account, ownUserId } = session;
-  const missing = db.prepare(`select ${SELECT_COLUMNS} from messages
-    where account_id=? and conversation_key=? and message_id>?
-    and not exists (select 1 from search_index s where s.account_id=messages.account_id
-      and s.conversation_key=messages.conversation_key and s.message_id=messages.message_id)
-    order by message_id limit 128`);
-  missing.setReadBigInts(true);
-  const insert = db.prepare("insert into search_index values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  const progress = db.prepare("select through_id from search_build where account_id=? and conversation_key=?");
+  const advance = db.prepare(`insert into search_build values(?,?,?)
+    on conflict(account_id,conversation_key) do update set through_id=excluded.through_id`);
+  const scan = db.prepare(`select ${SELECT_COLUMNS} from messages where account_id=? and conversation_key=?
+    and message_id>? order by message_id limit 128`);
+  scan.setReadBigInts(true);
+  const dirty = db.prepare(
+    `select message_id from search_pending where account_id=? and conversation_key=? order by message_id limit 128`,
+  );
+  const lookup = db.prepare(
+    `select ${SELECT_COLUMNS} from messages where account_id=? and conversation_key=? and message_id=?`,
+  );
+  lookup.setReadBigInts(true);
+  const clear = db.prepare(
+    "delete from search_pending where account_id=? and conversation_key=? and message_id=?",
+  );
+  const insert = db.prepare("insert or ignore into search_index values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
   const attachment = attachmentReader(account, key);
-  let after = "";
   for (;;) {
     signal.throwIfAborted();
-    const count = runInTransaction(() => {
-      const rows = missing.all(account, key, after) as unknown as RawSearchRecord[];
+    const more = runInTransaction(() => {
+      const through = progress.get(account, key)?.through_id;
+      const rows: RawSearchRecord[] = [];
+      if (through !== null) {
+        rows.push(...(scan.all(account, key, String(through ?? "")) as unknown as RawSearchRecord[]));
+        advance.run(account, key, rows.length < 128 ? null : rows[127].message_id);
+      } else {
+        for (const { message_id: id } of dirty.all(account, key)) {
+          const record = lookup.get(account, key, id);
+          if (record) rows.push(record as unknown as RawSearchRecord);
+          clear.run(account, key, id);
+        }
+      }
       for (const raw of rows) {
         const row = toStoredRow(raw);
-        after = row.messageId;
+        const after = row.messageId;
         const m = visibleMessage(row, ownUserId);
         const media = m && attachment(after, m);
         const text = m ? getMessageSearchText(m) : "";
@@ -107,11 +130,13 @@ export async function fillSearchIndex(session: ServerSession, key: string, signa
           media?.filename ? foldCase(media.filename) : null,
           media?.bytes ?? null,
           media?.preview ?? null,
+          media?.original ?? null,
+          media?.original ? foldCase(media.original) : null,
         );
       }
-      return rows.length;
+      return through !== null || rows.length === 128 || !!dirty.get(account, key);
     });
-    if (count < 128) return;
+    if (!more) return;
     await setImmediate();
   }
 }
@@ -124,6 +149,8 @@ type HitRow = {
   bytes: bigint | null;
   kind: "image" | "video" | "file" | null;
   filename: string | null;
+  original_name: string | null;
+  folded_original: string | null;
   preview: string | null;
   total: bigint;
   earliest: bigint;
@@ -132,12 +159,18 @@ type HitRow = {
   unknown_files: bigint;
 };
 
+const totals = new WeakMap<
+  ReturnType<typeof getDatabase>,
+  { scope: string; total: number; earliest: number; unknown: number }
+>();
 export async function readIndex(
   account: string,
   key: string,
   query: string,
   cursor: ConversationSearchCursor | null,
   hideSummaries: boolean,
+  revision: string,
+  signal: AbortSignal,
   filter?: SearchFilter,
 ) {
   const db = getDatabase();
@@ -156,7 +189,14 @@ export async function readIndex(
     params.push(filter.start ?? 0, filter.end ?? 0);
   }
   if (filter?.kind !== "media" && (query || !filter)) {
-    conditions.push(query ? `instr(${filter?.kind === "file" ? "folded_name" : "folded"},?)>0` : "0");
+    conditions.push(
+      !query
+        ? "0"
+        : filter?.kind === "file"
+          ? "(instr(folded_name,?)>0 or instr(folded_original,?)>0)"
+          : "instr(folded,?)>0",
+    );
+    if (query && filter?.kind === "file") params.push(foldCase(query));
     if (query) params.push(foldCase(query));
   }
   const backwards = cursor?.direction === "newer";
@@ -165,22 +205,51 @@ export async function readIndex(
     ? `where (sent,message_ord,message_id) ${backwards ? ">" : "<"} (?,cast(? as integer),?)`
     : "";
   const bounds = cursor ? [cursor.time, String(messageOrdFromId(cursor.messageId)), cursor.messageId] : [];
+  const identity = JSON.stringify([account, key, revision]);
+  const cached = totals.get(db);
+  const reuse = cached?.scope === identity;
+  const statsSql = reuse
+    ? "select ? total, ? earliest, ? unknown_files"
+    : `select count(*) total,min(sent) earliest,sum(kind='file' and filename is null) unknown_files from search_index where ${scope}`;
   const sql = `with hits as not materialized (select * from search_index where ${conditions.join(" and ")}),
-    stats as (select count(*) total, min(sent) earliest,
-      sum(kind='file' and filename is null) unknown_files,
-      (select count(*) from hits) matches, (select count(*) from hits ${seek}) skipped
-      from search_index where ${scope}),
+    stats as (${statsSql}),
+    counts as (select (select count(*) from hits) matches, ${cursor ? "(select count(*) from hits " + seek + ")" : "0"} skipped),
     page as (select * from hits ${seek} order by sent ${order}, message_ord ${order}, message_id ${order} limit ${SEARCH_RESULT_LIMIT})
-    select * from stats left join page on true order by sent desc,message_ord desc,message_id desc`;
-  const bindings = [...params, ...bounds, ...args, ...bounds];
-  const task = searchFileDatabase({ sql, bindings });
-  const sync = () => {
-    const s = db.prepare(sql);
-    s.setReadBigInts(true);
-    return s.all(...bindings);
-  };
-  const rows = (await (task ?? sync())) as unknown as HitRow[];
+    select * from stats cross join counts left join page on true order by sent desc,message_ord desc,message_id desc`;
+  const bindings = [
+    ...params,
+    ...(reuse ? [cached.total, cached.earliest, cached.unknown] : args),
+    ...bounds,
+    ...bounds,
+  ];
+  async function queryRows<T>(sql: string, bindings: (string | number)[]) {
+    signal.throwIfAborted();
+    const task = searchFileDatabase({ sql, bindings });
+    if (!task) {
+      const s = db.prepare(sql);
+      s.setReadBigInts(true);
+      return s.all(...bindings) as unknown as T[];
+    }
+    const aborted = new AbortController();
+    try {
+      return (await Promise.race([
+        task,
+        new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true, signal: aborted.signal });
+        }),
+      ])) as unknown as T[];
+    } finally {
+      aborted.abort();
+    }
+  }
+  const rows = await queryRows<HitRow>(sql, bindings);
   const stats = rows[0];
+  totals.set(db, {
+    scope: identity,
+    total: Number(stats.total),
+    earliest: Number(stats.earliest),
+    unknown: Number(stats.unknown_files),
+  });
   const hits = rows.flatMap((r) =>
     r.message_id
       ? [
@@ -189,7 +258,15 @@ export async function readIndex(
             time: Number(r.sent),
             sender: r.sender,
             text: r.body,
-            filename: r.filename ?? undefined,
+            filename:
+              r.original_name && query && r.folded_original?.includes(foldCase(query))
+                ? r.original_name
+                : (r.filename ?? undefined),
+            alternate: r.original_name
+              ? query && r.folded_original?.includes(foldCase(query))
+                ? "另存为 " + r.filename
+                : "原名 " + r.original_name
+              : undefined,
             bytes: r.bytes == null ? undefined : Number(r.bytes),
             media: r.kind === "file" ? undefined : (r.kind ?? undefined),
             preview: r.preview ?? undefined,
@@ -197,13 +274,19 @@ export async function readIndex(
         ]
       : [],
   );
-  const offset = backwards ? Number(stats.skipped) - hits.length : Number(stats.matches) - Number(stats.skipped);
+  const offset = !cursor
+    ? 0
+    : backwards
+      ? Number(stats.skipped) - hits.length
+      : Number(stats.matches) - Number(stats.skipped);
   const people =
     filter?.kind === "sender"
-      ? db.prepare(`select sender_uid uid,sender name,max(message_ord) as latest
-    from search_index where ${scope} and sender_uid is not null group by sender_uid order by latest desc`)
-      : null;
-  people?.setReadBigInts(true);
+      ? await queryRows<{ uid: string; name: string }>(
+          `select sender_uid uid,sender name,max(message_ord) as latest
+    from search_index where ${scope} and sender_uid is not null group by sender_uid order by latest desc`,
+          args,
+        )
+      : undefined;
   const day =
     filter?.days && db.prepare(`select 1 from search_index where ${scope} and sent>=? and sent<? limit 1`);
   return {
@@ -213,7 +296,7 @@ export async function readIndex(
     hits,
     offset,
     unknownFiles: Number(stats.unknown_files),
-    people: people?.all(...args).map((r) => ({ uid: String(r.uid), name: String(r.name) })),
+    people: people?.map((r) => ({ uid: String(r.uid), name: String(r.name) })),
     days: filter?.days?.slice(1).flatMap((end, i) => (day?.get(...args, filter.days![i], end) ? [i + 1] : [])),
   };
 }

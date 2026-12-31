@@ -306,7 +306,7 @@ export const MessagePane = React.memo(function MessagePane({
   // A background revision can change a neighbour while a jump is in flight.
   // visit rechecks the window and the selected text before it commits.
   useLayoutEffect(() => () => searchJump.current?.abort(), [scope, filterKey]);
-  const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
+  const [activeMatchId, setActiveMatchId] = useState<string>();
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
   const [historyDiagnosticPanelOpen, setHistoryDiagnosticPanelOpen] = useState(false);
   const [historyDiagnosticExport, setHistoryDiagnosticExport] = useState("");
@@ -1249,7 +1249,7 @@ export const MessagePane = React.memo(function MessagePane({
     setSearchQuery("");
     searchJump.current?.abort();
     setCursor(null);
-    setActiveMatchIndex(0);
+    setActiveMatchId(undefined);
     searchToggleRef.current?.focus({ preventScroll: true });
   }, [setCursor]);
 
@@ -1257,7 +1257,7 @@ export const MessagePane = React.memo(function MessagePane({
     setSearchQuery(value);
     searchJump.current?.abort();
     setCursor(null);
-    setActiveMatchIndex(0);
+    setActiveMatchId(undefined);
   }, [setCursor]);
 
   const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
@@ -1624,19 +1624,21 @@ export const MessagePane = React.memo(function MessagePane({
             filter={selection}
             onFilter={value => {
               setSelection(value);
-              handleQueryChange(searchQuery);
+              searchJump.current?.abort();
+              setCursor(null);
+              setActiveMatchId(undefined);
             }}
             onPageChange={cursor => {
               searchJump.current?.abort();
-              setActiveMatchIndex(0);
+              setActiveMatchId(undefined);
               setCursor(cursor);
             }}
             onRetry={refreshSearch}
             query={searchQuery}
-            activeIndex={Math.min(activeMatchIndex, Math.max(0, (search.page?.hits.length ?? 0) - 1))}
+            activeIndex={Math.max(0, search.page?.hits.findIndex(hit => hit.messageId === activeMatchId) ?? 0)}
             inputRef={searchInputRef}
             onQueryChange={handleQueryChange}
-            onActiveIndexChange={setActiveMatchIndex}
+            onActiveIndexChange={index => setActiveMatchId(search.page?.hits[index]?.messageId)}
             onJump={handleJumpToMatch}
             onClose={handleCloseSearch}
           />

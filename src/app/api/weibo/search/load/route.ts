@@ -3,10 +3,14 @@ import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { parseConversationKeyParam } from "@/server/weibo/validation";
 import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
+import { searchEdge } from "@/server/im/search-edge";
 import { loadSearchHistory } from "@/server/im/search-load";
 import type { SearchProgress } from "@/types/api";
 
 const jobs = new Map<string, AbortController>();
+// A cancel POST can overtake its start POST. Retain a short-lived tombstone
+// even if the original request has not yet registered its stream.
+const cancelled = new Map<string, number>();
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,7 +21,15 @@ export async function POST(request: NextRequest) {
     if (!key || typeof body.job !== "string" || body.job.length > 64) throw new InvalidParamsError("Invalid load");
     const id = JSON.stringify([session.accountId, key, body.job]);
     if (body.cancel === true) {
-      jobs.get(id)?.abort();
+      const running = jobs.get(id);
+      if (running) running.abort();
+      else {
+        const expiry = Date.now() + 60000;
+        cancelled.set(id, expiry);
+        setTimeout(() => {
+          if (cancelled.get(id) === expiry) cancelled.delete(id);
+        }, 60000).unref();
+      }
       return jsonResponse({ ok: true });
     }
     const goal = body.goal;
@@ -29,6 +41,7 @@ export async function POST(request: NextRequest) {
     )
       throw new InvalidParamsError("Invalid goal");
     const task = new AbortController();
+    if (cancelled.delete(id)) task.abort();
     jobs.set(id, task);
     const signal = AbortSignal.any([task.signal, request.signal]);
     const encoder = new TextEncoder();
@@ -38,6 +51,7 @@ export async function POST(request: NextRequest) {
           if (!request.signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(progress) + "\n"));
         };
         try {
+          publish({ edge: searchEdge(session.accountId, key), added: 0 });
           publish(
             await loadSearchHistory(session, key, goal, signal, publish, () =>
               sessionForAccount(session.accountId),

@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { X } from "lucide-react";
+import { fetchConversationSearch } from "@/client/im/transport";
 import { monthDays, dayFilter } from "@/domain/im/search-calendar";
 import type { ConversationSearchCursor, ConversationSearchPage, SearchFilter } from "@/types/api";
+import { SearchSlot } from "./SearchSlot";
 import { SearchLoad, smallButton } from "./SearchLoad";
 import { Calendar, SenderChoice } from "./SearchChoices";
 import { Gallery, ResultRow } from "./SearchResults";
@@ -45,10 +47,21 @@ export function MessageSearch({
   onJump,
   onClose,
 }: MessageSearchProps) {
-  const [menu, setMenu] = useState(false);
+  const slot = React.useContext(SearchSlot);
+  const [menu, setMenu] = useState<"top" | "calendar">();
+  const [dayNotice, setDayNotice] = useState<{ message: string; day?: Date }>();
+  const check = useRef<AbortController | null>(null);
+  const epoch = useRef(0);
+  useLayoutEffect(() => {
+    const generation = ++epoch.current;
+    return () => {
+      check.current?.abort();
+      epoch.current = generation + 1;
+    };
+  }, [filter]);
   const [picker, setPicker] = useState(false);
   const saved = useRef<SearchFilter | undefined>(undefined);
-  const fromCalendar = useRef(false);
+
   const list = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const labels = {
@@ -61,10 +74,14 @@ export function MessageSearch({
   const hits = page?.hits ?? [];
   const browsing =
     kind === "date" ? !!filter?.start : kind === "sender" ? !!filter?.uid : !!kind || !!query.trim();
+  const keyboard = useRef(false);
   useEffect(() => {
+    if (!keyboard.current) return;
+    keyboard.current = false;
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
   function apply(value?: SearchFilter) {
+    setDayNotice(undefined);
     setPicker(false);
     onFilter(value);
     if (value?.kind !== "media") requestAnimationFrame(() => inputRef.current?.focus());
@@ -85,7 +102,7 @@ export function MessageSearch({
     if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      if (menu) setMenu(false);
+      if (menu) setMenu(undefined);
       else if (picker) apply(saved.current);
       else onClose();
     } else if (e.target === inputRef.current && hits.length) {
@@ -95,6 +112,7 @@ export function MessageSearch({
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
+        keyboard.current = true;
         onActiveIndexChange((activeIndex + hits.length + (e.key === "ArrowDown" ? 1 : -1)) % hits.length);
       }
     }
@@ -109,6 +127,7 @@ export function MessageSearch({
     >
       <div className="flex h-10 shrink-0 items-center justify-between border-b bg-card px-3 text-sm font-semibold">
         搜索聊天记录
+        {slot?.switcher}
         <button data-testid="message-search-close" aria-label="关闭搜索" className="p-1" onClick={onClose}>
           <X className="size-4" />
         </button>
@@ -118,12 +137,30 @@ export function MessageSearch({
           account={account}
           conversation={conversation}
           page={page ?? previous}
-          menu={menu}
-          setMenu={setMenu}
-          onFinish={(date) => {
-            if (date && fromCalendar.current && kind === "date") apply(dayFilter(date));
-            fromCalendar.current = false;
-            onRetry();
+          menu={!!menu}
+          setMenu={(open) => setMenu(open ? "top" : undefined)}
+          prepare={() => {
+            const generation = epoch.current;
+            const linked = menu === "calendar";
+            return (date?: Date) => {
+              onRetry();
+              if (!date || generation !== epoch.current) return;
+              const requested = dayFilter(date);
+              const task = new AbortController();
+              check.current?.abort();
+              check.current = task;
+              void fetchConversationSearch(account, conversation, "", null, task.signal, requested)
+                .then((result) => {
+                  if (task.signal.aborted || generation !== epoch.current) return;
+                  if (!result.days?.includes(date.getDate())) {
+                    setDayNotice({ message: "当天在本机没有消息" });
+                  } else if (linked) apply(requested);
+                  else setDayNotice({ message: "查看当天", day: date });
+                })
+                .catch(() => {
+                  if (!task.signal.aborted) setDayNotice({ message: "当天记录读取失败，请重试" });
+                });
+            };
           }}
         />
         <div className="flex min-h-9 items-center gap-1 rounded-[10px] border bg-card px-1.5 text-sm shadow-xs focus-within:border-ring">
@@ -185,6 +222,21 @@ export function MessageSearch({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 text-xs">
+        {dayNotice && (
+          <button
+            className={smallButton}
+            onClick={() => (dayNotice.day ? apply(dayFilter(dayNotice.day)) : setDayNotice(undefined))}
+          >
+            {dayNotice.message}
+          </button>
+        )}
+        {kind === "date" &&
+          filter?.start &&
+          filter.days?.includes(filter.start) &&
+          page?.days &&
+          !page.days.includes(new Date(filter.start * 1000).getDate()) && (
+            <p role="status">所选日期已无本地消息，请重新选择日期</p>
+          )}
         {kind === "date" && filter && (
           <>
             {filter.start && (
@@ -196,11 +248,11 @@ export function MessageSearch({
               <Calendar
                 filter={filter}
                 available={page?.days}
+                incomplete={!!page?.edge && !page.edge.connected}
                 change={onFilter}
                 pick={apply}
                 load={() => {
-                  fromCalendar.current = true;
-                  setMenu(true);
+                  setMenu("calendar");
                 }}
               />
             )}

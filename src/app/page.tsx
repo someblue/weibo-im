@@ -14,6 +14,7 @@ import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
 import { ConversationList } from "@/components/im/ConversationList";
+import { ReactionChoices } from "@/components/im/ReactionChoices";
 import { MessagePane } from "@/components/im/MessagePane";
 import { GroupSettings } from "@/components/im/GroupSettings";
 import { desktopReminderDraft } from "@/domain/im/group-notifications";
@@ -364,16 +365,18 @@ export default function Home() {
           />
         }
       >
-        <RestoreOriginal.Provider value={emptyDraft ? restoreOriginal : null}>
-          <React.Activity key={favorites.generation} mode="visible">
-            {pane}
-          </React.Activity>
-          {favorites.visit?.parked && (
-            <React.Activity key={favorites.visit.parked.generation} mode="hidden">
-              {favorites.visit.parked.pane}
+        <ReactionChoices account={accountId}>
+          <RestoreOriginal.Provider value={emptyDraft ? restoreOriginal : null}>
+            <React.Activity key={favorites.generation} mode="visible">
+              {pane}
             </React.Activity>
-          )}
-        </RestoreOriginal.Provider>
+            {favorites.visit?.parked && (
+              <React.Activity key={favorites.visit.parked.generation} mode="hidden">
+                {favorites.visit.parked.pane}
+              </React.Activity>
+            )}
+          </RestoreOriginal.Provider>
+        </ReactionChoices>
         {accountId && selectedKey && selectedContact && (
           <MessageComposer
             onEmptyChange={setEmptyDraft}

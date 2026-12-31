@@ -2,14 +2,17 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ThumbsUp } from "lucide-react";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { menuItemStyle } from "./MessageActionMenu";
+import { useReactionChoices } from "./ReactionChoices";
+import { ChevronRight, ThumbsUp } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { ReactionIcon, reactionLabel, selectedStyle, useReactionNames, type ReactionActions } from "./MessageReactions";
+import { ReactionIcon, reactionLabel, selectedStyle, type ReactionActions } from "./MessageReactions";
 
 export function ReactionPicker({ actions }: { actions: ReactionActions }) {
-  const names = useReactionNames(actions);
+  const { names } = useReactionChoices();
   const { pending, reactions, toggle } = actions;
   const liked = reactions.some(item => item.name === "good" && item.selected);
   const [open, setOpen] = useState(false);
@@ -17,13 +20,11 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
   const panel = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const keyboard = useRef(false);
-  const hasMenu = names.length > 1 || (names.length === 1 && names[0] !== "good");
 
   function keep() {
     window.clearTimeout(timer.current);
   }
   function leave() {
-    if (!open) return;
     keep();
     timer.current = window.setTimeout(() => {
       if (!panel.current?.contains(document.activeElement)) setOpen(false);
@@ -35,13 +36,13 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
     cells?.[Math.max(0, index)]?.scrollIntoView({ block: "nearest" });
   }
   function show(byKeyboard: boolean) {
-    if (!hasMenu) return;
     keep();
     keyboard.current = byKeyboard;
     if (open && byKeyboard) focusCell(names.indexOf("good"));
     setOpen(true);
   }
   function choose(name: string) {
+    if (pending.includes(name)) return;
     setOpen(false);
     anchor.current?.focus({ preventScroll: true });
     if (names.includes(name)) void toggle(name);
@@ -89,7 +90,6 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
       frame = requestAnimationFrame(place);
     };
     place();
-    if (keyboard.current) focusCell(names.indexOf("good"));
     return () => {
       keep();
       cancelAnimationFrame(frame);
@@ -99,18 +99,24 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
     };
+  }, [open]);
+
+  // Updating the list must not cancel a pending mouse-leave or revive a dismissed panel.
+  useLayoutEffect(() => {
+    if (open && keyboard.current && !panel.current?.contains(document.activeElement)) {
+      focusCell(names.indexOf("good"));
+    }
   }, [open, names]);
 
-  if (!names.length) return null;
   const label = !names.includes("good") ? "选择表情回应" : liked ? "取消点赞" : "点赞";
   return <>
     <button ref={anchor} type="button" data-slot="button"
-      title={label} aria-label={label} aria-pressed={liked} aria-expanded={hasMenu ? open : undefined}
+      title={label} aria-label={label} aria-pressed={liked} aria-expanded={open}
       className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }),
         liked && "bg-orange-100 text-orange-600 hover:bg-orange-100 aria-expanded:bg-orange-100")}
       onMouseEnter={() => show(false)} onMouseLeave={leave}
       onKeyDown={event => {
-        if (event.key === "ArrowDown" && hasMenu) {
+        if (event.key === "ArrowDown") {
           event.preventDefault();
           show(true);
         } else if (event.key === "Tab") setOpen(false);
@@ -134,6 +140,7 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
           if (next >= 0 && next < names.length && (Math.abs(step) === 5 || Math.floor(index / 5) === Math.floor(next / 5))) focusCell(next);
         }}>
         <div className="grid grid-cols-5 gap-1 overflow-auto rounded-xl border bg-popover p-2 shadow-lg motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150">
+          {!names.length && <ReactionStatus />}
           {names.map((name, index) => {
             const item = reactions.find(entry => entry.name === name);
             const description = reactionLabel(name, item);
@@ -141,8 +148,7 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
               <TooltipTrigger type="button" tabIndex={-1} data-index={index} aria-label={description}
                 aria-pressed={Boolean(item?.selected)} aria-disabled={pending.includes(name)}
                 onClick={() => choose(name)}
-                className={cn("flex aspect-square items-center justify-center rounded-lg border text-3xs leading-tight focus-visible:outline-2 focus-visible:outline-ring",
-                  item?.selected ? selectedStyle : "border-transparent hover:bg-muted")}>
+                className={cellStyle(item?.selected)}>
                 <ReactionIcon name={name} large />
               </TooltipTrigger>
               <TooltipContent className="pointer-events-none">{description}</TooltipContent>
@@ -151,4 +157,45 @@ export function ReactionPicker({ actions }: { actions: ReactionActions }) {
         </div>
       </div>, document.body)}
   </>;
+}
+
+function cellStyle(selected?: boolean) {
+  return cn("flex aspect-square items-center justify-center rounded-lg border text-3xs leading-tight focus-visible:outline-2 focus-visible:outline-ring",
+    selected ? selectedStyle : "border-transparent hover:bg-muted data-highlighted:bg-muted");
+}
+
+function ReactionStatus({ submenu = false }: { submenu?: boolean }) {
+  const { failed, retry } = useReactionChoices();
+  const style = "cursor-pointer rounded px-2 py-1 text-primary underline data-highlighted:bg-accent";
+  return <div className="col-span-full text-center text-sm" role="status">
+    {failed ? <>表情加载失败
+      {submenu ? <ContextMenu.Item className={style} closeOnClick={false} onClick={retry}>重试</ContextMenu.Item>
+        : <button type="button" className={style} onClick={retry}>重试</button>}
+    </> : "正在加载表情…"}
+  </div>;
+}
+
+export function ReactionSubmenu({ actions }: { actions: ReactionActions }) {
+  const { names } = useReactionChoices();
+  return <ContextMenu.SubmenuRoot>
+    <ContextMenu.SubmenuTrigger openOnHover delay={0} closeDelay={200} className={menuItemStyle}>
+      表态<ChevronRight className="ml-auto size-4" />
+    </ContextMenu.SubmenuTrigger>
+    <ContextMenu.Portal className="pointer-events-none! fixed inset-0 z-[71] transform-gpu [&>*]:pointer-events-auto">
+      <ContextMenu.Positioner sideOffset={2} collisionPadding={4}>
+        <ContextMenu.Popup data-slot="reaction-submenu"
+          className="grid max-h-[var(--available-height)] w-[min(13.5rem,calc(100vw-16px))] grid-cols-5 gap-1 overflow-auto overscroll-contain rounded-xl border bg-popover p-2 text-popover-foreground shadow-lg">
+          {!names.length && <ReactionStatus submenu />}
+          {names.map(name => {
+            const item = actions.reactions.find(entry => entry.name === name);
+            const label = reactionLabel(name, item);
+            return <ContextMenu.Item key={name} aria-label={label} title={label} disabled={actions.pending.includes(name)}
+              className={cellStyle(item?.selected)} onClick={() => actions.toggle(name)}>
+              <ReactionIcon name={name} large />
+            </ContextMenu.Item>;
+          })}
+        </ContextMenu.Popup>
+      </ContextMenu.Positioner>
+    </ContextMenu.Portal>
+  </ContextMenu.SubmenuRoot>;
 }

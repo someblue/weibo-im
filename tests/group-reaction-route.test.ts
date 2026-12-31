@@ -2,17 +2,25 @@ import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/weibo/like/route";
 import { readGroupReactions } from "@/server/im/read-through";
-import { activeMessageRaw } from "@/server/store/messages";
+import { reactionCases, excludedCases } from "./fixtures/reaction-matrix";
+import { storedMessage, type StoredMessageRow } from "@/server/store/messages";
 
+const account = vi.hoisted(() => ({ uid: "42" }));
 vi.mock("@/server/weibo/session", () => ({
-  getServerSession: () => ({ cookie: "synthetic", accountId: "uid:42", ownUserId: "42" }),
+  getServerSession: () => ({ cookie: "synthetic", accountId: "uid:" + account.uid, ownUserId: account.uid }),
 }));
 vi.mock("@/server/store/messages", () => ({
-  activeMessageRaw: vi.fn(() => JSON.stringify({ id: "5", content: "hello" })),
+  storedMessage: vi.fn(() => row({ content: "hello" })),
 }));
 vi.mock("@/server/im/read-through", () => ({
   invalidateAfterSend: vi.fn(), readGroupReactions: vi.fn(),
 }));
+
+function row(raw: object): StoredMessageRow {
+  return { messageId: "5", ord: BigInt(5), time: 1, rawJson: JSON.stringify({ id: "5", ...raw }),
+    originalJson: null, isRecalled: false, summaryOnly: false, quoteSourceId: null,
+    preservedText: null, preservedImage: null };
+}
 
 function request(extra: Record<string, unknown>) {
   return POST(new NextRequest("http://localhost/api/weibo/like", {
@@ -21,9 +29,14 @@ function request(extra: Record<string, unknown>) {
   }));
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => {
+  account.uid = "42";
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
 
-it("only writes configured group text reactions and sends exact upstream form names and types", async () => {
+it("only writes configured group reactions and sends exact upstream form names and types", async () => {
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
     if (url.includes("query_primary_info.json")) return Response.json({ attitude_config: { attitudes: ["打call", "good", "未知"] } });
     expect(url).toBe("https://api.weibo.com/webim/groupchat/attitude.json");
@@ -35,7 +48,7 @@ it("only writes configured group text reactions and sends exact upstream form na
   for (const extra of [{ conversationKey: "dm:101" }, { selected: 1 }, { name: "未知" }, { name: "心" }]) {
     expect((await request({ name: "打call", selected: true, ...extra })).status).toBe(400);
   }
-  vi.mocked(activeMessageRaw).mockReturnValueOnce(undefined).mockReturnValueOnce(JSON.stringify({ id: "5", content: "photo", media_type: 1 }));
+  vi.mocked(storedMessage).mockReturnValueOnce(undefined).mockReturnValueOnce({ ...row({ content: "hello" }), summaryOnly: true });
   for (let i = 0; i < 2; i++) expect((await request({ name: "打call", selected: true })).status).toBe(400);
   expect(fetcher).toHaveBeenCalledTimes(1);
   for (const selected of [true, false]) {
@@ -58,4 +71,64 @@ it("reads back after timeout and manual refresh never repeats the write", async 
   expect((await request({ action: "refresh" })).status).toBe(200);
   expect(readGroupReactions).toHaveBeenCalledTimes(2);
   expect(fetcher.mock.calls.filter(([url]) => url.includes("attitude.json"))).toHaveLength(1);
+});
+
+it.each(reactionCases)("writes and confirms add and cancel for %s", async (_, raw) => {
+  vi.mocked(storedMessage).mockReturnValue(row(raw));
+  const fetcher = vi.fn(async (url: string) => Response.json(url.includes("query_primary_info")
+    ? { attitude_config: { attitudes: ["打call", "good"] } } : { result: true }));
+  vi.stubGlobal("fetch", fetcher);
+  for (const selected of [true, false]) {
+    vi.mocked(readGroupReactions).mockResolvedValueOnce(selected ? [{ name: "打call", count: 1, selected }] : []);
+    expect((await request({ name: "打call", selected })).status).toBe(200);
+  }
+  expect(fetcher.mock.calls.filter(([url]) => url.includes("attitude.json"))).toHaveLength(2);
+});
+
+it("rejects even quick likes on excluded and incomplete targets before any request", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const full = row({ content: "hello" });
+  for (const target of [...excludedCases.map(([, raw]) => row(raw)), { ...full, summaryOnly: true },
+    { ...full, isRecalled: true, originalJson: full.rawJson }, { ...full, isRecalled: true }]) {
+    vi.mocked(storedMessage).mockReturnValue(target);
+    for (const name of ["good", "打call"]) {
+      expect((await request({ name, selected: true })).status).toBe(400);
+    }
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("does not write if the original is withdrawn while resolving the list", async () => {
+  account.uid = "43";
+  const full = row({ content: "hello" });
+  vi.mocked(storedMessage).mockReturnValueOnce(full).mockReturnValueOnce({ ...full, isRecalled: true });
+  const fetcher = vi.fn(async () => Response.json({ attitude_config: { attitudes: ["good"] } }));
+  vi.stubGlobal("fetch", fetcher);
+  expect((await request({ selected: true, accountId: "uid:43" })).status).toBe(400);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(readGroupReactions).not.toHaveBeenCalled();
+});
+
+it("evicts broken configuration and shares the next successful request for this account", async () => {
+  account.uid = "44";
+  vi.useFakeTimers();
+  const fetcher = vi.fn().mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({ attitude_config: { attitudes: [] } }))
+    .mockResolvedValueOnce(Response.json({ attitude_config: { attitudes: ["good", "鼓掌"] } }));
+  vi.stubGlobal("fetch", fetcher);
+  const load = () => request({ action: "choices", accountId: "uid:" + account.uid });
+  for (let i = 0; i < 3; i++) expect((await load()).status).toBe(502);
+  for (const result of await Promise.all([load(), load()])) {
+    expect(await result.json()).toMatchObject({ names: ["鼓掌", "good"] });
+  }
+  expect((await load()).status).toBe(200);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  account.uid = "45";
+  fetcher.mockResolvedValueOnce(Response.json({ attitude_config: { attitudes: ["心"] } }));
+  expect(await (await load()).json()).toMatchObject({ names: ["心"] });
+  vi.advanceTimersByTime(301_000);
+  fetcher.mockResolvedValueOnce(Response.json({ attitude_config: { attitudes: ["good"] } }));
+  expect(await (await load()).json()).toMatchObject({ names: ["good"] });
+  expect(fetcher).toHaveBeenCalledTimes(6);
 });

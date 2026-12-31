@@ -1,41 +1,20 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
-import { reactionChoices } from "@/client/im/transport";
-import { configuredReactions, supportsReactionPicker, type ReactToMessage } from "@/domain/im/group-reactions";
+import { useState } from "react";
+import { useReactionChoices } from "./ReactionChoices";
+import { canReactToMessage, type ReactToMessage } from "@/domain/im/group-reactions";
 import { getMessageId } from "@/domain/im/message";
 import { getWeiboEmotionUrl } from "@/domain/im/weibo-emotions";
 import { cn } from "@/lib/utils";
 import type { WeiboMessage, WeiboReaction } from "@/types/im";
 
-const shortcut = ["good"];
-const Choices = createContext(shortcut);
-
-export function ReactionChoices({ account, children }: { account?: string; children: React.ReactNode }) {
-  const [choices, setChoices] = useState(shortcut);
-  useEffect(() => {
-    if (!account) return;
-    const controller = new AbortController();
-    reactionChoices(account, controller.signal).then(names => {
-      if (!controller.signal.aborted) setChoices(configuredReactions(names));
-    }).catch(() => {}); // The original shortcut still works without a menu configuration.
-    return () => controller.abort();
-  }, [account]);
-  return <Choices value={choices}>{children}</Choices>;
-}
-
-// Loading account choices must not rerender the entire history window.
-export function useReactionNames(actions: ReactionActions) {
-  const choices = useContext(Choices);
-  return actions.canPick ? choices : shortcut;
-}
-
-export function useReactions(message: WeiboMessage, send?: ReactToMessage) {
+export function useReactions(key: string, message: WeiboMessage, send?: ReactToMessage) {
+  const canPick = !!send && canReactToMessage(key, message);
   const reactions = message.reactions ?? [];
   const [pending, setPending] = useState<string[]>([]);
   const [failed, setFailed] = useState(false);
   async function submit(name: string, selected: boolean | null) {
-    if (!send || pending.includes(name)) return;
+    if (!canPick || pending.includes(name)) return;
     setPending(items => [...items, name]);
     try {
       await send(getMessageId(message), selected, name);
@@ -47,7 +26,7 @@ export function useReactions(message: WeiboMessage, send?: ReactToMessage) {
     }
   }
   return {
-    canPick: supportsReactionPicker(message), reactions, pending, failed,
+    canPick, reactions, pending, failed,
     toggle: (name: string) => submit(name, !reactions.some(item => item.name === name && item.selected)),
     refresh: () => submit("", null),
   };
@@ -71,9 +50,9 @@ export function reactionLabel(name: string, reaction?: WeiboReaction) {
 
 export const selectedStyle = "border-orange-500 bg-orange-100 text-orange-950 dark:bg-orange-950 dark:text-orange-100";
 
-export function MessageReactions({ actions, readOnly }: { actions: ReactionActions; readOnly: boolean }) {
+export function MessageReactions({ actions }: { actions: ReactionActions }) {
   const { reactions, pending, toggle } = actions;
-  const names = useReactionNames(actions);
+  const { names } = useReactionChoices();
   return (
     <ul aria-label="表情回应" data-slot="message-reactions" className="mt-1 flex flex-wrap gap-1">
       {reactions.map(item => {
@@ -82,7 +61,7 @@ export function MessageReactions({ actions, readOnly }: { actions: ReactionActio
         const style = cn("inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-xs tabular-nums",
           selected ? selectedStyle : "border-border bg-secondary text-secondary-foreground");
         return <li key={name} className="max-w-full" aria-label={`${name} × ${count}`}>
-          {!readOnly && names.includes(name)
+          {actions.canPick && names.includes(name)
             ? <button className={style} type="button" aria-label={reactionLabel(name, item)}
               aria-pressed={Boolean(selected)} disabled={pending.includes(name)} onClick={() => toggle(name)}>{contents}</button>
             : <span className={style}>{contents}</span>}

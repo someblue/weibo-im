@@ -90,13 +90,20 @@ export function groupException(rules: GroupRules, message: WeiboMessage): "特�
   if (rules.special && message.groupNotice === "特别提醒") return "特别提醒";
   if (rules.airborne && message.groupNotice === "空降通知") return "空降通知";
   if (rules.redPackets && message.groupNotice === "红包通知") return "红包通知";
-  if (rules.redPackets && message.url_objects?.some(card => {
-    const link = card.object?.object?.url;
+  if (rules.redPackets && hasRedPacketCard(message)) return "红包通知";
+  return null;
+}
+
+export function hasRedPacketCard(message: WeiboMessage): boolean {
+  function isPacketLink(link?: string) {
     if (!link) return false;
     try {
       const url = new URL(link);
       return ["https:", "http:"].includes(url.protocol) && url.hostname === "hongbao.weibo.com";
     } catch { return false; }
-  })) return "红包通知";
-  return null;
+  }
+  return Boolean(message.url_objects?.some(card => {
+    const article = card.object?.object;
+    return isPacketLink(article?.url) || isPacketLink(article?.target_url);
+  }));
 }

@@ -1,3 +1,4 @@
+import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { historyProgress } from "@/server/store/history-state";
 import { singleFlight } from "./history-queue";
 import {
@@ -86,7 +87,7 @@ export function saveOutgoingQuote(session: ServerSession, key: ConversationKey, 
     return runInTransaction(() =>
       rememberOutgoingQuote(getDatabase(), session.accountId, key, replyId, sourceId, session.ownUserId));
   } catch {
-    console.warn("Could not save the acknowledged outgoing quote relationship");
+    emitDiagnostic({ event: "quote_save_failed" });
     return false;
   }
 }

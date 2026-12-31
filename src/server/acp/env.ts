@@ -1,3 +1,4 @@
+import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { windowsAgentPath } from "./windows-environment";
 import fs from "node:fs";
 import path from "node:path";
@@ -90,7 +91,7 @@ export function ensureAgentWorkspace(): string {
     template = fs.readFileSync(/* turbopackIgnore: true */ templatePath, "utf8");
   } catch {
     // The path is only useful to whoever reads the log; the shared sanitizer redacts it anyway.
-    console.error(`[acp] the bundled AGENTS.md could not be read at ${templatePath}`);
+    emitDiagnostic({ event: "template_missing" });
     throw new AgentUnavailableError(
       "The bundled AGENTS.md is missing from this build; set WEIBO_IM_AGENTS_TEMPLATE to point at it"
     );

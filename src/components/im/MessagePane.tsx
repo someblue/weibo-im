@@ -1831,6 +1831,7 @@ export const MessagePane = React.memo(function MessagePane({
             const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
             const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
               <MessageBubble
+                supportAccount={favoritePage ? undefined : accountId}
                 saved={stars?.has(conversationKey + "/" + messageIdentifier)}
                 changeFavorite={changeFavorite}
                 conversationKey={conversationKey}

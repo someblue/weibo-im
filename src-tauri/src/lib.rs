@@ -1,5 +1,5 @@
 mod agent_settings;
-mod desktop_log;
+pub mod desktop_log;
 mod image_clipboard;
 mod login;
 mod login_env;
@@ -13,6 +13,7 @@ mod notification_mac;
 mod notification_delivery;
 mod notification_diagnostics;
 mod runtime;
+mod support;
 mod update;
 #[cfg(windows)]
 mod windows_desktop;
@@ -32,6 +33,7 @@ async fn weibo_logout(app: tauri::AppHandle) -> Result<(), String> {
         }
     }).await;
     if result.is_ok() {
+        support::clear(&app);
         notification_click::clear(&app);
         #[cfg(target_os = "macos")]
         if let Some(sounds) = sounds {
@@ -67,7 +69,7 @@ async fn message_sound(
 
 #[tauri::command]
 fn reveal_desktop_log(app: tauri::AppHandle) -> Result<(), &'static str> {
-    let path = desktop_log::current_directory(&app)?.join("desktop.log");
+    let path = desktop_log::current_path(&app)?;
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => {
             #[cfg(windows)]
@@ -117,6 +119,7 @@ pub fn run() {
         );
     let app = builder
         .manage(image_clipboard::ClipboardFile::default())
+        .manage(support::Snapshots::default())
         .manage(notification_click::Clicks::default())
         .manage(update::PendingUpdate::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -124,6 +127,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update::check_desktop_update,
             reveal_desktop_log,
+            support::read_desktop_log,
+            support::support_request,
             image_clipboard::copy_original_image,
             update::install_desktop_update,
             login::start_weibo_login,
@@ -171,8 +176,8 @@ pub fn run() {
         } if label == "main" => {
             if let Some(window) = app.get_webview_window(&label) {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    eprintln!("Could not hide main window: {error}");
+                if window.hide().is_err() {
+                    desktop_log::record(app,desktop_log::Event::WindowFailed);
                 }
             }
         }
@@ -180,8 +185,8 @@ pub fn run() {
         tauri::RunEvent::Reopen { .. } => {
             if let Some(window) = app.get_webview_window("main") {
                 if matches!(window.is_visible(), Ok(false)) {
-                    if let Err(error) = window.show().and_then(|()| window.set_focus()) {
-                        eprintln!("Could not reopen main window: {error}");
+                    if window.show().and_then(|()| window.set_focus()).is_err() {
+                        desktop_log::record(app,desktop_log::Event::WindowFailed);
                     }
                 }
             }
@@ -307,20 +312,9 @@ fn activate_existing_instance(app: &tauri::App) -> bool {
     false
 }
 
-fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy: bool) {
-    use std::io::Write;
-    eprintln!("Desktop startup failed: {error}");
-    // Only append window/setup failures once this instance owns a runtime.
-    // A failed reservation must not make a previous or another owner's log look current.
+fn report_startup_failure(app: &tauri::App, _error: &dyn std::error::Error, busy: bool) {
     if app.try_state::<runtime::DesktopRuntime>().is_some() {
-        if let Ok(data) = desktop_log::current_directory(app.handle()) {
-            if let Ok(mut log) = std::fs::OpenOptions::new()
-                .append(true)
-                .open(data.join("desktop.log"))
-            {
-                let _ = writeln!(log, "Desktop startup failed: {error}");
-            }
-        }
+        desktop_log::record(app.handle(),desktop_log::Event::StartupFailed);
     }
     let message = if busy {
         format!(
@@ -328,7 +322,7 @@ fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy:
             runtime::PORT
         )
     } else {
-        format!("启动失败：{error}")
+        "无法启动微博 IM。请重新打开应用，仍然失败时请反馈启动日志。".to_owned()
     };
     #[cfg(target_os = "macos")]
     if let Some(main) = objc2_foundation::MainThreadMarker::new() {
@@ -340,7 +334,7 @@ fn report_startup_failure(app: &tauri::App, error: &dyn std::error::Error, busy:
     #[cfg(windows)]
     windows_desktop::show_startup_error(&message);
     #[cfg(not(any(windows, target_os = "macos")))]
-    eprintln!("{message}");
+    let _ = message;
 }
 
 #[cfg(test)]

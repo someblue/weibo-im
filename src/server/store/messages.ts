@@ -75,10 +75,11 @@ function toStoredRow(record: RawMessageRecord): StoredMessageRow {
 const UPSERT_SQL = `
 insert into messages (
   account_id, conversation_key, message_id, message_ord, time, raw_json,
-  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, quote_source_id, summary_only
-) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  preserved_text, preserved_image, is_recalled, first_seen_at, last_seen_at, quote_source_id, summary_only, from_history
+) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 on conflict (account_id, conversation_key, message_id) do update set
   message_ord = excluded.message_ord,
+  from_history = excluded.from_history,
   summary_only = case when messages.is_recalled = 1 and excluded.is_recalled = 0
     then messages.summary_only else excluded.summary_only end,
   quote_source_id = coalesce(messages.quote_source_id, excluded.quote_source_id),
@@ -129,7 +130,8 @@ export function upsertMessages(
         nowSeconds,
         nowSeconds,
         record.quoteSourceId ?? null,
-        summaryOnly ? 1 : 0
+        summaryOnly ? 1 : 0,
+        summaryOnly ? 0 : 1
       );
     }
   });

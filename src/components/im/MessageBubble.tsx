@@ -17,6 +17,9 @@ import { highlightRanges } from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { HighlightedText, MessagePreviewText } from "./MessageInlineText";
+import { isDesktopApp } from "@/client/desktop/login";
+import { VERSION_QUESTION } from "@/domain/im/support";
+import { SupportVersionCard } from "./SupportVersionCard";
 import { MessageSegments } from "./MessageSegments";
 import { ReactionPicker, ReactionSubmenu } from "./ReactionPicker";
 import { MessageReactions, useReactions } from "./MessageReactions";
@@ -118,6 +121,7 @@ export const MessageNotice = React.memo(function MessageNotice({
   isSamePresentation(previous.presentation, next.presentation));
 
 interface MessageBubbleProps {
+  supportAccount?: string;
   onReply: (message: WeiboMessage) => void;
   saved?: boolean;
   conversationKey:string;
@@ -136,7 +140,7 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
-  recallStatus, onRecall, saved, conversationKey, changeFavorite, onReply, onLike, onOpenQuote, quoteFeedback,
+  supportAccount, recallStatus, onRecall, saved, conversationKey, changeFavorite, onReply, onLike, onOpenQuote, quoteFeedback,
   message,
   knownMentionNames,
   presentation,
@@ -285,6 +289,10 @@ export const MessageBubble = React.memo(function MessageBubble({
           <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}<MessagePreviewText text={message.quote.text} /></span>
         </button>}
         {quoteFeedback}
+        {supportAccount && presentation.kind === "chat" && !isSelf && isDesktopApp() &&
+          conversationKey.startsWith("group:") && bodyText.includes(VERSION_QUESTION) &&
+          <SupportVersionCard key={supportAccount + conversationKey + "/" + getMessageId(message)}
+            accountId={supportAccount} conversationKey={conversationKey as `group:${string}`} askMid={getMessageId(message)} />}
         {onLike && !!actions.reactions.length && <MessageReactions actions={actions} />}
         {actions.failed && actions.canPick && <span role="alert" className="text-xs text-destructive">回应未确认
           <button type="button" className="ml-1 underline" disabled={actions.pending.length > 0} onClick={actions.refresh}>刷新</button>
@@ -299,7 +307,7 @@ export const MessageBubble = React.memo(function MessageBubble({
     </ReactionAction>
   );
 }, (previous, next) =>
-  previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&
+  previous.supportAccount === next.supportAccount && previous.saved === next.saved && previous.changeFavorite === next.changeFavorite && previous.conversationKey === next.conversationKey &&
   previous.onRecall === next.onRecall && previous.recallStatus === next.recallStatus &&
   previous.message === next.message && previous.quoteFeedback === next.quoteFeedback &&
   previous.onReply === next.onReply && previous.onLike === next.onLike && previous.onOpenQuote === next.onOpenQuote &&

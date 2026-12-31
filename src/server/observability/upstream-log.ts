@@ -1,8 +1,9 @@
+import { emit, failureCode } from "./diagnostic";
 import { WeiboApiError } from "@/server/weibo/errors";
 
 /**
  * One-line structured log of upstream reachability, written to stdout — which the desktop
- * runtime redirects into `desktop.log` (ADR-0002).
+ * runtime filters into `desktop.log` (ADR-0002).
  *
  * Motivation (S-52): a session died mid-session and the app served cached rows for hours while
  * `desktop.log` held 368 bytes of Next.js startup banner. The failure was only recoverable from
@@ -42,16 +43,6 @@ function scopeStates(): Map<string, ScopeState> {
   return holder.__weiboImUpstreamLog__;
 }
 
-function emit(record: Record<string, unknown>): void {
-  // Logging is diagnostics, never a failure path of its own: a broken stdout must not turn a
-  // served response into a 500.
-  try {
-    process.stdout.write(JSON.stringify({ ts: new Date().toISOString(), ...record }) + "\n");
-  } catch {
-    // Intentionally ignored.
-  }
-}
-
 /**
  * Records the outcome of one upstream read for `scope`. `failure` is null on success.
  *
@@ -74,12 +65,11 @@ export function recordUpstreamOutcome(
   if (!failure) {
     if (state.failing) {
       emit({
-        level: "info",
         event: "upstream_up",
         kind,
         // How long the reader was looking at stale rows, which is the number the incident is about.
-        downForSeconds: Math.round((now - state.firstFailureMs) / 1000),
-        failedAttempts: state.consecutive,
+        downForSeconds: Math.max(0, Math.min(31536000, Math.round((now - state.firstFailureMs) / 1000))),
+        failedAttempts: Math.min(65535, state.consecutive),
       });
     }
     states.delete(scope);
@@ -88,29 +78,23 @@ export function recordUpstreamOutcome(
 
   const consecutive = state.consecutive + 1;
   const firstFailureMs = state.failing ? state.firstFailureMs : now;
-  const isSessionFailure = failure.errorCode === "SESSION_EXPIRED" ||
-    failure.errorCode === "SESSION_MISSING";
+  const code = failureCode(failure.errorCode);
 
   let lastHeartbeatMs = state.lastHeartbeatMs;
   if (!state.failing) {
     emit({
-      level: isSessionFailure ? "error" : "warn",
       event: "upstream_down",
       kind,
-      code: failure.errorCode,
-      // The one failure a user cannot wait out: it needs a re-login, not patience.
-      needsLogin: isSessionFailure,
+      code,
     });
     lastHeartbeatMs = now;
   } else if (now - state.lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
     emit({
-      level: isSessionFailure ? "error" : "warn",
       event: "upstream_still_down",
       kind,
-      code: failure.errorCode,
-      downForSeconds: Math.round((now - firstFailureMs) / 1000),
-      failedAttempts: consecutive,
-      needsLogin: isSessionFailure,
+      code,
+      downForSeconds: Math.max(0, Math.min(31536000, Math.round((now - firstFailureMs) / 1000))),
+      failedAttempts: Math.min(65535, consecutive),
     });
     lastHeartbeatMs = now;
   }

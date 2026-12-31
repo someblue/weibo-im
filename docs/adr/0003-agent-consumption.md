@@ -183,7 +183,7 @@ SSE：响应头 `Content-Type: text/event-stream`、`Cache-Control: no-cache, no
 上游可达性是唯一会让 App「看起来正常但停止更新」的状态，因此它必须留下痕迹：
 
 - **会话过期的判定以错误码表为准，不看 HTTP 状态码。** 微博对失效会话返回 HTTP 200 + `error_code`，所以 `checkBusinessError` 的认证码集合（21301/21314/21315/21316/21317/21327/21332）是唯一的判据。21301 是实践中最常见的一个；它一度不在表内，导致会话已死却被当作普通业务错误，`SESSION_EXPIRED` 分支和登录提示全部失效（S-52）。新增码只加入该集合，不在别处重复判断。
-- **上游可达性变化以 JSON 行写入 stdout**（桌面运行时重定向进 `desktop.log`，见 ADR-0002）。只记录状态跳变：`upstream_down` / `upstream_up` 各记一次，持续失败每 60 秒最多补一条 `upstream_still_down`（携带连续失败次数与已失败时长）。4 秒轮询若逐次记录，一小时约 900 行，真正解释故障的那一行会被淹没。
+- **上游可达性变化以 JSON 行写入 stdout**（桌面运行时按[日志规范](../desktop-logging.md)检查后写入）。只记录状态跳变：`upstream_down` / `upstream_up` 各记一次，持续失败每 60 秒最多补一条 `upstream_still_down`（携带连续失败次数与已失败时长）。4 秒轮询若逐次记录，一小时约 900 行，真正解释故障的那一行会被淹没。
 - **日志不含账号标识、Cookie 与本机路径**：记录通道类型、错误码、时间与连续失败次数，省略会话标识与原始错误文本。
 - 纯命中本地存储的读不写日志，也不清除失败计数——它没有提供任何关于上游的证据。
 
@@ -229,7 +229,7 @@ exec node "$directory/cli.cjs" "$@"
 Fetch messages with `weibo-im messages group:123`; see `weibo-im --help`.
 ```
 
-- 子进程环境：捕获的登录环境 + `PATH=$WEIBO_IM_CLI_DIR:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`。`WEIBO_IM_CLI_DIR` 由 launcher 注入并指向 `<runtime>/cli`，开发态回退到 `<cwd>/dist/cli`（需先 `pnpm build:cli`）。子进程环境额外剔除 `WEIBO_COOKIE`、`WEIBO_SESSION_FILE`、`WEIBO_IM_DB`。adapter 的 stdout 只承载 JSON-RPC；stderr 每行先经 `sanitizeErrorMessage` 脱敏再写日志，因此日志与 `session_error` 都不含 Cookie、会话路径或消息正文。
+- 子进程环境：捕获的登录环境 + `PATH=$WEIBO_IM_CLI_DIR:$PATH` + `WEIBO_IM_SERVER` + `WEIBO_IM_DATA_DIR`。`WEIBO_IM_CLI_DIR` 由 launcher 注入并指向 `<runtime>/cli`，开发态回退到 `<cwd>/dist/cli`（需先 `pnpm build:cli`）。子进程环境额外剔除 `WEIBO_COOKIE`、`WEIBO_SESSION_FILE`、`WEIBO_IM_DB`。adapter 的 stdout 只承载 JSON-RPC。stderr 排空后丢弃。异常退出只写固定故障分类，session_error 不转抄错误尾文。
 - 事件日志有上限，超出后丢弃最旧事件。订阅者按单调序号而非数组下标推进；被截断追上的订阅者会收到 `session_error { code: "LOG_TRUNCATED" }`，明确告知回放不完整，而不是静默停流。
 - 探测会真实 `session/new`，结束时用 `session/delete`（agent 声明 `sessionCapabilities.delete` 时）或 `session/close` 归还，随后回收进程。第三方不支持删除或清理失败时仍可能留下记录。
 

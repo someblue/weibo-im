@@ -66,3 +66,5 @@
 - [上翻后的迟到结果 #115](https://github.com/someblue/weibo-im/issues/115) 要核对的是，会话预览已确认末条撤回后，旧结果是否又把它显示成普通消息或提前标为已读。保留带标记的原文符合预期。
 
 已有用例见 [RECALL-01 和 KIND-03](https://github.com/someblue/weibo-im/blob/d574c01e10443b6b561f83cf194ea98e6bd31afd/docs/testing/e2e-acceptance.md#L39-L51)、[原文与撤回提示](https://github.com/someblue/weibo-im/blob/d574c01e10443b6b561f83cf194ea98e6bd31afd/tests/e2e/message-classification.spec.ts#L166-L176)、[引用补入范围](https://github.com/someblue/weibo-im/blob/d574c01e10443b6b561f83cf194ea98e6bd31afd/tests/controller.test.ts#L555-L606)和[搜索更新后防止提前已读](https://github.com/someblue/weibo-im/blob/d574c01e10443b6b561f83cf194ea98e6bd31afd/tests/controller.test.ts#L683-L723)。
+
+[客服询问](support-version-card.md)的回复会引用这次询问。撤回后按钮消失，重启不自动重发，清除本机记录后无法恢复发送状态。

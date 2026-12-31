@@ -8,11 +8,18 @@ import { sessionForAccount } from "@/server/weibo/mutation";
 import { uploadAttachment } from "@/server/weibo/upload";
 import type { ConversationKey } from "@/types/api";
 
+interface DeliveryReceipt {
+  mid: string;
+  verified: boolean;
+  quoteRelationStored?: boolean;
+}
 export interface OutgoingDelivery {
   accountId: string;
   conversationKey: ConversationKey;
   text: string;
   replyTo?: string;
+  beforePublish?: () => void;
+  onReceipt?: (receipt: DeliveryReceipt) => void;
   upload?: { kind: UploadKind; file: File };
 }
 
@@ -20,22 +27,24 @@ export interface OutgoingDelivery {
  * One already-validated item. Reused by the single-message route and the shared batch.
  * A returned id is an upstream receipt; a missing quote relation is recorded separately.
  */
-export async function deliverOutgoing(input: OutgoingDelivery): Promise<{ quoteRelationStored?: boolean }> {
+export async function deliverOutgoing(input: OutgoingDelivery) {
+  let receipt: Awaited<ReturnType<typeof sendMessage>>;
   const session = sessionForAccount(input.accountId);
   let quoteRelationStored: boolean | undefined;
   if (input.upload) {
-    const fid = await uploadAttachment(session.cookie, input.conversationKey, input.upload.kind, input.upload.file);
+    const fid = await uploadAttachment(session.cookie, input.conversationKey, input.upload.kind, input.upload.file, input.beforePublish);
     const activeSession = sessionForAccount(input.accountId);
-    await sendMessage(activeSession.cookie, input.conversationKey, input.text, {
+    input.beforePublish?.();
+    receipt = await sendMessage(activeSession.cookie, input.conversationKey, input.text, {
       fid,
       mediaType: input.upload.kind === "image" ? 1 : 5,
-    });
+    }, undefined, activeSession.ownUserId);
   } else if (input.replyTo) {
     const raw = activeMessageRaw(session.accountId, input.conversationKey, input.replyTo);
     if (!raw) throw new InvalidParamsError("原消息已撤回或不在当前会话");
     const source = normalizeMessage(JSON.parse(raw), session.ownUserId);
     if (source.kind !== "chat") throw new InvalidParamsError("这条消息不支持引用");
-    const replyId = await sendMessage(
+    receipt = await sendMessage(
       session.cookie,
       input.conversationKey,
       input.text,
@@ -43,10 +52,13 @@ export async function deliverOutgoing(input: OutgoingDelivery): Promise<{ quoteR
       input.replyTo,
       session.ownUserId,
     );
+    const replyId = receipt.quoteId;
     quoteRelationStored = !!replyId && saveOutgoingQuote(session, input.conversationKey, replyId, input.replyTo);
   } else {
-    await sendMessage(session.cookie, input.conversationKey, input.text);
+    receipt = await sendMessage(session.cookie, input.conversationKey, input.text);
   }
+  const result = { mid: receipt.mid, verified: receipt.verified, quoteRelationStored };
+  input.onReceipt?.(result);
   await invalidateAfterSend(session.accountId, input.conversationKey);
-  return { quoteRelationStored };
+  return result;
 }

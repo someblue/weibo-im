@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::login_flow::{self, LoginHost, Phase};
 use crate::login_validation::UpstreamValidator;
@@ -63,15 +63,6 @@ struct StoredSession {
 enum Mode {
     Interactive,
     Silent,
-}
-
-impl Mode {
-    fn code(self) -> &'static str {
-        match self {
-            Mode::Interactive => "interactive",
-            Mode::Silent => "silent",
-        }
-    }
 }
 
 #[derive(Default)]
@@ -145,27 +136,30 @@ impl Drop for Attempt {
     }
 }
 
-fn diagnostic(app: &AppHandle, attempt: u64, mode: Option<Mode>, event: &str) {
-    // All call sites use fixed codes. No URLs, cookies, response bodies or account IDs.
-    if let Ok(directory) = crate::desktop_log::current_directory(app) {
-        if fs::create_dir_all(&directory).is_ok() {
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(directory.join("desktop.log"))
-            {
-                let timestamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis();
-                let _ = writeln!(
-                    file,
-                    "{}",
-                    serde_json::json!({"event":"weibo_login", "at_ms":timestamp, "attempt":attempt, "mode":mode.map(Mode::code), "phase":event})
-                );
-            }
-        }
-    }
+fn diagnostic(app: &AppHandle, mode: Option<Mode>, code: &str) {
+    use crate::desktop_log::{record, Event, LoginPhase::*};
+    let phase = match code {
+        "waiting" | "checking" | "started" => return,
+        "verified_and_saved" if mode == Some(Mode::Silent) => return,
+        "verified_and_saved" => VerifiedAndSaved,
+        "logged_out" => LoggedOut,
+        "logout_failed" => LogoutFailed,
+        "rejected" => Rejected,
+        "unavailable" => Unavailable,
+        "timeout" => Timeout,
+        "cancelled" => Cancelled,
+        "close_failed" => CloseFailed,
+        "login_required" => LoginRequired,
+        "save_failed" => SaveFailed,
+        _ => Failed,
+    };
+    record(
+        app,
+        Event::WeiboLogin {
+            interactive: mode == Some(Mode::Interactive),
+            phase,
+        },
+    );
 }
 
 /// What the UI learns about a completed login. Deliberately carries no cookie material.
@@ -373,7 +367,7 @@ impl LoginHost for WindowHost {
             Phase::Rejected => ("rejected", "微博登录 · 凭证未通过验证，请继续登录"),
             Phase::Offline => ("unavailable", "微博登录 · 暂时无法验证，稍后自动重试"),
         };
-        diagnostic(&self.app, self.id, Some(self.mode), code);
+        diagnostic(&self.app, Some(self.mode), code);
         let _ = self.window.set_title(title);
     }
 }
@@ -445,7 +439,7 @@ async fn attempt_in(
     };
     let result = login_flow::run(&host, validator, timeout).await;
     if host.window.close().is_err() {
-        diagnostic(app, id, Some(mode), "close_failed");
+        diagnostic(app, Some(mode), "close_failed");
     }
     result
 }
@@ -456,11 +450,9 @@ async fn attempt_in(
 /// never leak into a different sign-in.
 async fn authenticate(app: &AppHandle, mode: Mode) -> Result<LoginSummary, String> {
     let attempt = Attempt::begin()?;
-    diagnostic(app, attempt.0, Some(mode), "started");
     let result = authenticate_in(app, attempt.0, mode).await;
     diagnostic(
         app,
-        attempt.0,
         Some(mode),
         match &result {
             Ok(_) => "verified_and_saved",
@@ -624,14 +616,13 @@ pub async fn weibo_logout(app: AppHandle, on_removed: impl FnOnce()) -> Result<(
         for mode in [Mode::Interactive, Mode::Silent] {
             if let Some(window) = app.get_webview_window(&label(id, mode)) {
                 if window.close().is_err() {
-                    diagnostic(&app, id, Some(mode), "close_failed");
+                    diagnostic(&app, Some(mode), "close_failed");
                 }
             }
         }
     }
     diagnostic(
         &app,
-        active.unwrap_or(0),
         None,
         if result.is_ok() {
             "logged_out"
@@ -872,7 +863,7 @@ mod tests {
 
     #[test]
     fn renewal_runs_twice_a_day_and_backs_off_after_a_failed_attempt() {
-        let saved = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saved = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let hours = |count: u64| Duration::from_secs(count * 60 * 60);
         assert!(!renewal_due(saved, None, saved + hours(11)));
         assert!(renewal_due(saved, None, saved + hours(12)));

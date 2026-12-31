@@ -14,6 +14,16 @@ export function space(minimum) {
 
 // Call only from an empty, private build tree populated by native.sh.
 export function build(slots, revision, commitAt) {
+  // The disposable profile must build without a Google Fonts request.
+  const layout = "src/app/layout.tsx";
+  for (const family of ["geist-latin", "geist-mono-latin"]) {
+    fs.copyFileSync("node_modules/next/dist/next-devtools/server/font/" + family + ".woff2", "src/app/" + family + ".woff2");
+  }
+  fs.writeFileSync(layout, fs.readFileSync(layout, "utf8")
+    .replace('import { Geist, Geist_Mono } from "next/font/google";', 'import localFont from "next/font/local";')
+    .replace('Geist({', 'localFont({ src: "./geist-latin.woff2",')
+    .replace('Geist_Mono({', 'localFont({ src: "./geist-mono-latin.woff2",')
+    .replaceAll('subsets: ["latin"],', ''));
   const base = templates(".");
   const target = resolve("src-tauri/target/release/bundle/macos");
   const call = (program, ...args) => execFileSync(program, args, { stdio: ["ignore", 2, 2] });

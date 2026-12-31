@@ -27,3 +27,7 @@
 [Tauri Next.js 指南](https://v2.tauri.app/start/frontend/nextjs/)的静态导出示例不提供 Next 服务端；本项目动态 API 需要额外运行时。[Next standalone 文档](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)说明 server.js 以及必须另行复制的 static/public。具体行为以安装版本文档和本仓构建测试为准。
 
 正式发布门槛：见 `docs/testing/desktop-acceptance.md`。Web mock 绿灯不能替代原生冷启动与真实上游验收；原生自动化权限缺失时必须明确缺口。
+
+## 桌面诊断更新
+
+[统一写入器](../desktop-logging.md)接管两条输出流和原生事件。只有主窗口能读取当前日志片段。群内发送使用仅壳可调用的提交入口。

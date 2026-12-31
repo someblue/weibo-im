@@ -251,6 +251,23 @@ const MIGRATIONS: Migration[] = [
       if (!columns.includes(column)) db.exec(`alter table agent_sessions add column ${column} text`);
     }
   },
+  (db) => {
+    // Backup rows and contact summaries do not establish authority for a local action.
+    if (!db.prepare("select 1 from pragma_table_info('messages') where name='from_history'").get()) {
+      db.exec("alter table messages add column from_history integer not null default 0");
+    }
+    db.exec(`create table if not exists support_replies (
+      account_id text not null, conversation_key text not null, ask_mid text not null,
+      version_state text not null default 'idle', log_state text not null default 'idle',
+      version_mid text, log_mid text, quote_stored integer, choice text not null,
+      attempt integer not null default 0, updated_at integer not null,
+      primary key (account_id,conversation_key,ask_mid)
+    ) without rowid;
+    create trigger if not exists support_deleted after delete on messages begin
+      delete from support_replies where account_id=old.account_id
+        and conversation_key=old.conversation_key and ask_mid=old.message_id;
+    end;`);
+  },
 ];
 
 export function resolveDatabasePath(): string {

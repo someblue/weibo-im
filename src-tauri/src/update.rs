@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU16, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, State};
 use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 
@@ -25,11 +25,12 @@ impl PartialEq<&str> for AnyHost {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct Failure {
-    last_completed: &'static str,
-    failed_stage: &'static str,
-    category: &'static str,
+#[derive(Debug, Serialize, serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    last_completed: String,
+    failed_stage: String,
+    category: String,
     http_status: Option<u16>,
 }
 
@@ -41,9 +42,9 @@ impl Failure {
         http_status: Option<u16>,
     ) -> Self {
         Self {
-            last_completed,
-            failed_stage,
-            category,
+            last_completed: last_completed.into(),
+            failed_stage: failed_stage.into(),
+            category: category.into(),
             http_status,
         }
     }
@@ -83,20 +84,37 @@ impl Failure {
         }
     }
 
-    fn record(&self, directory: &std::path::Path, elapsed: Duration) -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(directory.join("desktop.log"))?;
-        let mut line = serde_json::json!({
-            "event": "update_check_failed",
-            "at_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-            "elapsed_ms": elapsed.as_millis(),
-            "failure": self,
-        })
-        .to_string();
-        line.push('\n');
-        file.write_all(line.as_bytes())
+    pub fn valid(&self) -> bool {
+        matches!(
+            self.last_completed.as_str(),
+            "started" | "configured" | "body" | "json" | "manifest" | "headers" | "redirect"
+        ) && matches!(
+            self.failed_stage.as_str(),
+            "configure"
+                | "build_request"
+                | "parse_manifest"
+                | "select_target"
+                | "check_status"
+                | "read_body"
+                | "wait_response"
+        ) && matches!(
+            self.category.as_str(),
+            "outer_timeout"
+                | "client_timeout"
+                | "configuration"
+                | "json"
+                | "schema"
+                | "platform"
+                | "http_status"
+                | "network"
+                | "plugin"
+        ) && matches!(self.http_status, None | Some(100..=599))
+    }
+    fn event(&self, elapsed: Duration) -> crate::desktop_log::Event {
+        crate::desktop_log::Event::UpdateCheckFailed {
+            elapsed_ms: elapsed.as_millis().min(u32::MAX as u128) as u32,
+            failure: self.clone(),
+        }
     }
 }
 
@@ -141,10 +159,8 @@ pub async fn check_desktop_update(
     let update = check(app.updater_builder(), Duration::from_secs(25))
         .await
         .map_err(|failure| {
-            if let Ok(directory) = crate::desktop_log::current_directory(&app) {
-                let _ = failure.record(&directory, started.elapsed());
-            }
-            match failure.category {
+            crate::desktop_log::record(&app, failure.event(started.elapsed()));
+            match failure.category.as_str() {
                 "outer_timeout" | "client_timeout" => "check_timeout",
                 "configuration" => "check_configuration",
                 _ => "check_failed",
@@ -282,9 +298,9 @@ mod tests {
             assert_eq!(failure.http_status, Some(status));
             assert_eq!(
                 (
-                    failure.last_completed,
-                    failure.failed_stage,
-                    failure.category
+                    failure.last_completed.as_str(),
+                    failure.failed_stage.as_str(),
+                    failure.category.as_str()
                 ),
                 (last, stage, category)
             );
@@ -295,7 +311,11 @@ mod tests {
     async fn deadline_before_headers_and_before_last_byte() {
         let before = probe(0, "", 0, true).await.err().unwrap();
         assert_eq!(
-            (before.http_status, before.failed_stage, before.category),
+            (
+                before.http_status,
+                before.failed_stage.as_str(),
+                before.category.as_str()
+            ),
             (None, "wait_response", "outer_timeout")
         );
         let after = probe(200, &MANIFEST[..MANIFEST.len() - 1], 1, true)
@@ -303,7 +323,11 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(
-            (after.http_status, after.failed_stage, after.category),
+            (
+                after.http_status,
+                after.failed_stage.as_str(),
+                after.category.as_str()
+            ),
             (Some(200), "read_body", "outer_timeout")
         );
     }
@@ -312,19 +336,17 @@ mod tests {
     async fn one_sanitized_record_without_url_headers_body_or_raw_error() {
         let failure = probe(200, "secret", 0, false).await.err().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("desktop.log");
-        std::fs::File::create(&path).unwrap();
-        failure
-            .record(dir.path(), Duration::from_millis(42))
+        let writer = crate::desktop_log::Log::open(dir.path(), "").unwrap();
+        writer
+            .record(failure.event(Duration::from_millis(42)))
             .unwrap();
-        let line = std::fs::read_to_string(path).unwrap();
-        assert_eq!(line.lines().count(), 1);
-        let log: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let log: serde_json::Value =
+            serde_json::from_str(writer.tail().unwrap().lines().last().unwrap()).unwrap();
         assert!(log["at_ms"].is_u64());
         assert_eq!(
-            log,
+            log["entry"],
             serde_json::json!({
-                "event":"update_check_failed","at_ms":log["at_ms"],"elapsed_ms":42,
+                "event":"update_check_failed","elapsed_ms":42,
                 "failure":{"last_completed":"body","failed_stage":"parse_manifest","category":"json","http_status":200}
             })
         );

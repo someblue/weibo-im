@@ -169,7 +169,7 @@ export async function sendMessage(
   attachment?: { fid: string; mediaType: 1 | 5 },
   replyTo?: string,
   ownUserId?: string
-): Promise<string | undefined> {
+): Promise<{ mid: string; verified: boolean; quoteId?: string }> {
   const [kind, id] = conversationKey.split(":");
   const group = kind === "group";
   const url = group
@@ -198,11 +198,18 @@ export async function sendMessage(
   }
 
   let ambiguousKeys = false;
-  const payload = await fetchUpstreamJson(url, cookie, 8000, form, replyTo
-    ? async response => parseMessageJson(await response.text(), () => { ambiguousKeys = true; })
-    : readMessageJson);
-  checkBusinessError(payload);
+  const payload = await fetchUpstreamJson(url, cookie, 8000, form,
+    async response => parseMessageJson(await response.text(), () => { ambiguousKeys = true; }));
   const receipt = payload as Record<string, unknown>;
+  try {
+    checkBusinessError(payload);
+  } catch (error) {
+    // A failure flag alongside an outgoing ID cannot establish non-delivery.
+    if (ambiguousKeys || receipt?.mid != null || receipt?.id != null || receipt?.idstr != null) {
+      throw new UpstreamProtocolError("Conflicting delivery receipt");
+    }
+    throw error;
+  }
   const messageId = referenceId(group ? receipt.mid : receipt.id);
   const recipient = group ? receipt.gid : receipt.recipient_id;
   const successFlags: readonly unknown[] = [true, 1, "1", "true"];
@@ -213,21 +220,23 @@ export async function sendMessage(
 
   // Some acknowledgements confirm a send without identifying the conversation. Only bind
   // a reply when the receipt itself confirms the destination and its identity is consistent.
-  if (ambiguousKeys || !replyTo || recipient === undefined || messageId === replyTo) return;
+  const unverified = { mid: messageId, verified: false };
+  if (ambiguousKeys || recipient === undefined || messageId === replyTo) return unverified;
   const aliases = [group ? receipt.id : receipt.mid, receipt.idstr];
-  if (aliases.some(alias => alias !== undefined && referenceId(alias) !== messageId)) return;
+  if (aliases.some(alias => alias !== undefined && referenceId(alias) !== messageId)) return unverified;
   const annotations = receiptEnvelope(receipt.annotations);
   const extensions = receiptEnvelope(receipt.extensions);
   const groupInfo = receiptEnvelope(receipt.group_chat_xinfo);
   const sourceMessage = receiptEnvelope(receipt.source_msg);
   const fromUser = receiptEnvelope(receipt.from_user);
   const sender = receiptEnvelope(receipt.sender);
-  if (!annotations || !extensions || !groupInfo || !sourceMessage || !fromUser || !sender) return;
-  if (matchesQuoteSender({ ...receipt, sender, from_user: fromUser }, ownUserId) === false) return;
+  if (!annotations || !extensions || !groupInfo || !sourceMessage || !fromUser || !sender) return unverified;
+  if (matchesQuoteSender({ ...receipt, sender, from_user: fromUser }, ownUserId) === false) return unverified;
+  if (!replyTo) return { mid: messageId, verified: true };
   const sources = [receipt.source_msg_id, groupInfo.source_mid, receipt.source_mid,
     sourceMessage.id, sourceMessage.mid, annotations.source_msg_id, extensions.source_msg_id];
-  if (sources.some(source => source !== undefined && referenceId(source) !== replyTo)) return;
-  return messageId;
+  if (sources.some(source => source !== undefined && referenceId(source) !== replyTo)) return unverified;
+  return { mid: messageId, verified: true, quoteId: messageId };
 }
 
 /**

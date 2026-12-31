@@ -235,11 +235,8 @@ export async function sendDesktopNotification(
  * raised either way, so a failure needs to be recorded rather than surfaced twice.
  */
 export function notifyDesktop(title: string, content: NotificationContent): void {
-  void sendDesktopNotification(title, content).then(outcome => {
-    if (outcome.status === "failed") {
-      console.warn(`Desktop notification failed: ${outcome.message}`);
-    }
-  });
+  void sendDesktopNotification(title, content);
+
 }
 
 async function sendNativeNotification(

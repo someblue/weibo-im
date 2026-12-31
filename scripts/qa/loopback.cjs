@@ -17,6 +17,14 @@ if (process.argv[1]?.endsWith("/launcher.cjs")) {
   const { Server } = process.getBuiltinModule("node:http");
   const emit = Server.prototype.emit;
   Server.prototype.emit = function (event, ...args) {
+    if (event === "request" && args[0].url === "/qa-log-check") {
+      const digest = args[0].headers["x-qa-digest"];
+      if (/^[0-9a-f]{64}$/.test(digest)) {
+        process.getBuiltinModule("node:fs").writeFileSync(process.env.WEIBO_IM_DATA_DIR + "/qa-log-check", digest);
+      }
+      args[1].end();
+      return true;
+    }
     if (event === "request" && args[0].headers["user-agent"] === "weibo-im-cli") {
       process.getBuiltinModule("node:fs").appendFileSync(process.env.WEIBO_IM_DATA_DIR + "/qa-cli-count", ".");
     }

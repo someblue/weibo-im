@@ -1,4 +1,5 @@
 import type { SessionSelection } from "@/server/store/agent-sessions";
+import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { DEEPSEEK_ID } from "./local-agents";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -47,8 +48,6 @@ const KILL_GRACE_MS = 3 * 1000;
 export const DEFAULT_MAX_LOGGED_EVENTS = 20_000;
 /** Count alone is insufficient when an adapter emits large tool payloads. */
 export const DEFAULT_MAX_LOGGED_BYTES = 16 * 1024 * 1024;
-const STDERR_TAIL_LINES = 40;
-const STDERR_LINE_LIMIT = 400;
 const PERMISSION_TIMEOUT_MS = 120 * 1000;
 const MAX_PENDING_PERMISSIONS = 16;
 const MAX_PERMISSION_OPTIONS = 32;
@@ -106,7 +105,6 @@ export interface ManagedProcess {
   listeners: Set<ProcessListener>;
   turn: { turnId: string; cancelRequested: boolean; legacyCodexFailure: CodexDiagnostic | null } | null;
   interactivePermissions: Map<string, InteractivePermission>;
-  stderrTail: string[];
   connectionClosed: boolean;
   exitCode: number | null;
   exitSignal: NodeJS.Signals | null;
@@ -214,7 +212,6 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     listeners: new Set(),
     turn: null,
     interactivePermissions: new Map(),
-    stderrTail: [],
     connectionClosed: false,
     exitCode: null,
     exitSignal: null,
@@ -222,9 +219,9 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
     retireReason: null,
     hooks: options.hooks ?? {},
   };
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => appendStderr(managed, chunk));
-  child.on("error", (error) => handleExit(managed, null, null, error));
+  // Drain untrusted adapter text without retaining or echoing it.
+  child.stderr.resume();
+  child.on("error", () => handleExit(managed, null, null));
   child.on("exit", (code, signal) => handleExit(managed, code, signal));
   void managed.connection.closed.then(() => {
     managed.connectionClosed = true;
@@ -247,37 +244,8 @@ export function getLiveProcess(key: string): ManagedProcess | null {
   return managed;
 }
 
-/**
- * Adapter stderr goes to the server log line by line while the process lives (ADR-0003 "ACP
- * runtime"), and a bounded tail is kept so an unexpected exit can name a cause. Every line is
- * redacted on the way in, because the tail also reaches the browser inside `session_error`:
- * an adapter is free to echo a `Cookie:` header or a home directory into its diagnostics.
- */
-function appendStderr(managed: ManagedProcess, chunk: string): void {
-  for (const rawLine of chunk.split(/\r?\n/)) {
-    if (rawLine.length === 0) {
-      continue;
-    }
-    const clipped = rawLine.length > STDERR_LINE_LIMIT ? rawLine.slice(0, STDERR_LINE_LIMIT) : rawLine;
-    const line = sanitizeErrorMessage(clipped);
-    const probingCopilot = managed.adapter.source === "detected" &&
-      managed.adapter.id === "custom-detected-github-copilot-cli" && managed.key.startsWith("probe:");
-    if (!probingCopilot) console.warn(`[acp:${managed.adapter.id}] ${line}`);
-    managed.stderrTail.push(line);
-    if (managed.stderrTail.length > STDERR_TAIL_LINES) {
-      managed.stderrTail.splice(0, managed.stderrTail.length - STDERR_TAIL_LINES);
-    }
-  }
-}
-
-/** Safe to publish: the adapter name and exit status are ours, the tail is already redacted. */
 function describeExit(managed: ManagedProcess): string {
-  const how =
-    managed.exitSignal !== null
-      ? `signal ${managed.exitSignal}`
-      : `code ${managed.exitCode === null ? "unknown" : String(managed.exitCode)}`;
-  const tail = managed.stderrTail.slice(-5).join(" | ");
-  return `${managed.adapter.name} adapter exited with ${how}${tail.length > 0 ? `: ${tail}` : ""}`;
+  return managed.exitSignal ? "Agent 进程已停止，请重新开始对话。" : "Agent 意外退出，请检查配置后重试。";
 }
 
 // --- Event log ---------------------------------------------------------------------------
@@ -801,8 +769,7 @@ export function retireProcess(managed: ManagedProcess, reason: RetireReason): vo
 function handleExit(
   managed: ManagedProcess,
   code: number | null,
-  signal: NodeJS.Signals | null,
-  error?: Error
+  signal: NodeJS.Signals | null
 ): void {
   if (managed.state === "exited") {
     return;
@@ -813,12 +780,9 @@ function handleExit(
   managed.state = "exited";
   clearIdleTimer(managed);
   resolvePendingPermissions(managed);
-  if (error) {
-    appendStderr(managed, error.message);
-  }
   if (!wasRetiring) {
     const message = describeExit(managed);
-    console.warn(`[acp] ${message}`);
+    emitDiagnostic({ event: "agent_exited" });
     emitEvent(managed, {
       type: "session_error",
       sessionId: managed.sessionId,

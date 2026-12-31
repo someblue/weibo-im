@@ -16,7 +16,7 @@ function replyBoundary(content: string) {
 }
 
 /** A reply can itself be quoted as either its full wire text or just its own words. */
-function ownMessageText(content: string) {
+export function ownMessageText(content: string) {
   const end = replyBoundary(content);
   return end < 0 ? content : content.slice(end + groupReplyDivider.length);
 }

@@ -589,6 +589,9 @@ describe("agent sidebar controller", () => {
       vi.spyOn(transport, "createSession").mockResolvedValue({
         ok: true, session: record("s3", { promptCount: 0 }), configOptions, busy: false,
       });
+      vi.mocked(transport.fetchSessionDetail).mockResolvedValue({
+        ok: true, session: record("s3", { promptCount: 0 }), configOptions, busy: false,
+      });
       vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new transport.AgentTransportError("设置已变化", 409, "CONFIG_CHANGED"));
       controller.updateDraft("  retry me  ");
       await controller.submitDraft();
@@ -604,7 +607,7 @@ describe("agent sidebar controller", () => {
     }
   });
 
-  it.each(["stop", "switch", "network", "early error"])("preserves the first draft after %s without locking later turns", async scenario => {
+  it.each(["stop", "switch", "network", "lost detail", "early error"])("preserves the first draft after %s without locking later turns", async scenario => {
     const session = record("s3", { promptCount: 0 });
     const pending = deferred<{ ok: true; turnId: string }>();
     vi.mocked(transport.fetchSessions).mockResolvedValue([session, record("s1")]);
@@ -630,16 +633,24 @@ describe("agent sidebar controller", () => {
     } else if (scenario === "early error") {
       emit("s3", { type: "session_error", sessionId: "s3", turnId: "t", code: "MODEL_UNAVAILABLE", message: "retry" });
     }
-    if (scenario === "network") pending.resolve(Promise.reject(new transport.AgentTransportError("offline", 0, "NETWORK_ERROR")));
+    if (scenario === "lost detail") vi.mocked(transport.fetchSessionDetail).mockRejectedValueOnce(new Error("offline"));
+    if (scenario === "network" || scenario === "lost detail") pending.resolve(Promise.reject(new transport.AgentTransportError("offline", 0, "NETWORK_ERROR")));
     else pending.resolve({ ok: true, turnId: "t" });
     await submitting;
     await settle();
     expect(controller.getSnapshot().view).toMatchObject({ sending: false, draft: "original question", draftScope: [{ key: "group:101" }] });
     expect(transport.sendPrompt).toHaveBeenCalledOnce();
+    if (scenario === "lost detail") {
+      vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new transport.AgentTransportError("设置已变化", 409, "CONFIG_CHANGED"));
+      await controller.send();
+      await settle();
+      expect(vi.mocked(transport.sendPrompt).mock.calls[1][1].selection?.launchId).toBe("launch");
+      expect(controller.getSnapshot().view).toMatchObject({ draft: "original question", sendError: expect.stringContaining("核对") });
+    }
     controller.updateDraft("next");
     await controller.send();
     expect(vi.mocked(transport.sendPrompt).mock.calls[0][1].selection?.launchId).toBe("launch");
-    expect(vi.mocked(transport.sendPrompt).mock.calls[1][1].selection).toBeUndefined();
+    expect(vi.mocked(transport.sendPrompt).mock.calls.at(-1)?.[1].selection).toBeUndefined();
   });
 
   it("never submits a first turn to an unexpected agent and retains the question and scope", async () => {

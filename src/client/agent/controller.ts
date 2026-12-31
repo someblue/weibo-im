@@ -202,7 +202,6 @@ export class AgentController {
   private firstTurns = new Map<string, {
     draft: AgentDraftSession;
     launchId?: string;
-    uncertain?: boolean;
     failedTurn?: string;
   }>();
   private sessionDrafts = new Map<string, Pick<AgentSessionView, "draft" | "draftScope">>();
@@ -294,8 +293,6 @@ export class AgentController {
   private cancelSelection() {
     const view = this.snapshot.view;
     if (view?.sending) {
-      const first = this.firstTurns.get(view.sessionId);
-      if (first) first.uncertain = true;
       this.patchView(view.sessionId, { sending: false });
     }
     if (view?.configPending) this.patchView(view.sessionId, { configPending: null });
@@ -659,8 +656,10 @@ export class AgentController {
         return;
       }
       const configPending = Boolean(this.snapshot.view?.configPending);
-      const interrupted = this.firstTurns.get(sessionId)?.uncertain;
-      if (interrupted && detail.session.promptCount > 0) this.firstTurns.delete(sessionId);
+      // A lost acknowledgement (and even the first detail read) may be followed by a
+      // rejected retry. Only the persisted turn count settles this once the send ends.
+      const interrupted = !this.snapshot.view?.sending && detail.session.promptCount > 0 &&
+        this.firstTurns.delete(sessionId);
 
       // While the stream is live the event log is the authority on `busy`. Outside it — the
       // first fetch of a selection, a reconnect, a recycled process — the transcript can be
@@ -1055,10 +1054,7 @@ export class AgentController {
       return;
     }
     const first = this.firstTurns.get(sessionId);
-    if (first) {
-      first.uncertain = false;
-      first.failedTurn = undefined;
-    }
+    if (first) first.failedTurn = undefined;
     const selection = first?.launchId && first.draft.agentId ? {
       agentId: first.draft.agentId, launchId: first.launchId,
       model: first.draft.model ?? undefined, effort: first.draft.effort ?? undefined,
@@ -1135,8 +1131,8 @@ export class AgentController {
         return;
       }
       // No reply does not prove the service rejected the turn. Reconcile before retry.
-      if (first && (!(error instanceof transport.AgentTransportError) || !error.status || error.status >= 500)) {
-        first.uncertain = true;
+      if (first && (!(error instanceof transport.AgentTransportError) || !error.status ||
+        error.status >= 500 || error.code === "CONFIG_CHANGED")) {
         void this.refreshDetail(sessionId);
       }
       // Drop the optimistic echo and give the text back.

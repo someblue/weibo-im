@@ -42,9 +42,14 @@ export function markBusy(q: Inquiry, busy: boolean) {
 
 export function finish(q: Inquiry, attempt: number, part: Part, state: DeliveryState,
   receipt?: { mid: string; quoteRelationStored?: boolean }) {
+  if (receipt && (receipt.mid === q.askMid || (part === "log" && getDatabase()
+    .prepare(`select 1 from support_replies where ${where} and version_mid=?`).get(...key(q), receipt.mid)))) {
+    state = "unknown";
+  }
   const result = getDatabase().prepare(`update support_replies set ${part}_state=?, ${part}_mid=?,
     quote_stored=coalesce(?,quote_stored), updated_at=? where ${where} and attempt=?`)
     .run(state, receipt?.mid ?? null, receipt?.quoteRelationStored === undefined ? null : Number(receipt.quoteRelationStored),
       Date.now(), ...key(q), attempt);
   if (!result.changes) throw new Error("Delivery state changed");
+  return state === "sent";
 }

@@ -8,12 +8,18 @@ import { sessionForAccount } from "@/server/weibo/mutation";
 import { uploadAttachment } from "@/server/weibo/upload";
 import type { ConversationKey } from "@/types/api";
 
+interface DeliveryReceipt {
+  mid: string;
+  verified: boolean;
+  quoteRelationStored?: boolean;
+}
 export interface OutgoingDelivery {
   accountId: string;
   conversationKey: ConversationKey;
   text: string;
   replyTo?: string;
   beforePublish?: () => void;
+  onReceipt?: (receipt: DeliveryReceipt) => void;
   upload?: { kind: UploadKind; file: File };
 }
 
@@ -26,7 +32,7 @@ export async function deliverOutgoing(input: OutgoingDelivery) {
   const session = sessionForAccount(input.accountId);
   let quoteRelationStored: boolean | undefined;
   if (input.upload) {
-    const fid = await uploadAttachment(session.cookie, input.conversationKey, input.upload.kind, input.upload.file);
+    const fid = await uploadAttachment(session.cookie, input.conversationKey, input.upload.kind, input.upload.file, input.beforePublish);
     const activeSession = sessionForAccount(input.accountId);
     input.beforePublish?.();
     receipt = await sendMessage(activeSession.cookie, input.conversationKey, input.text, {
@@ -51,6 +57,8 @@ export async function deliverOutgoing(input: OutgoingDelivery) {
   } else {
     receipt = await sendMessage(session.cookie, input.conversationKey, input.text);
   }
+  const result = { mid: receipt.mid, verified: receipt.verified, quoteRelationStored };
+  input.onReceipt?.(result);
   await invalidateAfterSend(session.accountId, input.conversationKey);
-  return { mid: receipt.mid, verified: receipt.verified, quoteRelationStored };
+  return result;
 }

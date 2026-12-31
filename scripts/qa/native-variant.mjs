@@ -50,9 +50,10 @@ export function overlay(base, slot, revision, commitAt) {
                 && matches!(window.is_focused(), Ok(false)) {
                 eprintln!("QA hidden page ready");
                 // Exercise real main-window IPC without UI input. Only a checksum leaves the WebView.
-                let _ = window.eval(r#"window.__TAURI_INTERNALS__.invoke('read_desktop_log', {
-                    target:{accountId:'qa',conversationKey:'group:1',askMid:'2',session:'qa'}
-                }).then(async ({text})=>{
+                let _ = window.eval(r#"const readQaLog = session => window.__TAURI_INTERNALS__.invoke('read_desktop_log', {
+                    target:{accountId:'uid:1',conversationKey:'group:1',askMid:'2',session}
+                });
+                readQaLog('stale').then(()=>{throw Error('stale preview')},()=>readQaLog('qa')).then(async ({text})=>{
                     const bytes=new TextEncoder().encode(text);
                     const digest=await crypto.subtle.digest('SHA-256',bytes);
                     const hash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
@@ -136,6 +137,11 @@ export function overlay(base, slot, revision, commitAt) {
       .replaceAll("com.someblue.weibo-im", identifier);
   }
   Object.assign(files, identity(base, revision, slot));
+  // Exercise the actual shell key and request schema, with a synthetic recipient
+  // in place of a signed-in account. This archive cannot submit a message.
+  const route = "src/app/api/desktop/support/route.ts";
+  files[route] = once(base[route], "return jsonResponse(await supportReply(input.data));",
+    'return jsonResponse(input.data.action === "inspect" && input.data.target.askMid === "2" ? { session: "qa" } : null);');
   files["scripts/desktop-launcher.cjs"] = "if (process.env.PORT !== '" + port + "') throw Error('QA port mismatch');\n" +
     base["scripts/qa/loopback.cjs"] + "\n" + base["scripts/desktop-launcher.cjs"].replaceAll("43183", String(port));
   files["scripts/desktop-launcher.cjs"] = `
@@ -152,7 +158,7 @@ process.stderr.write("Authorization: Bearer qa-private\\nIM1 {\\\"event\\\":\\\"
 }
 
 export function templates(dir) {
-  const files = ["src-tauri/tauri.conf.json", "src-tauri/src/lib.rs", "src-tauri/src/runtime.rs",
+  const files = ["src/app/api/desktop/support/route.ts", "src-tauri/tauri.conf.json", "src-tauri/src/lib.rs", "src-tauri/src/runtime.rs",
     "src/cli/discovery.ts", "src/cli/help.ts", ...identityFiles, "scripts/qa/loopback.cjs",
     "scripts/desktop-launcher.cjs", "scripts/prepare-desktop.mjs", "scripts/sign-desktop.mjs"];
   return Object.fromEntries(files.map(f => [f, fs.readFileSync(join(dir, f), "utf8")]));

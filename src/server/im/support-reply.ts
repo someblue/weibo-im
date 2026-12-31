@@ -6,7 +6,7 @@ import { claim, finish, markBusy, status } from "@/server/store/support-replies"
 import { InvalidParamsError, UpstreamBusinessError } from "@/server/weibo/errors";
 import { sessionForAccount } from "@/server/weibo/mutation";
 import { fetchAccountProfile } from "@/server/weibo/profile";
-import { deliverOutgoing } from "./deliver-outgoing";
+import { deliverOutgoing, type OutgoingDelivery } from "./deliver-outgoing";
 import { approvedSender, supportQuestion } from "./support-question";
 
 export interface SupportRequest {
@@ -70,11 +70,14 @@ export async function supportReply(
     if (!part) return false;
     markBusy(q, true);
     try {
-      const receipt = await (part === "version"
-        ? deliverOutgoing({ ...destination, text: versionText, replyTo: q.askMid })
-        : deliverOutgoing({ ...destination, text: LOG_NAME, upload: { kind: "file", file: new File([text!], LOG_NAME, { type: "text/plain" }) }, beforePublish }));
-      finish(q, expected + 1, part, receipt.verified ? "sent" : "unknown", receipt);
-      return receipt.verified;
+      let confirmed = false;
+      const onReceipt: OutgoingDelivery["onReceipt"] = receipt => {
+        confirmed = finish(q, expected + 1, part, receipt.verified ? "sent" : "unknown", receipt);
+      };
+      await deliverOutgoing(part === "version"
+        ? { ...destination, text: versionText, replyTo: q.askMid, onReceipt }
+        : { ...destination, text: LOG_NAME, upload: { kind: "file", file: new File([text!], LOG_NAME, { type: "text/plain" }) }, beforePublish, onReceipt });
+      return confirmed;
     } catch (error) {
       // All transport failures, incomplete receipts and process exits stay unknown.
       if (error instanceof InvalidParamsError || error instanceof UpstreamBusinessError) {

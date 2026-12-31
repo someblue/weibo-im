@@ -13,11 +13,11 @@ import { claim, status } from "@/server/store/support-replies";
 import { uploadAttachment } from "@/server/weibo/upload";
 import type { RawWeiboMsg } from "@/server/weibo/normalize";
 
-vi.mock("@/server/weibo/upload", () => ({ uploadAttachment: vi.fn() }));
+vi.mock("@/server/weibo/upload", { spy: true });
 const pairs = new Set([pairDigest("100", "911"), pairDigest("9007199254740993", "912")]);
 const target: Inquiry = { accountId: "uid:11", conversationKey: "group:100", askMid: "22", session: "" };
 const content = "@小明 收到。\n" + VERSION_QUESTION + "。谢谢！";
-const raw = { mid: "22", gid: "100", from_uid: "911", content, time: 100 };
+const raw = { group_chat_xinfo: { at: 1 }, mid: "22", gid: "100", from_uid: "911", content, time: 100 };
 const matches = (patch: Partial<RawWeiboMsg>, q = target) =>
   supportQuestion({ ...raw, ...patch }, q, "11", "小明", pairs);
 
@@ -38,6 +38,7 @@ describe("support question", () => {
       expect(matches({ content: content.replace("小明", name), group_chat_xinfo: { at: 1 } })).toBe(false);
     }
     expect(matches({ group_chat_xinfo: { at: 0 } })).toBe(false);
+    expect(matches({ group_chat_xinfo: undefined })).toBe(false);
     expect(matches({ type: 344 })).toBe(false);
     expect(matches({ sub_type: 101, type: 344, content: "某人撤回了一条消息" })).toBe(false);
   });
@@ -123,4 +124,41 @@ it("rejects a public loopback request even with correct origin", async () => {
     method: "POST", headers: { origin: "http://localhost" }, body: JSON.stringify(request),
   }));
   expect(response.status).toBe(403);
+});
+
+it("treats a contradictory send receipt as unknown and never uploads the log", async () => {
+  upstream.mockResolvedValueOnce(Response.json({ mid: "1001", gid: "100", result: false }));
+  expect(await submit("both")).toMatchObject({ version: "unknown", log: "idle" });
+  expect(uploadAttachment).not.toHaveBeenCalled();
+});
+
+it.each(["22", "1001"])("refuses a file acknowledgement reusing mid %s", async mid => {
+  upstream.mockResolvedValueOnce(Response.json({ mid: "1001", gid: "100" }))
+    .mockResolvedValueOnce(Response.json({ mid, gid: "100" }));
+  expect(await submit("both")).toMatchObject({ version: "sent", log: "unknown" });
+});
+
+it.each(["ok", "withdrawn", "switched"])("checks the actual upload boundary after init (%s)", async outcome => {
+  vi.mocked(uploadAttachment).mockReset();
+  upstream.mockResolvedValueOnce(Response.json({ mid: "1001", gid: "100" }))
+    .mockImplementationOnce(async () => {
+      if (outcome === "withdrawn") getDatabase().exec("update messages set is_recalled=1");
+      if (outcome === "switched") vi.stubEnv("WEIBO_COOKIE", "other");
+      return Response.json({ fileToken: "dummy", length: 1 });
+    })
+    .mockResolvedValueOnce(Response.json({ fid: "fid" }))
+    .mockResolvedValueOnce(Response.json({ mid: "1002", gid: "100" }));
+  const state = await submit("both");
+  expect(state?.version).toBe("sent");
+  if (outcome !== "ok") {
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(state?.log).toBe("failed");
+    return;
+  }
+  expect(state?.log).toBe("sent");
+  const body = upstream.mock.calls[2][1]!.body as FormData;
+  const file = body.get("file") as File;
+  expect(file.name).toBe(LOG_NAME);
+  expect(new Uint8Array(await file.arrayBuffer())).toEqual(new TextEncoder().encode("one\ntwo\n"));
+  expect((upstream.mock.calls[3][1]!.body as URLSearchParams).get("fids")).toBe("fid");
 });

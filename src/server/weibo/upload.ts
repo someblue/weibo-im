@@ -20,7 +20,8 @@ export async function uploadAttachment(
   cookie: string,
   conversation: ConversationKey,
   kind: UploadKind,
-  file: File
+  file: File,
+  beforeRequest?: () => void,
 ): Promise<string> {
   const [type, id] = conversation.split(":");
   if (kind === "image") {
@@ -33,6 +34,7 @@ export async function uploadAttachment(
       body.append("blob", file, file.name);
     }
     const url = `${UPLOAD_URL}&${type === "group" ? "gid" : "uid"}=${id}`;
+    beforeRequest?.();
     return uploadedFid(await fetchUpstreamJson(url, cookie, 120_000, body));
   }
 
@@ -53,6 +55,7 @@ export async function uploadAttachment(
     md5: checksum,
     check: checksum,
   });
+  beforeRequest?.();
   const init = await fetchUpstreamJson("https://api.weibo.com/webim/fileplatform/init.json", cookie, 15_000, initBody);
   checkBusinessError(init);
   const { fileToken, length } = init as Record<string, unknown>;
@@ -74,6 +77,7 @@ export async function uploadAttachment(
     body.set("startloc", String(offset));
     body.set("selectId", id);
     body.set("file", file.slice(offset, offset + chunkSize, file.type), file.name);
+    beforeRequest?.();
     response = await fetchUpstreamJson(`${UPLOAD_URL}&is_chunk=1`, cookie, 120_000, body);
     checkBusinessError(response);
   }

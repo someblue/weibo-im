@@ -39,7 +39,7 @@
 | install.fresh | package | ui:BuildStamp host:runtime host:lib api:desktop/health test:desktop-runtime | 对照 SHA256SUMS，Mac 14+ 保留原登录，从已核 DMG 手动安装对应架构应用，Windows 按 x64/arm64 运行 EXE 向导，离开源码目录冷启动，再启动一次 | 哈希匹配；记录实际签名提示；设置页脚可直接核对版本、短提交和构建时间，均与受测包相符；无需系统 Node；无第二个写库服务 | 包摘要、系统架构、页脚分档（完整可见、仅版本、仅服务、不可见，后三者未核齐）、启动次数 |
 | install.dock | mac/native | +host:lib | 移动缩放窗口，关闭后点 Dock 重开，再用系统退出重启 | 关闭仍在运行；主窗可重获焦点；位置尺寸恢复；退出释放服务 | 窗框、进程前后 |
 | install.tray | win/native | host:windows_desktop +host:lib | 普通和最大化分别最小化，核对 Alt+Tab、任务栏恢复、×、Alt+F4，托盘点击、菜单和二次启动恢复同一窗口，最大化后最小化并托盘退出重开 | 最小化与隐藏可区分；无第二主窗；托盘退出后服务停止；重开保留尺寸与最大化状态 | 任务栏、托盘和进程变化 |
-| install.log | native | ui:DiagnosticsDialog native:reveal_desktop_log host:desktop_log +test:upstream-log | 在诊断信息复制摘要，定位日志并重启再定位，核对反馈问题预填后关闭，不提交。另用 desktop-runtime 在独占隔离端口复现冲突，不占用正式端口 | 摘要含版本、系统、CPU 和构建；日志轮转保留上次；对照 端口冲突时重复启动失败，原服务不受影响且未被复用 | 摘要字段名、轮转、冲突退出及原服务状态，正式宿主提示另记，不存原日志 |
+| install.log | native | ui:DiagnosticsDialog native:reveal_desktop_log native:read_desktop_log host:desktop_log test:log-boundaries +test:upstream-log | 在诊断信息复制摘要，定位日志并重启再定位，核对反馈问题预填后关闭，不提交。另用 desktop-runtime 在独占隔离端口复现冲突，不占用正式端口 | 摘要含版本、系统、CPU 和构建；日志轮转保留上一段；对照 旧版日志隔离、双流无合成秘密、主窗口只读当前完整行；对照 端口冲突时重复启动失败，原服务不受影响且未被复用 | 摘要字段名、轮转、冲突退出及原服务状态，正式宿主提示另记，不存原日志 |
 | install.check | package | ui:DesktopUpdateControl native:check_desktop_update test:desktop-update | 实机检查更新，另用同批原件在隔离环境实跑旧版、同版及中断重试，正式源公开后另按发行手册复核 | 实机结果符合当前可用源，不提前报新版本；旧版指向正确目标，同版无更新；中断有可重试错误；恢复能检查，不自行安装 | 实际来源和提示、清单目标、隔离失败与重试结果，同次检查的脱敏阶段、错误类别、已知状态码和耗时 |
 | install.upgrade | package | native:install_desktop_update host:update | 用发布验证器核冻结更新件，再用同一签名与公钥核损坏副本。Mac 手动装已核 DMG，免应用内自动升级。适用的 Windows 从旧版安装更新。重启检查更新，按回退计划回位 | 实物验签通过才进入新版；重启更新检查和设置页脚与新包相符；损坏副本在安装前被验证器拒绝，旧包未替换；回位旧包冷启可重查 | 分别留真实拒绝和目标未写、好件升级、旧包前后摘要和冷启回位证据，数据见 backup.upgrade |
 
@@ -110,7 +110,7 @@
 
 | 功能 | 取证 | 入口 | 动作 | 预期 | 证据 |
 |---|---|---|---|---|---|
-| quote.reply | ab | test:outgoing-quote test:message-quote | A 悬停引用 B 的 T，取消再发。分别核私聊、群他人、群自己。用隔离长引文核键盘翻页、Esc 收起、回车重开 | 取消回到编辑器保留正文；只有群他人自动补一次提及；A 引用目标准确，B 实收正确正文并核可见引文 | 实际原项、提及次数和双方回执，长文操作另核 |
+| quote.reply | ab | test:outgoing-quote test:message-quote host:support api:desktop/support ui:SupportVersionCard test:e2e/support-card test:support-card native:support_request | A 悬停引用 B 的 T，取消再发。分别核私聊、群他人、群自己。用隔离长引文核键盘翻页、Esc 收起、回车重开。仅在授权测试群核客服卡片及补发 | 取消回到编辑器保留正文；普通回复只有群他人自动补一次提及；客服卡片只给被问人，引用正文与预览相同，附件可下载，重启不重发；A 引用目标准确，B 实收正确正文并核可见引文 | 实际原项、提及次数和双方回执，长文操作另核 |
 | quote.jump | ab | api:weibo/quote-record test:e2e/quote-jump +test:controller +test:history-upgrade +api:weibo/poll | 重启后键盘激活 A 实发的引用，核 B 原项，Tab 后返回引用处，再回最新。隔离 quote-jump 另核连续两层、只点一层及迟到响应 | 本机定位到准确原项；焦点分别回到原项、入口和末条；位置可继续阅读；对照 精确标识区分同文，文字、图片、视频、文件及嵌套引用定位正确，两层均点或仅点一层只补已展开范围内精确找回的目标；对照 不带入邻项、不重放提醒、不串会话或账号；对照 取消及切号后迟到响应不抢焦点 | 实机目标、焦点、读位和提醒，隔离各层序号、返回和未点项另列 |
 | quote.fallback | ab | ui:QuoteLookup test:quote-lookup test:quote-reason | 本机核已知原项和 B，隔离件从未缓存窗口离线查找，取消、恢复后重试一次。另用 quote-lookup、quote-reason 固定缺标识输入，核对原因弹窗与原文 | 对照 中断有提示且可取消，重试定位正确；实机原项定位准确，B 不变；对照 缺标识时核署名和完整引文，唯一才跳；对照 同文冲突或查满 90 天无依据时不猜，只有确认纯文本缺编号且定位失败才可查看原因，关闭弹窗保留焦点与读位 | 取消、重试与固定输入候选数，原文复制和关闭前后读位 |
 | quote.like | ab | ui:MessageReactions ui:ReactionChoices ui:ReactionPicker api:weibo/like test:group-reaction-route test:message-reactions test:e2e/message-reactions | 本机只读核私聊与群回应入口，隔离样本核文字、提醒引用、图片、视频、文件与分享卡片，悬停或右键表态打开 5×5，验证配置迟到原地展开、失败重试和跨群复用，点选即关、胶囊切换和刷新，四档缩放核长文、边缘与键盘 | 对照 计数加一再恢复；对照 本人选中只高亮；对照 25 种回应可并存并独立计数；私聊、真实红包、通知、撤回和未补全摘要无点赞或表态入口 | 本机入口差异及隔离计数 |

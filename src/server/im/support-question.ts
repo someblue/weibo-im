@@ -35,8 +35,8 @@ export function supportQuestion(
   if (typeof text !== "string" || !screenName || ["所有人", "全体成员", "全体"].includes(screenName)) return false;
   const body = ownMessageText(text);
   if (!body.includes(VERSION_QUESTION)) return false;
-  const at = raw.group_chat_xinfo?.at;
-  if (at !== undefined && at !== 1) return false;
+  // A name alone cannot distinguish recipients with identical display names.
+  if (raw.group_chat_xinfo?.at !== 1) return false;
   const name = screenName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp("@" + name + "(?![\\p{L}\\p{N}\\p{M}_-])", "u").test(body);
 }

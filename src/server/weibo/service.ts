@@ -200,8 +200,16 @@ export async function sendMessage(
   let ambiguousKeys = false;
   const payload = await fetchUpstreamJson(url, cookie, 8000, form,
     async response => parseMessageJson(await response.text(), () => { ambiguousKeys = true; }));
-  checkBusinessError(payload);
   const receipt = payload as Record<string, unknown>;
+  try {
+    checkBusinessError(payload);
+  } catch (error) {
+    // A failure flag alongside an outgoing ID cannot establish non-delivery.
+    if (ambiguousKeys || receipt?.mid != null || receipt?.id != null || receipt?.idstr != null) {
+      throw new UpstreamProtocolError("Conflicting delivery receipt");
+    }
+    throw error;
+  }
   const messageId = referenceId(group ? receipt.mid : receipt.id);
   const recipient = group ? receipt.gid : receipt.recipient_id;
   const successFlags: readonly unknown[] = [true, 1, "1", "true"];

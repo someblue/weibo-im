@@ -7,8 +7,9 @@ import { delivered, LOG_NAME, type Action, type Inquiry, type SupportCard } from
 
 type Preview = { id: string; text: string };
 type Target = Omit<Inquiry, "session">;
-const secondary = "cursor-pointer rounded-lg border border-border bg-card px-2 py-2 text-xs font-semibold hover:bg-muted disabled:cursor-default disabled:opacity-50 focus-visible:outline-ring";
-const primary = secondary + " border-transparent bg-[#ea580c] text-white hover:bg-[#c2410c]";
+const button = "cursor-pointer rounded-lg border px-2 py-2 text-xs font-semibold disabled:cursor-default disabled:opacity-50 focus-visible:outline-ring";
+const secondary = button + " border-border bg-card hover:bg-muted";
+const primary = button + " border-transparent bg-[#ea580c] text-white hover:bg-[#c2410c]";
 const link = "cursor-pointer text-xs font-semibold text-primary hover:underline focus-visible:outline-ring";
 
 function request(target: Inquiry, action: Action, attempt: number, snapshot?: string) {

@@ -70,10 +70,10 @@ pub enum LoginPhase {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event", deny_unknown_fields)]
 pub enum ServerEvent {
-    AgentExited,
-    TemplateMissing,
-    EnvironmentFallback,
-    QuoteSaveFailed,
+    AgentExited {},
+    TemplateMissing {},
+    EnvironmentFallback {},
+    QuoteSaveFailed {},
     BackupFailed {
         exporting: bool,
         code: BackupCode,
@@ -268,13 +268,17 @@ fn quarantine(dir: &Path, path: &Path) -> io::Result<()> {
     }
     checked(&legacy, true)?;
     private(&legacy, true)?;
+    private(path, false)?;
     fs::rename(path, legacy.join(uuid::Uuid::new_v4().to_string()))
 }
 
-fn rotate(dir: &Path) -> io::Result<File> {
+pub fn prepare_directory(dir: &Path) -> io::Result<()> {
     checked(dir, true)?;
-    #[cfg(unix)]
-    private(dir, true)?;
+    private(dir, true)
+}
+
+fn rotate(dir: &Path) -> io::Result<File> {
+    prepare_directory(dir)?;
     for name in [PREVIOUS, CURRENT] {
         let path = dir.join(name);
         let meta = match checked(&path, false) {
@@ -344,7 +348,8 @@ impl Writer {
         let mut line = serde_json::to_string(&record)?;
         line.push('\n');
         if !valid(&record) || line.len() > MAX_LINE || sensitive(&line) {
-            return Err(invalid());
+            // Bad input cannot invalidate an otherwise clean file.
+            return Ok(());
         }
         self.verify()?;
         if self.size + line.len() as u64 > MAX_FILE {
@@ -502,6 +507,27 @@ pub fn drain(mut stream: impl Read, log: Option<Log>) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn rejected_events_do_not_disable_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path(), "").unwrap();
+        drain(
+            Cursor::new(concat!(
+                r#"IM1 {"event":"upstream_up","kind":"messages","failedAttempts":1,"downForSeconds":4294967295}"#,
+                "\n",
+                r#"IM1 {"event":"agent_exited","body":"private"}"#,
+                "\n",
+                r#"IM1 {"event":"template_missing"}"#,
+                "\n"
+            )),
+            Some(log.clone()),
+        );
+        let tail = log.tail().unwrap();
+        assert!(tail.contains("startup") && tail.contains("template_missing"));
+        assert!(!tail.contains("upstream_up") && !tail.contains("agent_exited"));
+        assert!(!dir.path().join("legacy-logs").exists());
+    }
 
     #[test]
     fn both_pipes_are_untrusted_and_old_logs_are_isolated() {

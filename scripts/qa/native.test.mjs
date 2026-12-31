@@ -14,6 +14,8 @@ test("only the QA archive has a private origin, hidden WebView and no sensitive 
     const files = overlay(source, slot, "a".repeat(40), "timestamp");
     const lib = files["src-tauri/src/lib.rs"];
     assert.match(lib, /generate_handler!\[support::read_desktop_log\]/);
+    assert.match(lib, /readQaLog\('stale'\).*readQaLog\('qa'\)/);
+    assert.doesNotMatch(files["src/app/api/desktop/support/route.ts"], /await supportReply/);
     assert.match(lib, /let mut app = builder/);
     assert.match(lib, /!view.configuration\(\).websiteDataStore\(\).isPersistent\(\)/);
     assert.match(lib, /ActivationPolicy::Prohibited[\s\S]+app\.run/);

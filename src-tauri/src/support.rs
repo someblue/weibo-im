@@ -41,7 +41,17 @@ pub struct Preview {
 }
 
 #[tauri::command]
-pub fn read_desktop_log(app: tauri::AppHandle, target: Inquiry) -> Result<Preview, &'static str> {
+pub async fn read_desktop_log(
+    app: tauri::AppHandle,
+    target: Inquiry,
+) -> Result<Preview, &'static str> {
+    // A page at the former loopback origin might outlive the owning child.
+    // Ask that child to authorize this exact question and credential epoch.
+    let authorized = support_request(app.clone(), target.clone(), Action::Inspect, None, 0).await?;
+    if target.session.is_empty() || authorized["session"].as_str() != Some(target.session.as_str())
+    {
+        return Err("unavailable");
+    }
     let text = desktop_log::get(&app)?.tail()?;
     let state = app.state::<Snapshots>();
     let mut snapshots = state.0.lock().map_err(|_| "missing")?;
@@ -130,5 +140,9 @@ pub async fn support_request(
     if !response.status().is_success() {
         return Err("unavailable");
     }
-    serde_json::from_slice(&response.bytes().await.map_err(|_| "unknown")?).map_err(|_| "unknown")
+    let bytes = response.bytes().await.map_err(|_| "unknown")?;
+    if !runtime.alive() {
+        return Err("unknown");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "unknown")
 }

@@ -159,7 +159,8 @@ function classifyFailure(error: unknown, hasLocalData: boolean): WeiboApiError {
 
 export async function readGroupReactions(session: ServerSession, gid: string, mid: string) {
   const raw = await historyPage(session, {
-    id: gid, isGroup: true, maxMid: String(messageOrdFromId(mid) + BigInt(1)), count: 2,
+    // A read already in flight may have started before the reaction was written.
+    id: gid, isGroup: true, maxMid: String(messageOrdFromId(mid) + BigInt(1)), count: 2, fresh: true,
   });
   const message = raw.find(row => messageIdOf(row) === mid);
   if (!message) throw new UpstreamProtocolError("未能回读这条消息的回应状态");

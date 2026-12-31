@@ -43,6 +43,7 @@ export const issues = {
   INVALID_RESPONSE: [502, 1, "服务响应不完整，已停止处理。"],
   INVALID_PARAMS: [400, 2, "参数有误，请查看 --help。"],
   UPSTREAM_UNAVAILABLE: [502, 1, "暂时连不上微博，监听尚未启动。"],
+  LIKE_UNKNOWN: [502, 1, "点赞状态不确定，请核对原消息，勿自动重试。"],
   SEND_FAILED: [200, 1, "发送中止，请逐项核对回执。"],
   SEND_UNKNOWN: [200, 1, "发送结果不确定，请核对原会话，勿自动重发。"],
 } as const;

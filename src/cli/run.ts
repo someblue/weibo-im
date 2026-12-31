@@ -1,6 +1,7 @@
 import { runProfile } from "./commands/profile";
 import { runAccounts, selectArgs } from "./commands/accounts";
 import { runContacts } from "./commands/contacts";
+import { runLike } from "./commands/like";
 import { runImage } from "./commands/image";
 import { runMessages } from "./commands/messages";
 import { runSearch } from "./commands/search";
@@ -23,6 +24,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   watch: runWatch,
   image: runImage,
   send: runSend,
+  like: runLike,
 };
 
 export const COMMAND_NAMES = Object.keys(COMMANDS);
@@ -36,7 +38,7 @@ export async function runCli(argv: string[], context: CliContext): Promise<numbe
     return await dispatch(argv, context);
   } catch (error: unknown) {
     const exit=reportError(error, context);
-    if(!context.isTty || argv.some(arg=>["--json","watch","send"].includes(arg))) {
+    if(!context.isTty || argv.some(arg=>["--json","watch","send","like"].includes(arg))) {
       const code=error instanceof CliError && error.code || (exit===2?"INVALID_PARAMS":"REQUEST_FAILED");
       const message=error instanceof CliError?error.message:"请求失败，请核对服务状态。";
       context.stderr(JSON.stringify({ok:false,error:{code,message}})+"\n");

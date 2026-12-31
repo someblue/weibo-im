@@ -32,6 +32,7 @@ Commands:
   search <query>          Substring search over locally stored history
   watch <key>             Stream newly arrived messages as NDJSON
   image <fid|url>         Download an image attachment through the app image proxy
+  like                    Like a group message or remove your like
   send                    Send text, images and files through the desktop app
 
 Run "weibo-im <command> --help" for the options of a single command.
@@ -66,6 +67,17 @@ ${EXIT_STATUS}
 send is the only command that publishes messages. It submits one request to the local app and never talks
 to weibo.com itself. There is still no command that marks a conversation read or changes
 settings.
+`;
+
+export const LIKE_USAGE = "Usage: weibo-im like --key group:<id> --message-id <id> [--remove]";
+export const LIKE_HELP = `${LIKE_USAGE}
+
+Set a like on a cached group message. Use --remove to clear it.
+Always returns JSON after reading the message back. Never retry an uncertain write.
+
+${COMMON_OPTIONS}
+
+${EXIT_STATUS}
 `;
 
 export const SEND_USAGE = "Usage: weibo-im send --key <dm:id|group:id> [--text <text>] [--image <path>] [--file <path>] [--reply-to <id>] [--verbatim]";

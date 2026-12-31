@@ -24,6 +24,7 @@ weibo-im messages dm:456 --all --max-pages 10    # walk history backwards, bound
 weibo-im search "keyword" --key group:123        # substring search over locally stored history
 weibo-im watch group:123 --interval 4            # stream new messages as NDJSON
 weibo-im image <fid> --out ./picture.jpg         # download an image attachment
+weibo-im like --key group:123 --message-id 456   # explicit user request only, --remove to undo
 weibo-im send --key group:123 --text "收到 [微笑]"
 weibo-im send --key group:123 --text "请看" --image a.png --file b.txt
 ```

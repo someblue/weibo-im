@@ -58,6 +58,9 @@ export function AgentTemplates({ accountId, draft, creating, onPrompt }: Props) 
     setAction(null);
     if (!next.length) setManaging(false);
     requestAnimationFrame(() => {
+      // A user may already be typing in the composer before the dialog's next paint.
+      if (document.activeElement !== document.body && document.activeElement !== add.current &&
+        document.activeElement !== manage.current) return;
       const button = focusId ? buttons.current.get(focusId) : null;
       (button ?? manage.current ?? add.current)?.focus();
     });

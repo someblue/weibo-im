@@ -159,6 +159,7 @@ export function mergeArchive(
   const put = db.prepare(`insert into messages(account_id,conversation_key,message_id,message_ord,time,
     raw_json,original_json,quote_source_id,preserved_text,preserved_image,is_recalled,summary_only,first_seen_at,last_seen_at)
     values(?,?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(account_id,conversation_key,message_id) do update set
+    from_history=case when messages.raw_json=excluded.raw_json then messages.from_history else 0 end,
     time=excluded.time,raw_json=excluded.raw_json,original_json=excluded.original_json,quote_source_id=excluded.quote_source_id,
     preserved_text=excluded.preserved_text,preserved_image=excluded.preserved_image,is_recalled=excluded.is_recalled,
     summary_only=excluded.summary_only,first_seen_at=excluded.first_seen_at,last_seen_at=excluded.last_seen_at`);

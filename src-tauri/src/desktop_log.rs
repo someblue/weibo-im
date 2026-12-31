@@ -436,10 +436,10 @@ pub fn get(app: &tauri::AppHandle) -> Result<Log, &'static str> {
         .map(|state| state.inner().clone())
         .ok_or("missing")
 }
-pub fn current_directory(app: &tauri::AppHandle) -> Result<PathBuf, &'static str> {
+pub fn current_path(app: &tauri::AppHandle) -> Result<PathBuf, &'static str> {
     get(app)?.access(|w| {
         w.verify()?;
-        Ok(w.dir.clone())
+        Ok(w.dir.join(CURRENT))
     })
 }
 pub fn record(app: &tauri::AppHandle, event: Event) {

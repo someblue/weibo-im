@@ -242,3 +242,7 @@ assertions 单独索引直接声明的 test/it 名称、位置及关联项。它
 2026-12-23，macOS 26.0.1 arm64、Node 22.20.0、v0.4.2 d378eeba，用 dev pair --offline 取得 build kqQc072wQH4krUGDJNsvK。57400 和 57401 同时由各自子进程监听，首页及静态资源可读，联系人 401，两种 CLI 发现均退出 4 SESSION_MISSING，跨实例目标退出 3。SQLite schema 17、独立工作目录和缓存通过，删除 A 后 B 复查通过，两个进程和临时树清理完成。当时仅检查 QA 文件排他创建，此证据不含原生启动锁、原生多开、登录、实际聊天、安装更新、系统交互、真实 Agent 或 Windows，均按上表另行取证。
 
 2026-12-23 再验 2e4cfd6，dev pair --offline 的 build 为 `mrRWFcK5eGpvzQfM-mFIu`。端口 65443 和 65444，SQLite schema 17，双向跨端拒绝、目标端 CLI 请求计数不变，过期属主无请求。同端口受控服务分别返回错误 buildId、revision、启动 UUID 和 PID，CLI 均退出 3，仅出现健康请求。相对 TMPDIR 下只留下执行记录，构建树已清理。schema 变更时同步更新校验和反例。
+
+## 客服询问与日志
+
+用 tests/support-card.test.ts、tests/log-boundaries.test.ts 和 tests/e2e/support-card.spec.ts 核对合成双群、引用、断网、重启和四档显示。运行 cargo test 与备份迁移用例。Mac 隔离壳用 bash scripts/qa/native.sh --offline 检查两条管道、旧日志隔离、轮转与主窗口读取字节校验。真实发送仅在另获授权的四人测试群进行，核对官方网页端引用定位、旁观者、附件内容和补发。

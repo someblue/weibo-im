@@ -26,6 +26,14 @@ struct Snapshot {
 #[derive(Default)]
 pub struct Snapshots(Mutex<HashMap<String, Snapshot>>);
 
+pub fn clear(app: &tauri::AppHandle) {
+    if let Some(snapshots) = app.try_state::<Snapshots>() {
+        if let Ok(mut snapshots) = snapshots.0.lock() {
+            snapshots.clear();
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Preview {
     id: String,
@@ -78,6 +86,9 @@ pub async fn support_request(
     attempt: u32,
 ) -> Result<serde_json::Value, &'static str> {
     let runtime = app.try_state::<DesktopRuntime>().ok_or("unavailable")?;
+    if !runtime.alive() {
+        return Err("unavailable");
+    }
     let text = if matches!(action, Action::Both | Action::Log) {
         let state = app.state::<Snapshots>();
         let snap = state

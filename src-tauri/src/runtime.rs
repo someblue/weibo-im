@@ -188,6 +188,12 @@ impl DesktopRuntime {
         Err("Desktop server readiness timed out; check desktop.log".into())
     }
 
+    pub fn alive(&self) -> bool {
+        self.child
+            .lock()
+            .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)))
+    }
+
     pub fn stop(&self) {
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();

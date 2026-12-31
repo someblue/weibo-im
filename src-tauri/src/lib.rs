@@ -33,6 +33,7 @@ async fn weibo_logout(app: tauri::AppHandle) -> Result<(), String> {
         }
     }).await;
     if result.is_ok() {
+        support::clear(&app);
         notification_click::clear(&app);
         #[cfg(target_os = "macos")]
         if let Some(sounds) = sounds {
@@ -68,7 +69,7 @@ async fn message_sound(
 
 #[tauri::command]
 fn reveal_desktop_log(app: tauri::AppHandle) -> Result<(), &'static str> {
-    let path = desktop_log::current_directory(&app)?.join("desktop.log");
+    let path = desktop_log::current_path(&app)?;
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => {
             #[cfg(windows)]

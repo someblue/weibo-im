@@ -90,6 +90,21 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it("does not restore local support replies or turn imported records into live inquiries", async () => {
+    save(a, "portable");
+    getDatabase().prepare("insert into support_replies(account_id,conversation_key,ask_mid,choice,updated_at) values(?,?,?,?,?)")
+      .run(session.accountId, key, a, "version", 1);
+    const zip = path.join(root, "support.zip");
+    await exportArchive(zip, session, "", false, op);
+    const stage = openStaging(path.join(root, "support.sqlite"));
+    try {
+      const manifest = await validateArchive(zip, stage, session.accountId, "", op);
+      machine("target");
+      mergeArchive(stage, manifest, true, op);
+      expect(getDatabase().prepare("select * from support_replies").all()).toEqual([]);
+      expect(getDatabase().prepare("select from_history from messages").get()?.from_history).toBe(0);
+    } finally { stage.close(); }
+  });
   it("previews and restores every intact row across many pages", async () => {
     const count = process.env.WEIBO_BACKUP_MILLION === "1" ? 1_000_000 : 8192;
     const broken = count / 2;

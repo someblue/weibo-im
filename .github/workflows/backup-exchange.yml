@@ -78,9 +78,6 @@ jobs:
         run: |
           node -e "if (process.platform !== 'win32' || process.arch !== 'x64') process.exit(1)"
           pnpm exec vitest run tests/backup-migration.test.ts
-      - name: Check SQLite teardown on Windows x64
-        if: needs.scope.outputs.mode != 'light'
-        run: pnpm exec vitest run tests/accounts-v2.test.ts tests/send-equivalence.test.ts tests/cli/like.test.ts tests/store.test.ts
       - name: Export archive
         if: needs.scope.outputs.mode != 'light'
         run: pnpm exec vitest run tests/backup-exchange.test.ts

@@ -14,7 +14,6 @@ import { hash } from "@/server/backup/media";
 import { mergeArchive } from "@/server/backup/merge";
 import { appendChunk, cancel, commit, findJob, preview, startExport, startImport, status } from "@/server/backup/jobs";
 import { searchConversation } from "@/server/im/conversation-search";
-import { closeSearchWorker } from "@/server/store/search-worker";
 import { toUpsert } from "@/server/im/history";
 import { historyPage, offlineResource } from "@/server/backup/history";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
@@ -25,7 +24,7 @@ import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/stor
 import { downloadRecordedAttachment } from "@/server/file-download/download-records";
 import { initialDirectory, rememberDirectory } from "@/server/file-download/save-directory";
 import { fileIdentity } from "@/server/file-download/file-identity";
-import { Registry } from "@/server/accounts/registry";
+import { Registry, registry } from "@/server/accounts/registry";
 import type { ServerSession } from "@/server/weibo/session";
 
 const requestAttachment = vi.hoisted(() => vi.fn());
@@ -116,6 +115,10 @@ describe("portable backup", () => {
       const validated = await validateArchive(zip, stage, session.accountId, "", op);
       machine("restored");
       mergeArchive(stage, validated, true, op);
+      vi.stubEnv("WEIBO_IM_DATA_DIR", root);
+      vi.stubEnv("WEIBO_SESSION_FILE", path.join(root, "missing-session.json"));
+      const accounts = registry().db;
+      const history = getDatabase();
       const find = async (thread: typeof key | typeof group, q: string) =>
         (await searchConversation(session, thread, q, null, op.signal, {kind:"file"})).matchCount;
       expect(await find(group, "私聊专用")).toBe(0);
@@ -124,8 +127,15 @@ describe("portable backup", () => {
         expect(await find(key, "私聊专用")).toBe(1);
         expect(await find(key, "原名")).toBe(1);
       }
+      // The restored history has an active search reader. Close all three
+      // connections before the Windows exchange fixture removes the directory.
+      await closeDatabases();
+      expect(accounts.isOpen).toBe(false);
+      expect(history.isOpen).toBe(false);
+      for (const suffix of ["-shm", "-wal"]) {
+        expect(existsSync(path.join(root, "restored.sqlite" + suffix))).toBe(false);
+      }
     } finally {
-      await closeSearchWorker();
       stage.close();
     }
   });

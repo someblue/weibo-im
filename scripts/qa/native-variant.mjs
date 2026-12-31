@@ -144,10 +144,7 @@ export function overlay(base, slot, revision, commitAt) {
     'return jsonResponse(input.data.action === "inspect" && input.data.target.askMid === "2" ? { session: "qa" } : null);');
   files["scripts/desktop-launcher.cjs"] = "if (process.env.PORT !== '" + port + "') throw Error('QA port mismatch');\n" +
     base["scripts/qa/loopback.cjs"] + "\n" + base["scripts/desktop-launcher.cjs"].replaceAll("43183", String(port));
-  files["scripts/desktop-launcher.cjs"] = `
-process.stdout.write("Cookie: SUB=qa-private\\n" + 'IM1 {"event":"quote_save_failed"}\\n'.repeat(25000));
-process.stderr.write("Authorization: Bearer qa-private\\nIM1 {\\\"event\\\":\\\"environment_fallback\\\"}\\n");
-` + files["scripts/desktop-launcher.cjs"];
+  files["scripts/desktop-launcher.cjs"] = stressPipes(files["scripts/desktop-launcher.cjs"]);
   // An archive intentionally has no .git directory. Keep the actual source revision and mark it dirty.
   files["scripts/prepare-desktop.mjs"] = once(base["scripts/prepare-desktop.mjs"],
     /revision: execFileSync\("git"[^\n]+\n  dirty: execFileSync\("git"[^\n]+/,
@@ -162,4 +159,19 @@ export function templates(dir) {
     "src/cli/discovery.ts", "src/cli/help.ts", ...identityFiles, "scripts/qa/loopback.cjs",
     "scripts/desktop-launcher.cjs", "scripts/prepare-desktop.mjs", "scripts/sign-desktop.mjs"];
   return Object.fromEntries(files.map(f => [f, fs.readFileSync(join(dir, f), "utf8")]));
+}
+
+// Don't race the first snapshot against the synthetic rotation burst. The actual
+// server can report ready only after both writes have left Node's stream buffers.
+export function stressPipes(launcher) {
+  const start = 'require(path.join(__dirname, "server/server.js"));';
+  return once(launcher, start, `
+let pendingQaWrites = 2;
+function qaFlushed(error) {
+  if (error) throw error;
+  if (--pendingQaWrites === 0) ${start}
+}
+process.stdout.write("Cookie: SUB=qa-private\\n" + 'IM1 {"event":"quote_save_failed"}\\n'.repeat(25000), qaFlushed);
+process.stderr.write('Authorization: Bearer qa-private\\nIM1 {"event":"environment_fallback"}\\n', qaFlushed);
+`);
 }

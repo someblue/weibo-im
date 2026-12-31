@@ -1,9 +1,10 @@
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { PassThrough } from "node:stream";
 import { foregroundCheck } from "./native-verify.mjs";
 import assert from "node:assert/strict";
 import { root } from "./catalog.mjs";
-import { overlay, templates, variant } from "./native-variant.mjs";
+import { overlay, templates, variant, stressPipes } from "./native-variant.mjs";
 
 test("only the QA archive has a private origin, hidden WebView and no sensitive handlers", () => {
   const source = templates(root);
@@ -72,4 +73,22 @@ test("L2 requires an interactive handoff and ends after two minutes", async t =>
   t.mock.timers.tick(120000);
   assert.equal(await shown, true);
   input.end();
+});
+
+test("QA waits for both synthetic writes before the service can signal ready", () => {
+  const code = stressPipes('require(path.join(__dirname, "server/server.js"));');
+  for (const first of ["stdout", "stderr"]) {
+    const done = {};
+    const pipe = name => ({ write(_chunk, callback) { done[name] = callback; } });
+    let started = 0;
+    runInNewContext(code, {
+      __dirname: "", path: { join: () => "test" }, require: () => started++,
+      process: { stdout: pipe("stdout"), stderr: pipe("stderr") },
+    });
+    assert.equal(started, 0);
+    done[first]();
+    assert.equal(started, 0);
+    done[first === "stdout" ? "stderr" : "stdout"]();
+    assert.equal(started, 1);
+  }
 });

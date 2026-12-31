@@ -1,3 +1,4 @@
+import { binding } from "@/server/accounts/registry";
 import { storeGlobals } from "@/server/store/globals";
 import { WeiboApiError } from "@/server/weibo/errors";
 
@@ -64,6 +65,7 @@ export function historyRequest<T>(account: string, work: () => Promise<T>, backg
  * cursor because two callers asking for different pages cannot be served by a single request.
  */
 export function singleFlight<Result>(key: string, run: () => Promise<Result>): Promise<Result> {
+  key = flightKey(key);
   const globals = storeGlobals();
   const existing = globals.inflight.get(key);
   if (existing) {
@@ -74,4 +76,10 @@ export function singleFlight<Result>(key: string, run: () => Promise<Result>): P
   });
   globals.inflight.set(key, pending);
   return pending;
+}
+
+/** A renewal leaves the public revision intact but retires upstream requests using the old cookie. */
+export function flightKey(key: string) {
+  const target = binding.getStore();
+  return target?.credentialGeneration ? key + ":" + target.revision + ":" + target.credentialGeneration : key;
 }

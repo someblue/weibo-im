@@ -15,7 +15,8 @@ Use --json for machine output. Confirm changes in the desktop window.\n`;
 export function selectArgs(args: string[]) {
   const selector: { uid?: string; profile?: string } = {};
   const rest: string[] = [];
-  const names = args.map((s) => s.split("=")[0]);
+  const separator = args.indexOf("--");
+  const names = args.slice(0, separator === -1 ? args.length : separator).map((s) => s.split("=")[0]);
   if (names.includes("--account")) issue("ACCOUNT_FLAG_REMOVED");
   if (names.includes("--as")) issue("AS_UNSUPPORTED");
   if (names.includes("--uid") && names.includes("--profile")) issue("ACCOUNT_CONFLICT");

@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { binding, fail } from "@/server/accounts/registry";
 import type { NextRequest } from "next/server";
 import { groupMentionPrefix, applyMentionOnce, planSend, runSendPlan, SendValidationError, UnconfirmedSendError, type SendAttachment } from "@/domain/im/send-batch";
@@ -70,7 +71,7 @@ function stopError(error: unknown): Error {
   return error instanceof Error ? error : new Error("发送失败");
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const type = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -95,7 +96,8 @@ export async function POST(request: NextRequest) {
         throw new WeiboApiError("The file exceeds 100 MB", 413, "FILE_TOO_LARGE");
       }
       const form = await request.formData().catch(() => { throw new InvalidParamsError("Invalid multipart upload"); });
-      const target=binding.getStore();
+      const active=binding.getStore();
+      const target=active?.desktop ? undefined : active;
       if(target && ["accountId","uid","profile","revision"].some(key=>form.has(key))) fail("INVALID_PARAMS");
       accountId = target ? "uid:"+target.uid : form.get("accountId");
       conversationKey = form.get("conversationKey");
@@ -166,4 +168,4 @@ export async function POST(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

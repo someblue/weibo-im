@@ -38,10 +38,16 @@ export function startGroupArchive(): void {
           .filter((row) => row.login === "signed_in");
         const results = await Promise.allSettled(
           rows.map((row) =>
-            binding.run({ uid: row.uid, revision: row.revision }, async () => {
-              const session = getServerSession();
-              return archive.refresh(session, () => registry().get(row.uid)?.revision === row.revision);
-            }),
+            binding.run(
+              { uid: row.uid, revision: row.revision, credentialGeneration: row.generation },
+              async () => {
+                const session = getServerSession();
+                return archive.refresh(session, () => {
+                  const active = registry().get(row.uid);
+                  return active?.revision === row.revision && active.generation === row.generation;
+                });
+              },
+            ),
           ),
         );
         healthy = results.every((r) => r.status === "fulfilled" && r.value);

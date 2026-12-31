@@ -1,3 +1,4 @@
+import { registry } from "@/server/accounts/registry";
 import { NextRequest, NextResponse } from "next/server";
 
 /**
@@ -18,6 +19,19 @@ export function proxy(request: NextRequest) {
     return new NextResponse("Forbidden host", { status: 403 });
   }
   const pathname = request.nextUrl.pathname;
+  const viewName = "im_view_" + process.env.PORT;
+  if (pathname === "/" && process.env.WEIBO_DESKTOP_KEY && request.method === "GET") {
+    // Only a document navigation gets a fresh view. A late A request still
+    // carries A's nonce, even if the desktop has switched A -> B -> A.
+    const response = NextResponse.next();
+    response.cookies.set(viewName, registry().viewToken(), {
+      httpOnly: true,
+      sameSite: "strict",
+      path: "/api",
+    });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
   const shellRoutes = ["/api/desktop/health", "/api/desktop/support", "/api/desktop/credentials"];
   if (
     pathname.startsWith("/api/") &&
@@ -31,6 +45,17 @@ export function proxy(request: NextRequest) {
         { ok: false, error: { code: "CLI_INCOMPATIBLE", message: "请使用 CLI v2。" } },
         { status: 426 },
       );
+    }
+    if (pathname !== "/api/agent/cli") {
+      const view = request.cookies.get(viewName)?.value;
+      if (view !== registry().viewToken())
+        return NextResponse.json(
+          { ok: false, error: { code: "ACCOUNT_CHANGED", message: "窗口账号已变化，请刷新。" } },
+          { status: 409 },
+        );
+      const headers = new Headers(request.headers);
+      headers.set("x-im-desktop-view", view);
+      return NextResponse.next({ request: { headers } });
     }
   }
   return NextResponse.next();

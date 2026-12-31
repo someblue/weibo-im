@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { availableGroupTypes, sameGroupSetting } from "@/domain/im/group-notifications";
 import { InvalidParamsError, SessionMissingError, UpstreamProtocolError, WeiboApiError } from "@/server/weibo/errors";
@@ -51,14 +52,14 @@ async function panel(account: unknown, id: string) {
   return { ...group, keywordLimit };
 }
 
-export async function GET(req: NextRequest) {
+export const GET = withDesktopView(async function GET(req: NextRequest) {
   try {
     const q = req.nextUrl.searchParams;
     return jsonResponse(await panel(q.get("accountId"), parseStringId(q.get("id"), "id")));
   } catch (error) { return toErrorResponse(error); }
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withDesktopView(async function POST(req: NextRequest) {
   try {
     if (req.headers.get("origin") !== req.nextUrl.protocol + "//" + req.headers.get("host")) {
       throw new WeiboApiError("Invalid origin", 403, "FORBIDDEN");
@@ -97,4 +98,4 @@ export async function POST(req: NextRequest) {
       return jsonResponse(result);
     } finally { saving.delete(scope); }
   } catch (error) { return toErrorResponse(error); }
-}
+});

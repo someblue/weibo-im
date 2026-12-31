@@ -86,8 +86,10 @@ export async function runWatch(context: CliContext, argv: string[]): Promise<num
       isGroup: conversation.isGroup,
       maxMid: "0",
       count,
+      fresh: isBaselinePoll || undefined,
     });
 
+    if (isBaselinePoll && response.upstream?.cacheOnly) issue("UPSTREAM_UNAVAILABLE");
     const upstream = normalizeUpstream(response.upstream);
     if (isSessionExpired(upstream)) {
       // The stream cannot stay useful without a session; stop with the contract status.

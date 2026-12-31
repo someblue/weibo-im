@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { registry } from "@/server/accounts/registry";
 import type { AccountProfileResponse } from "@/types/api";
 import { SessionMissingError } from "@/server/weibo/errors";
@@ -7,7 +8,7 @@ import { getServerSession } from "@/server/weibo/session";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export const GET = withDesktopView(async function GET(_request?: Request) {
   const session = getServerSession();
   if (!session) return toErrorResponse(new SessionMissingError());
   try {
@@ -22,4 +23,4 @@ export async function GET() {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

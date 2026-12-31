@@ -11,7 +11,7 @@ import { toErrorResponse } from "@/server/weibo/http";
 import { requireLocalOrigin } from "@/server/weibo/mutation";
 import { z } from "zod";
 
-const handlers = new Map<string, (r: NextRequest) => Promise<Response>>([
+const handlers = new Map<string, (r: NextRequest) => Response | Promise<Response>>([
   ["GET contacts", contacts],
   ["GET messages", messages],
   ["GET search", search],
@@ -52,7 +52,9 @@ async function handle(req: NextRequest) {
       if (path === "send-batch" && !headers.get("content-type")?.startsWith("multipart/form-data;"))
         fail("INVALID_PARAMS");
       const row = db.check(target, true);
-      const response = await binding.run(target, () => business(req));
+      const response = await binding.run({ ...target, credentialGeneration: row.generation }, () =>
+        business(req),
+      );
       const echo = {
         "X-IM-UID": row.uid,
         "X-IM-Revision": row.revision,
@@ -66,6 +68,7 @@ async function handle(req: NextRequest) {
       const body = await response.json();
       const reason = body.upstream?.error?.code ?? body.error?.code;
       if (reason === "SESSION_EXPIRED" || reason === "ACCOUNT_BLOCKED") {
+        if (db.get(row.uid)?.generation !== row.generation && !body.items) fail("ACCOUNT_CHANGED");
         db.observe(row, reason);
         if (!body.items) fail(reason);
       }
@@ -82,7 +85,7 @@ async function handle(req: NextRequest) {
         }
       } else {
         db.check(target, true);
-        if (body.upstream) db.observe(row, body.upstream.status);
+        if (body.upstream && !body.upstream.cacheOnly) db.observe(row, body.upstream.status);
       }
       return NextResponse.json(
         { ...body, uid: row.uid, profile: row.profile, name: path === "contacts" ? row.name : undefined },

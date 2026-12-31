@@ -1,4 +1,4 @@
-import { binding, registry } from "@/server/accounts/registry";
+import { assertView, binding, registry } from "@/server/accounts/registry";
 import fs from "node:fs";
 import path from "node:path";
 import { accountIdForUid } from "@/server/im/account";
@@ -40,6 +40,7 @@ function resolveSessionFilePath(): string {
 /** The desktop and v2 CLI read the registry. Only standalone test harnesses
  * can fall back to an injected pair or legacy fixture. */
 function loadCredential(): Credential | null {
+  assertView();
   const target=binding.getStore();
   if (target || process.env.WEIBO_SHELL_KEY || process.env.WEIBO_DESKTOP_KEY) {
     const row=target ? registry().check(target,true) : registry().current();

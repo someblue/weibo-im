@@ -1,6 +1,6 @@
 import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { historyProgress } from "@/server/store/history-state";
-import { singleFlight } from "./history-queue";
+import { singleFlight, flightKey } from "./history-queue";
 import {
   GROUP_HISTORY_PAGE_LIMIT, fetchAndStorePage, historyPage, messageIdOf, messagesScope, storedPayload, toUpsert, visibleMessage, type PageOutcome,
 } from "./history";
@@ -77,7 +77,7 @@ function contactsScope(accountId: string): string {
 export async function invalidateContactSettings(accountId: string): Promise<void> {
   const { inflight, lastFetchMs } = storeGlobals();
   const scope = contactsScope(accountId);
-  await Promise.allSettled([inflight.get(scope)]);
+  await Promise.allSettled([inflight.get(flightKey(scope))]);
   lastFetchMs.delete(scope);
 }
 
@@ -97,7 +97,7 @@ export async function invalidateAfterSend(accountId: string, conversationKey: Co
   const contacts = contactsScope(accountId);
   const messages = messagesScope(accountId, conversationKey);
   // A poll started before the send can still write its old snapshot and renew the TTL.
-  await Promise.allSettled([inflight.get(contacts), inflight.get(`${messages}:latest`)]);
+  await Promise.allSettled([inflight.get(flightKey(contacts)), inflight.get(flightKey(`${messages}:latest`))]);
   lastFetchMs.delete(contacts);
   lastFetchMs.delete(messages);
 }
@@ -292,6 +292,7 @@ export async function settleBackfillsForTests(): Promise<void> {
 }
 
 export interface ReadMessagesParams {
+  fresh?: boolean;
   background?: boolean;
   id: string;
   isGroup: boolean;
@@ -434,7 +435,7 @@ export async function readMessages(
   // extend the failure streak the log tracks.
   let attemptedUpstream = false;
 
-  const fetchPage = needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope);
+  const fetchPage = params.fresh || needsUpstream(session.accountId, conversationKey, beforeOrd, params.count, scope);
   if (fetchPage) {
     attemptedUpstream = true;
     try {

@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { installedAgents } from "@/server/acp/probe";
 import { NextRequest } from "next/server";
 import { listAgents, requireAgentRequestOrigin } from "@/server/acp";
@@ -6,7 +7,7 @@ import type { AgentsResponse } from "@/types/agent";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
   try {
     requireAgentRequestOrigin(request);
@@ -16,4 +17,4 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

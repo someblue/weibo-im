@@ -13,9 +13,10 @@ type Row = Target & {
   login: Account["login"];
   checked: number | null;
   saved: number;
+  generation: number;
   current: number;
 };
-export type Binding = Pick<Target, "uid" | "revision">;
+export type Binding = Pick<Target, "uid" | "revision"> & { credentialGeneration?: number; desktop?: boolean };
 export type Credential = { uid: string; cookie: string; store: string };
 export type Change = {
   action: string;
@@ -51,9 +52,15 @@ export class Registry {
       CREATE TABLE IF NOT EXISTS accounts (
         uid TEXT PRIMARY KEY, profile TEXT UNIQUE, name TEXT, revision TEXT NOT NULL,
         login TEXT NOT NULL, cookie TEXT, store TEXT UNIQUE, saved INTEGER NOT NULL,
-        checked INTEGER, current INTEGER NOT NULL DEFAULT 0
+        checked INTEGER, current INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 1
       );
-      CREATE UNIQUE INDEX IF NOT EXISTS one_current ON accounts(current) WHERE current=1;`);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_current ON accounts(current) WHERE current=1;
+      CREATE TABLE IF NOT EXISTS desktop_view (id INTEGER PRIMARY KEY, nonce TEXT NOT NULL);
+      INSERT OR IGNORE INTO desktop_view VALUES (1,hex(randomblob(16)));
+      CREATE TRIGGER IF NOT EXISTS set_view AFTER UPDATE OF current ON accounts
+        WHEN OLD.current<>NEW.current BEGIN UPDATE desktop_view SET nonce=hex(randomblob(16)); END;
+      CREATE TRIGGER IF NOT EXISTS initial_view AFTER INSERT ON accounts
+        WHEN NEW.current=1 BEGIN UPDATE desktop_view SET nonce=hex(randomblob(16)); END;`);
     // Commit before unlinking. A crash cannot cause an old login to be adopted twice.
     if (fs.existsSync(legacy)) {
       let old;
@@ -80,6 +87,9 @@ export class Registry {
   }
   get(uid: string) {
     return this.db.prepare("SELECT * FROM accounts WHERE uid=?").get(uid) as Row | undefined;
+  }
+  viewToken() {
+    return this.db.prepare("SELECT nonce FROM desktop_view WHERE id=1").get()!.nonce as string;
   }
   current() {
     return this.db.prepare("SELECT * FROM accounts WHERE current=1").get() as Row | undefined;
@@ -119,7 +129,12 @@ export class Registry {
       if (row.login === "expired") fail("SESSION_EXPIRED");
       if (!row.cookie || row.login !== "signed_in") fail("SESSION_MISSING");
     }
-    if (row.revision !== target.revision) fail("ACCOUNT_CHANGED");
+    if (
+      row.revision !== target.revision ||
+      (target.desktop && !row.current) ||
+      (target.credentialGeneration !== undefined && target.credentialGeneration !== row.generation)
+    )
+      fail("ACCOUNT_CHANGED");
     return row;
   }
   select(target: Binding) {
@@ -129,12 +144,12 @@ export class Registry {
       this.db.prepare("UPDATE accounts SET current=1 WHERE uid=?").run(target.uid);
     });
   }
-  observe(target: Binding, status: string, name?: string) {
+  observe(target: Binding & { generation: number }, status: string, name?: string) {
     const login = status === "SESSION_EXPIRED" ? "expired" : status === "ACCOUNT_BLOCKED" ? "blocked" : null;
     this.db
       .prepare(
         `UPDATE accounts SET login=coalesce(?,login),revision=coalesce(?,revision),
-      checked=?,name=coalesce(?,name) WHERE uid=? AND revision=? AND login='signed_in'`,
+      checked=?,name=coalesce(?,name) WHERE uid=? AND revision=? AND generation=? AND login='signed_in'`,
       )
       .run(
         login,
@@ -143,6 +158,7 @@ export class Registry {
         name ?? null,
         target.uid,
         target.revision,
+        target.generation,
       );
   }
   validate(change: Change) {
@@ -185,7 +201,7 @@ export class Registry {
             `INSERT INTO accounts(uid,login,cookie,store,revision,saved,checked,current)
           VALUES(?,'signed_in',?,?,?,?,?,?)
           ON CONFLICT(uid) DO UPDATE SET login='signed_in',cookie=excluded.cookie,store=excluded.store,
-          revision=excluded.revision,saved=excluded.saved,checked=excluded.checked`,
+          revision=excluded.revision,saved=excluded.saved,checked=excluded.checked,generation=accounts.generation+1`,
           )
           .run(
             uid,
@@ -220,7 +236,8 @@ export class Registry {
           previousProfile: action === "bind" ? null : name,
         };
       }
-      return { ok: true, action, account: this.view(this.get(uid)!) };
+      const account = this.view(this.get(uid)!);
+      return { ok: true, action, uid, profile: account.profile, account };
     });
   }
 }
@@ -228,7 +245,13 @@ export class Registry {
 const shared = globalThis as typeof globalThis & {
   imInstance?: string;
   imBinding?: AsyncLocalStorage<Binding>;
+  imDesktopView?: AsyncLocalStorage<string>;
 };
+export const desktopView = (shared.imDesktopView ??= new AsyncLocalStorage<string>());
+export function assertView() {
+  const expected = desktopView.getStore();
+  if (expected && registry().viewToken() !== expected) fail("ACCOUNT_CHANGED");
+}
 export const instanceId = (shared.imInstance ??= randomUUID());
 export const binding = (shared.imBinding ??= new AsyncLocalStorage<Binding>());
 // Route chunks may bundle separate Error constructors. Keep methods local to the

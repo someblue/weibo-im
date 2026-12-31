@@ -8,6 +8,10 @@ import { finish } from "@/server/accounts/operations";
 import { getServerSession } from "@/server/weibo/session";
 import { GET, POST } from "@/app/api/cli/v2/[...path]/route";
 import { GET as health } from "@/app/api/desktop/health/route";
+import { GET as desktopMessages } from "@/app/api/weibo/messages/route";
+import { flightKey } from "@/server/im/history-queue";
+import { resolveAgentWorkspace } from "@/server/acp/env";
+import { insertAgentSession, getAgentSession } from "@/server/store/agent-sessions";
 import { proxy } from "@/proxy";
 import { runCli } from "@/cli/run";
 import { createTestContext, startMockServer, makeContactsResponse } from "./cli/helpers";
@@ -104,6 +108,66 @@ describe("account registry and CLI v2", () => {
     db.observe(b, "SESSION_EXPIRED");
     expect((await (await request("search?q=x", undefined, b)).json()).error.code).toBe("SESSION_EXPIRED");
   });
+  it("rejects an old document after A to B to A even between proxy and handler", async () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    db.change({ action: "add" }, two);
+    const [a, b] = db.rows();
+    const view = db.viewToken();
+    const req = new NextRequest(origin + "/api/weibo/messages?id=301&isGroup=true", {
+      headers: {
+        host: "127.0.0.1:39998",
+        cookie: "im_desktop_39998=synthetic-desktop; im_view_39998=" + view,
+        "x-im-desktop-view": view,
+      },
+    });
+    expect(proxy(req).status).toBe(200);
+    db.select(b);
+    expect(proxy(req).status).toBe(409);
+    expect((await desktopMessages(req)).status).toBe(409);
+    db.select(a);
+    expect(proxy(req).status).toBe(409);
+    expect(db.check(a, true).revision).toBe(a.revision);
+  });
+  it("keeps Agent workspaces and old conversations private across switches", () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    db.change({ action: "add" }, two);
+    const [a, b] = db.rows();
+    const workspace = resolveAgentWorkspace();
+    insertAgentSession({
+      id: "id",
+      agentId: "codex",
+      acpSessionId: "abc",
+      title: "private",
+      cwd: workspace,
+      model: null,
+      effort: null,
+      conversationKey: null,
+      promptCount: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    db.select(b);
+    expect(resolveAgentWorkspace()).not.toBe(workspace);
+    expect(getAgentSession("id")).toBeNull();
+    db.select(a);
+    expect(getAgentSession("id")?.title).toBe("private");
+  });
+  it("separates old and renewed upstream flights and ignores the old credential's late failure", () => {
+    const db = registry();
+    db.change({ action: "add" }, one);
+    const old = db.current()!;
+    const key = (row: typeof old) =>
+      binding.run({ ...row, credentialGeneration: row.generation }, () => flightKey("same"));
+    db.change({ action: "renew", target: old }, { ...one, cookie: "new" });
+    const next = db.current()!;
+    expect(key(old)).not.toBe(key(next));
+    db.observe(old, "SESSION_EXPIRED");
+    expect(db.check({ uid: old.uid, revision: old.revision }, true).cookie).toBe("new");
+    db.observe(next, "ACCOUNT_BLOCKED");
+    expect(() => db.check(next, true)).toThrow(/禁用/);
+  });
   it("commits confirmed changes once and invalidates both sides of a binding move", async () => {
     const db = registry();
     db.change({ action: "add" }, one);
@@ -139,6 +203,8 @@ describe("account registry and CLI v2", () => {
       const req = new NextRequest(origin + "/api/" + path, { headers: { origin, host: "127.0.0.1:39998" } });
       expect(proxy(req).status).toBe(426);
       req.cookies.set("im_desktop_39998", "synthetic-desktop");
+      expect(proxy(req).status).toBe(409);
+      req.cookies.set("im_view_39998", registry().viewToken());
       expect(proxy(req).status).toBe(200);
     }
   });

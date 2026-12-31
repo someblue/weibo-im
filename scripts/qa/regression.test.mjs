@@ -408,7 +408,7 @@ function complete(t, id) {
   const batch = releaseAt(t, id, "--full");
   const { dir, meta, rows, status, pass } = batch;
   const folder = join(dir, "results");
-  assert.equal(rows.length, 169);
+  assert.equal(rows.length, 173);
   recordServices(dir, meta, rows);
   for (const row of rows.filter(r => r.kind === "service")) {
     const file = join(folder, row.key + ".json");
@@ -495,7 +495,7 @@ test("preserve each independent library checkpoint and its assertion count", () 
     "list6 read7 race4 body4 menu5 history5 load4 gap8 logs3 search8 trace4",
     "edit6 paste6 undo3 attach4 original4 send5 partial6", "reply4 jump6 fallback4 like4",
     "image4 viewer5 copy4 video3 save6 reveal1 interrupt4", "system4 sound6 mute4 local5 cloud6 special8 banner3",
-    "export3 exclusions2 merge7 offline3 upgrade4", "connect5 list4 read5 search3 watch4 image2 write5 stop5",
+    "export3 exclusions2 merge7 offline3 upgrade4", "accounts5 connect5 list4 read5 search3 watch4 image2 write5 stop5",
     "find4 shell3 mac2 npm2 custom3 options5 ask5 cite4 permission5 history4 handoff3",
   ];
   const actual = [catalog.core, ...[...catalog.journeys.values()].map(j => j.checks)];

@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { MESSAGE_RENDER_WINDOW_SIZE } from "@/domain/im/message";
 import { searchRevision } from "@/server/im/conversation-search";
@@ -9,7 +10,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { parseConversationKeyParam, parseStringId } from "@/server/weibo/validation";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   try {
     const params = request.nextUrl.searchParams;
     const session = sessionForAccount(params.get("accountId"));
@@ -25,11 +26,11 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});
 
 // Reproject only the IDs of the window being restored. No older-page reads,
 // network requests, or assumptions about coverage after a deletion.
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const input = await request.json().catch(() => null);
@@ -49,4 +50,4 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

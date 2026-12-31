@@ -1,4 +1,4 @@
-import { binding, registry } from "@/server/accounts/registry";
+import { assertView, binding, registry } from "@/server/accounts/registry";
 import { migrateSearchIndex } from "./migrations/search-index";
 import fs from "node:fs";
 import path from "node:path";
@@ -368,6 +368,7 @@ export function getDatabase(): DatabaseSync {
 }
 
 export function runInTransaction<Result>(work: () => Result): Result {
+  assertView();
   const target = binding.getStore();
   if(target) registry().check(target,true);
   const database = getDatabase();

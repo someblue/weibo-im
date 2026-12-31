@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
 import { deliverOutgoing } from "@/server/im/deliver-outgoing";
@@ -50,7 +51,7 @@ async function readMessage(request: NextRequest): Promise<MessageBody> {
   };
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const { accountId, conversationKey, text, upload, replyTo } = await readMessage(request);
@@ -79,4 +80,4 @@ export async function POST(request: NextRequest) {
     }
     return toErrorResponse(error);
   }
-}
+});

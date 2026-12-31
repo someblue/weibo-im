@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { isAgentId } from "@/server/acp/adapters";
 import { optionsForAgentModel } from "@/server/acp/probe";
 import { requireAgentRequestOrigin } from "@/server/acp/validation";
@@ -6,7 +7,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+export const GET = withDesktopView(async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     requireAgentRequestOrigin(request);
     const { id } = await context.params;
@@ -20,4 +21,4 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

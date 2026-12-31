@@ -24,6 +24,7 @@ import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/stor
 import { downloadRecordedAttachment } from "@/server/file-download/download-records";
 import { initialDirectory, rememberDirectory } from "@/server/file-download/save-directory";
 import { fileIdentity } from "@/server/file-download/file-identity";
+import { Registry } from "@/server/accounts/registry";
 import type { ServerSession } from "@/server/weibo/session";
 
 const requestAttachment = vi.hoisted(() => vi.fn());
@@ -483,6 +484,12 @@ describe("portable backup", () => {
       mkdirSync(privateFolder);
       rememberDirectory(privateFolder);
       expect(await initialDirectory()).toBe(privateFolder);
+      const accounts = new Registry(root);
+      accounts.change({action:"add"}, {uid:"101", cookie:"private-registry-session", store:"b".repeat(32)});
+      accounts.change({action:"bind", target:accounts.resolve({uid:"101"}), name:"never-export-alias"});
+      accounts.db.close();
+      const localRegistry = path.join(root, "accounts.sqlite");
+      const localState = readFileSync(localRegistry);
       const archive = path.join(root, "backup.zip");
       const m = await exportArchive(archive, session, password, false, op);
       expect(m.coverage).toEqual({ original: 1, thumbnail: 0, missing: 0 });
@@ -490,10 +497,10 @@ describe("portable backup", () => {
       const reader = new ZipReader(new BlobReader(new Blob([readFileSync(archive)])));
       for (const entry of await reader.getEntries()) {
         expect(entry.encrypted).toBe(Boolean(password));
-        expect(entry.filename).not.toMatch(/fixture|101|202|save-directory|private-location-46/);
+        expect(entry.filename).not.toMatch(/accounts.sqlite|fixture|101|202|save-directory|private-location-46/);
         if (!entry.directory) {
           const contents = await entry.getData(new TextWriter(), { password, useWebWorkers: false });
-          expect(contents).not.toMatch(/private-location-46|save-directory|fictional-excluded|another-account|local_path|local-operation|file_identity/);
+          expect(contents).not.toMatch(/private-registry-session|never-export-alias|accounts.sqlite|private-location-46|save-directory|fictional-excluded|another-account|local_path|local-operation|file_identity/);
           expect(contents).not.toContain(download.fileIdentity);
         }
       }
@@ -509,6 +516,7 @@ describe("portable backup", () => {
         expect(getDatabase().prepare("select * from downloaded_files").all()).toEqual([]);
         expect(getDatabase().prepare("select * from pending_downloads").all()).toEqual([]);
         expect(mergeArchive(stage, manifest, true, op).unchanged).toBe(2);
+        expect(readFileSync(localRegistry)).toEqual(localState);
         const history = historyPage(session.accountId, { thread: key, target: b, before: null, query: "" });
         expect(history.items.map((row) => row.id)).toEqual([b, a]);
         expect(history.items[0].quote).toBe(a);

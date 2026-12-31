@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { parseConversationKey } from "@/domain/im/conversation";
 import { canRecall, type RecallResult } from "@/domain/im/recall";
@@ -55,7 +56,7 @@ async function recall(session: ServerSession, key: ConversationKey, mid: string,
   return saved?.isRecalled ? { state: "confirmed", message: saved } : result;
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const body = await request.json().catch(() => null);
@@ -73,4 +74,4 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

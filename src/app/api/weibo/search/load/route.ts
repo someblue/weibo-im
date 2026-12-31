@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
 import { parseConversationKeyParam } from "@/server/weibo/validation";
@@ -12,7 +13,7 @@ const jobs = new Map<string, AbortController>();
 // even if the original request has not yet registered its stream.
 const cancelled = new Map<string, number>();
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const body = await request.json().catch(() => null);
@@ -72,4 +73,4 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

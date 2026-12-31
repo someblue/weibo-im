@@ -180,9 +180,9 @@ Options:
   --max-polls <n>         stop after this many polls instead of running until interrupted
 
 Behaviour:
-  The first poll only establishes the baseline and prints nothing; use "weibo-im messages"
-  for the history. Messages already seen are never printed twice. Any error ends the
-  stream with the matching exit status rather than retrying silently.
+  The first online poll establishes the baseline and reports readiness on stderr.
+  Use "weibo-im messages" for history. Later network failures pause delivery until
+  recovery. A changed account or expired session ends the stream.
 
 ${COMMON_OPTIONS}
 

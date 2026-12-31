@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import type { PollResponse } from "@/types/api";
 import { getServerSession } from "@/server/weibo/session";
@@ -12,7 +13,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   const session = getServerSession();
   if (!session) {
     return toErrorResponse(new SessionMissingError());
@@ -43,4 +44,4 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

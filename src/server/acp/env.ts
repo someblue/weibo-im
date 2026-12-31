@@ -1,3 +1,4 @@
+import { sessionOwner } from "@/server/store/agent-sessions";
 import { emit as emitDiagnostic } from "@/server/observability/diagnostic";
 import { windowsAgentPath } from "./windows-environment";
 import fs from "node:fs";
@@ -32,7 +33,7 @@ export function resolveDataDirectory(): string {
 }
 
 export function resolveAgentWorkspace(): string {
-  return path.join(resolveDataDirectory(), "agent");
+  return path.join(resolveDataDirectory(), "agent", sessionOwner());
 }
 
 /**

@@ -60,7 +60,7 @@ async function performLogin(revision: number,target?:object,operation?:string): 
   }
   try {
     const summary = await invokeCommand<{ cookie_count: number; has_session: boolean }>(
-      "start_weibo_login",{target,operation}
+      "start_weibo_login",target || operation ? {target,operation} : undefined
     );
     if (revision !== sessionRevision) return { status: "cancelled" };
     if (!summary?.has_session || !Number.isInteger(summary.cookie_count) || summary.cookie_count < 1) {

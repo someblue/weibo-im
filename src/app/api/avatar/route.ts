@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { proxyImage } from "@/server/image-proxy/service";
 import { getServerSession } from "@/server/weibo/session";
@@ -6,7 +7,7 @@ import { toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   const targetUrl = request.nextUrl.searchParams.get("url");
   if (!targetUrl) {
     return toErrorResponse(new InvalidParamsError("Missing url query parameter"));
@@ -20,4 +21,4 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

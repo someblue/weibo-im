@@ -939,10 +939,21 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await page.route("**/api/weibo/poll*", respond({
       ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages: [],
     }));
-    // Simulate the IPC boundary only; native login has its separate window/HTTP regression gate.
+    // Re-login must target the registered account, even if it is the only one.
+    await page.route("**/api/desktop/accounts", route => route.fulfill({json:{
+      accounts:[{ uid:"101", revision:"relogin-rev", login:"expired", desktopCurrent:true }], operation:null,
+    }}));
+    let loginTarget: unknown;
+    await page.exposeFunction("recordLogin", (target:unknown) => { loginTarget = target; });
     await page.addInitScript(() => {
       Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
-        invoke: async () => ({ has_session: true, cookie_count: 2 }),
+        invoke: async (command:string, args:{target:unknown}) => {
+          if (command === "start_weibo_login") {
+            await (window as unknown as {recordLogin: (target: unknown) => Promise<void>}).recordLogin(args.target);
+            return { has_session: true, cookie_count: 2 };
+          }
+          throw new Error("unavailable");
+        },
       } });
     });
     await page.goto("/");
@@ -951,6 +962,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
     expired = false;
     await page.getByTestId("session-login").click();
+    await expect.poll(() => loginTarget).toEqual({uid:"101",revision:"relogin-rev"});
     await expect(page.getByTestId("session-prompt")).toHaveCount(0);
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);

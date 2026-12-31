@@ -1,4 +1,4 @@
-import { registry } from "@/server/accounts/registry";
+import { assertView, registry } from "@/server/accounts/registry";
 
 import type { AgentId, AgentSessionRecord } from "@/types/agent";
 import type { ConversationKey } from "@/types/api";
@@ -58,6 +58,7 @@ const COLUMN_BY_FIELD: Record<keyof AgentSessionPatch, string> = {
 };
 
 export function sessionOwner() {
+  assertView();
   return process.env.WEIBO_DESKTOP_KEY ? (registry().current()?.uid ?? "guest") : "";
 }
 

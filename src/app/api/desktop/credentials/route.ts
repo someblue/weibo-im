@@ -13,16 +13,14 @@ export async function POST(request: Request) {
     const { action, target, credential, id } = await request.json();
     if (action === "list")
       return jsonResponse(
-        db
-          .rows()
-          .map(({ uid, revision, current, store, saved, login }) => ({
-            uid,
-            revision,
-            current,
-            store,
-            saved,
-            login,
-          })),
+        db.rows().map(({ uid, revision, current, store, saved, login }) => ({
+          uid,
+          revision,
+          current,
+          store,
+          saved,
+          login,
+        })),
       );
     if (!["renew", "login", "add", "logout"].includes(action)) fail("INVALID_PARAMS");
     const change = id ? operation(id).change : { action, target };

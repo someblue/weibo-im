@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { invalidateAfterSend, readGroupReactions } from "@/server/im/read-through";
 import { storedMessage } from "@/server/store/messages";
@@ -25,7 +26,7 @@ function choices(session: ReturnType<typeof sessionForAccount>) {
   return names;
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   try {
     requireLocalOrigin(request);
     const body = await request.json().catch(() => null);
@@ -68,4 +69,4 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return toErrorResponse(error);
   }
-}
+});

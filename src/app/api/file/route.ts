@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import {
   downloadAs,
@@ -51,7 +52,7 @@ function fileSession(accountId: unknown) {
   return session;
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withDesktopView(async function GET(request: NextRequest) {
   const targetUrl = request.nextUrl.searchParams.get("url");
   if (!targetUrl) return toErrorResponse(new InvalidParamsError("Missing url query parameter"));
 
@@ -86,9 +87,9 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   if (!hasTrustedSaveOrigin(request)) {
     return toErrorResponse(new InvalidParamsError("Cross-origin file saves are not permitted"));
   }
@@ -166,4 +167,4 @@ export async function POST(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

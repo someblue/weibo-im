@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { sessionForAccount } from "@/server/weibo/mutation";
 import { acknowledgeGroupHead } from "@/server/store/contacts";
@@ -13,7 +14,7 @@ import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
+export const POST = withDesktopView(async function POST(request: NextRequest) {
   const contentType = request.headers.get("content-type");
   if (contentType && !contentType.toLowerCase().startsWith("application/json")) {
     return toErrorResponse(new InvalidParamsError("Content-Type must be application/json"));
@@ -56,4 +57,4 @@ export async function POST(request: NextRequest) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

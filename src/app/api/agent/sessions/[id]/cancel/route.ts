@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import { NextRequest } from "next/server";
 import { cancelSession, parseSessionId, requireAgentRequestOrigin } from "@/server/acp";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
@@ -10,7 +11,7 @@ interface RouteContext {
 }
 
 /** `session/cancel`; permission requests still pending are answered `cancelled` (ADR-0003). */
-export async function POST(request: NextRequest, context: RouteContext) {
+export const POST = withDesktopView(async function POST(request: NextRequest, context: RouteContext) {
   try {
     requireAgentRequestOrigin(request);
     const id = parseSessionId((await context.params).id);
@@ -20,4 +21,4 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error: unknown) {
     return toErrorResponse(error);
   }
-}
+});

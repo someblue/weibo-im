@@ -1,3 +1,4 @@
+import { withDesktopView } from "@/server/accounts/desktop";
 import type { NextRequest } from "next/server";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { SessionMissingError, UpstreamProtocolError, WeiboApiError } from "@/server/weibo/errors";
@@ -38,9 +39,9 @@ async function readGroup(account: unknown, id: string) {
     members, truncated: Number(group.member_count) > group.member_infos.length };
 }
 
-export async function GET(req: NextRequest) {
+export const GET = withDesktopView(async function GET(req: NextRequest) {
   try {
     const q = req.nextUrl.searchParams;
     return jsonResponse(await readGroup(q.get("accountId"), parseStringId(q.get("id"), "id")));
   } catch (error) { return toErrorResponse(error); }
-}
+});

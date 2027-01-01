@@ -279,14 +279,16 @@ export function reduceTranscript(state: TranscriptState, event: AgentSessionEven
         tool: null,
         code: event.optionId,
       });
-    case "session_error":
+    case "session_error": {
+      const idle = event.code === "PROCESS_IDLE";
       return append(state, {
-        kind: "error",
+        kind: idle ? "notice" : "error",
         turnId: event.turnId ?? null,
-        text: event.message,
+        text: idle ? "Agent 已休眠，发送消息后将自动恢复" : event.message,
         tool: null,
         code: event.code,
       });
+    }
     case "session_notice":
       return append(state, {
         kind: "notice",

@@ -297,6 +297,7 @@ describe("agent sidebar controller", () => {
     });
     expect(stream.closed).toBe(true);
     expect(controller.getSnapshot().view).toMatchObject({ phase: "recycled", busy: false });
+    expect(shown()).toEqual([["notice", "Agent 已休眠，发送消息后将自动恢复"]]);
   });
 
   it("resubscribes before prompting a session whose process was recycled", async () => {
